@@ -1,0 +1,6 @@
+{
+  "name": "Bainz Cargo & Logistics Ltd",
+  "description": "Uganda and East Africa freight, fleet, procurement, customs workflow, shipment tracking, and UGX financial logistics operating platform for Bainz Cargo & Logistics Ltd.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

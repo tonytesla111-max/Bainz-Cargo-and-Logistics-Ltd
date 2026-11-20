@@ -1,0 +1,594 @@
+// Bainz Cargo & Logistics Ltd — Production PostgreSQL Prisma Schema
+// Preserves HaulSync core models with additive Uganda & East Africa extensions
+// Money columns use Decimal(14, 2) for UGX accounting precision.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model CompanySettings {
+  id                  String   @id @default("default")
+  companyName         String   @default("Bainz Cargo & Logistics Ltd")
+  logoUrl             String?
+  address             String?
+  phone               String?
+  secondaryPhone      String?
+  email               String?
+  website             String?
+  registrationNo      String?
+  tin                 String?
+  defaultCurrency     String   @default("UGX")
+  timezone            String   @default("Africa/Kampala")
+  dateFormat          String   @default("DD/MM/YYYY")
+  defaultVatRate      Decimal  @default(18.00) @db.Decimal(5, 2)
+  invoicePrefix       String   @default("BCL-INV")
+  nextInvoiceSeq      Int      @default(1001)
+  trackingPrefix      String   @default("BCL")
+  paymentInstructions String?
+  invoiceTerms        String?
+  businessDocsNotes   String?
+  updatedAt           DateTime @updatedAt
+
+  @@map("company_settings")
+}
+
+enum UserRole {
+  SUPER_ADMIN
+  ADMIN
+  MANAGER
+  OPERATOR
+  VIEWER
+  TRANSPORTER
+}
+
+model User {
+  id                  String        @id @default(uuid())
+  name                String
+  email               String        @unique
+  password            String
+  role                UserRole      @default(OPERATOR)
+  phone               String?
+  isActive            Boolean       @default(true)
+  mustChangePassword  Boolean       @default(false)
+  tokenVersion        Int           @default(0)
+  failedLoginAttempts Int           @default(0)
+  lockedUntil         DateTime?
+  companyId           String?
+  company             Company?      @relation(fields: [companyId], references: [id])
+  createdAt           DateTime      @default(now())
+  updatedAt           DateTime      @updatedAt
+
+  rfqsCreated         RFQ[]         @relation("CreatedBy")
+  shipmentsCreated    Shipment[]    @relation("CreatedBy")
+  quotes              Quote[]
+  trackingEvents      TrackingEvent[]
+  documentsUploaded   ShipmentDocument[]
+  paymentsRecorded    Payment[]
+  expensesRecorded    Expense[]
+  activityLogs        ActivityLog[]
+
+  @@index([companyId])
+  @@map("users")
+}
+
+enum CompanyType {
+  SHIPPER
+  TRANSPORTER
+  BROKER
+  CONSIGNEE
+  BOTH
+}
+
+model Company {
+  id             String      @id @default(uuid())
+  name           String
+  type           CompanyType
+  tin            String?
+  registrationNo String?
+  // Legacy columns preserved for zero-data-loss migration from HaulSync
+  gstin          String?
+  pan            String?
+  address        String?
+  city           String?
+  district       String?
+  state          String?
+  country        String      @default("Uganda")
+  phone          String?
+  email          String?
+  contactPerson  String?
+  isActive       Boolean     @default(true)
+  createdAt      DateTime    @default(now())
+  updatedAt      DateTime    @updatedAt
+
+  users          User[]
+  vehicles       Vehicle[]
+  drivers        Driver[]
+  rfqs           RFQ[]       @relation("ShipperCompany")
+  quotes         Quote[]     @relation("TransporterCompany")
+  shipments      Shipment[]  @relation("ShipperCompany")
+  invoices       Invoice[]
+  quotations     CustomerQuotation[]
+  expenses       Expense[]
+
+  @@map("companies")
+}
+
+enum VehicleType {
+  TRUCK
+  TRAILER
+  CONTAINER
+  TANKER
+  REFRIGERATED
+  FLATBED
+  BOX_BODY
+  PICKUP
+  VAN
+  MINI_TRUCK
+  TEMPO
+}
+
+model Vehicle {
+  id                 String      @id @default(uuid())
+  registrationNo     String      @unique
+  type               VehicleType
+  capacityTonnes     Decimal     @db.Decimal(10, 2)
+  bodyType           String?
+  make               String?
+  model              String?
+  year               Int?
+  insuranceExpiry    DateTime?
+  fitnessExpiry      DateTime?
+  comesaPermitExpiry DateTime?
+  // Legacy column preserved for migration compatibility
+  pucExpiry          DateTime?
+  permitExpiry       DateTime?
+  status             String      @default("AVAILABLE")
+  companyId          String?
+  company            Company?    @relation(fields: [companyId], references: [id])
+  isActive           Boolean     @default(true)
+  createdAt          DateTime    @default(now())
+  updatedAt          DateTime    @updatedAt
+
+  trips              Shipment[]
+  gpsDevice          GpsDevice?
+  expenses           Expense[]
+
+  @@index([companyId])
+  @@map("vehicles")
+}
+
+model Driver {
+  id                   String    @id @default(uuid())
+  name                 String
+  phone                String    @unique
+  licenseNo            String    @unique
+  licenseClass         String?
+  licenseExpiry        DateTime?
+  nationalIdOrPassport String?
+  address              String?
+  city                 String?
+  district             String?
+  country              String    @default("Uganda")
+  emergencyContact     String?
+  rating               Decimal   @default(5.0) @db.Decimal(3, 2)
+  totalTrips           Int       @default(0)
+  status               String    @default("AVAILABLE")
+  companyId            String?
+  company              Company?  @relation(fields: [companyId], references: [id])
+  isActive             Boolean   @default(true)
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  trips                Shipment[]
+
+  @@index([companyId])
+  @@map("drivers")
+}
+
+model GoodsType {
+  id           String     @id @default(uuid())
+  name         String     @unique
+  description  String?
+  isHazardous  Boolean    @default(false)
+  isPerishable Boolean    @default(false)
+  createdAt    DateTime   @default(now())
+  rfqs         RFQ[]
+  shipments    Shipment[]
+
+  @@map("goods_types")
+}
+
+model Route {
+  id            String        @id @default(uuid())
+  name          String
+  originCity    String
+  originCountry String        @default("Uganda")
+  destCity      String
+  destCountry   String        @default("Uganda")
+  borderPosts   String?
+  distanceKm    Decimal?      @db.Decimal(10, 2)
+  estimatedDays Int?
+  isCrossBorder Boolean       @default(false)
+  isActive      Boolean       @default(true)
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+
+  rfqs          RFQ[]
+  shipments     Shipment[]
+  freightRates  FreightRate[]
+
+  @@map("routes")
+}
+
+model FreightRate {
+  id            String      @id @default(uuid())
+  routeId       String
+  route         Route       @relation(fields: [routeId], references: [id])
+  vehicleType   VehicleType
+  pricingModel  String      @default("FLAT") // FLAT, PER_TONNE, PER_KM
+  rateAmount    Decimal     @db.Decimal(14, 2)
+  currency      String      @default("UGX")
+  effectiveFrom DateTime    @default(now())
+  effectiveTo   DateTime?
+  notes         String?
+  isActive      Boolean     @default(true)
+  createdAt     DateTime    @default(now())
+  updatedAt     DateTime    @updatedAt
+
+  @@index([routeId, vehicleType])
+  @@map("freight_rates")
+}
+
+model CustomerQuotation {
+  id               String     @id @default(uuid())
+  quoteNumber      String     @unique
+  customerCompanyId String
+  customer         Company    @relation(fields: [customerCompanyId], references: [id])
+  originCity       String
+  originCountry    String     @default("Uganda")
+  destCity         String
+  destCountry      String     @default("Uganda")
+  cargoScope       String     @default("DOMESTIC")
+  vehicleType      VehicleType
+  weightKg         Decimal?   @db.Decimal(12, 2)
+  freightAmount    Decimal    @db.Decimal(14, 2)
+  customsHandling  Decimal    @default(0) @db.Decimal(14, 2)
+  otherCharges     Decimal    @default(0) @db.Decimal(14, 2)
+  vatRate          Decimal    @default(0) @db.Decimal(5, 2)
+  vatAmount        Decimal    @default(0) @db.Decimal(14, 2)
+  totalAmount      Decimal    @db.Decimal(14, 2)
+  currency         String     @default("UGX")
+  status           String     @default("DRAFT") // DRAFT, SENT, ACCEPTED, REJECTED, EXPIRED, CONVERTED
+  validUntil       DateTime?
+  notes            String?
+  createdAt        DateTime   @default(now())
+  updatedAt        DateTime   @updatedAt
+  shipments        Shipment[]
+
+  @@map("customer_quotations")
+}
+
+enum RFQStatus {
+  DRAFT
+  OPEN
+  QUOTED
+  AWARDED
+  CANCELLED
+  EXPIRED
+}
+
+model RFQ {
+  id               String      @id @default(uuid())
+  rfqNumber        String      @unique
+  title            String
+  shipperCompanyId String
+  shipper          Company     @relation("ShipperCompany", fields: [shipperCompanyId], references: [id])
+  originCity       String
+  originCountry    String      @default("Uganda")
+  destCity         String
+  destCountry      String      @default("Uganda")
+  routeId          String?
+  route            Route?      @relation(fields: [routeId], references: [id])
+  goodsTypeId      String?
+  goodsType        GoodsType?  @relation(fields: [goodsTypeId], references: [id])
+  weightKg         Decimal?    @db.Decimal(12, 2)
+  quantity         Int         @default(1)
+  vehicleType      VehicleType
+  loadingDate      DateTime
+  deliveryDate     DateTime?
+  basePrice        Decimal?    @db.Decimal(14, 2)
+  currency         String      @default("UGX")
+  description      String?
+  status           RFQStatus   @default(OPEN)
+  createdById      String
+  createdBy        User        @relation("CreatedBy", fields: [createdById], references: [id])
+  expiresAt        DateTime?
+  awardedQuoteId   String?     @unique
+  createdAt        DateTime    @default(now())
+  updatedAt        DateTime    @updatedAt
+
+  quotes           Quote[]
+  awardedQuote     Quote?      @relation("AwardedQuote", fields: [awardedQuoteId], references: [id])
+
+  @@index([status, createdAt])
+  @@map("rfqs")
+}
+
+enum QuoteStatus {
+  PENDING
+  ACCEPTED
+  REJECTED
+  WITHDRAWN
+  EXPIRED
+}
+
+model Quote {
+  id            String      @id @default(uuid())
+  rfqId         String
+  rfq           RFQ         @relation(fields: [rfqId], references: [id])
+  transporterId String
+  transporter   Company     @relation("TransporterCompany", fields: [transporterId], references: [id])
+  submittedById String
+  submittedBy   User        @relation(fields: [submittedById], references: [id])
+  amount        Decimal     @db.Decimal(14, 2)
+  currency      String      @default("UGX")
+  validUntil    DateTime?
+  notes         String?
+  status        QuoteStatus @default(PENDING)
+  createdAt     DateTime    @default(now())
+  updatedAt     DateTime    @updatedAt
+
+  awardedFor    RFQ?        @relation("AwardedQuote")
+  shipment      Shipment?
+
+  @@index([rfqId, transporterId])
+  @@map("quotes")
+}
+
+enum ShipmentStatus {
+  BOOKING_RECEIVED
+  CARGO_COLLECTED
+  WAREHOUSE_RECEIVED
+  DOCUMENTATION_PROCESSING
+  CUSTOMS_PROCESSING
+  DISPATCHED
+  IN_TRANSIT
+  DESTINATION_ARRIVAL
+  OUT_FOR_DELIVERY
+  DELIVERED
+  DELAYED
+  EXCEPTION_REPORTED
+}
+
+model Shipment {
+  id                  String             @id @default(uuid())
+  shipmentNumber      String             @unique
+  trackingNumber      String             @unique
+  shipperCompanyId    String
+  shipper             Company            @relation("ShipperCompany", fields: [shipperCompanyId], references: [id])
+  consigneeName       String?
+  consigneePhone      String?
+  quoteId             String?            @unique
+  quote               Quote?             @relation(fields: [quoteId], references: [id])
+  customerQuotationId String?
+  customerQuotation   CustomerQuotation? @relation(fields: [customerQuotationId], references: [id])
+  routeId             String?
+  route               Route?             @relation(fields: [routeId], references: [id])
+  vehicleId           String?
+  vehicle             Vehicle?           @relation(fields: [vehicleId], references: [id])
+  driverId            String?
+  driver              Driver?            @relation(fields: [driverId], references: [id])
+  goodsTypeId         String?
+  goodsType           GoodsType?         @relation(fields: [goodsTypeId], references: [id])
+  cargoScope          String             @default("DOMESTIC") // DOMESTIC, CROSS_BORDER, INTERNATIONAL
+  originCity          String
+  originCountry       String             @default("Uganda")
+  destCity            String
+  destCountry         String             @default("Uganda")
+  borderPost          String?
+  customsStatus       String             @default("NOT_REQUIRED")
+  customsReference    String?
+  waybillNo           String?
+  weightKg            Decimal?           @db.Decimal(12, 2)
+  weightUnit          String             @default("kg")
+  quantity            Int                @default(1)
+  freightAmount       Decimal?           @db.Decimal(14, 2)
+  currency            String             @default("UGX")
+  loadingDate         DateTime
+  expectedDelivery    DateTime?
+  actualDelivery      DateTime?
+  status              ShipmentStatus     @default(BOOKING_RECEIVED)
+  notes               String?
+  createdById         String
+  createdBy           User               @relation("CreatedBy", fields: [createdById], references: [id])
+  createdAt           DateTime           @default(now())
+  updatedAt           DateTime           @updatedAt
+
+  trackingEvents      TrackingEvent[]
+  documents           ShipmentDocument[]
+  invoices            Invoice[]
+  expenses            Expense[]
+
+  @@index([status, createdAt])
+  @@index([shipperCompanyId])
+  @@map("shipments")
+}
+
+model TrackingEvent {
+  id           String         @id @default(uuid())
+  shipmentId   String
+  shipment     Shipment       @relation(fields: [shipmentId], references: [id])
+  status       ShipmentStatus
+  location     String
+  city         String?
+  country      String?
+  latitude     Decimal?       @db.Decimal(9, 6)
+  longitude    Decimal?       @db.Decimal(9, 6)
+  notes        String?
+  isPublic     Boolean        @default(true)
+  recordedById String?
+  recordedBy   User?          @relation(fields: [recordedById], references: [id])
+  recordedAt   DateTime       @default(now())
+  createdAt    DateTime       @default(now())
+
+  @@index([shipmentId, recordedAt])
+  @@map("tracking_events")
+}
+
+model ShipmentDocument {
+  id           String    @id @default(uuid())
+  shipmentId   String
+  shipment     Shipment  @relation(fields: [shipmentId], references: [id])
+  docType      String    // COMMERCIAL_INVOICE, PACKING_LIST, CARGO_MANIFEST, BILL_OF_LADING, AIRWAY_BILL, CUSTOMS_ENTRY, POD, OTHER
+  title        String
+  fileName     String
+  originalName String
+  mimeType     String
+  sizeBytes    Int
+  signedBy     String?
+  receivedAt   DateTime?
+  notes        String?
+  uploadedById String?
+  uploadedBy   User?     @relation(fields: [uploadedById], references: [id])
+  createdAt    DateTime  @default(now())
+
+  @@index([shipmentId, docType])
+  @@map("shipment_documents")
+}
+
+model GpsDevice {
+  id           String         @id @default(uuid())
+  deviceImei   String         @unique
+  provider     String         // GENERIC_WEBHOOK, TELTONIKA, TRACCAR, QUECLINK
+  label        String?
+  vehicleId    String?        @unique
+  vehicle      Vehicle?       @relation(fields: [vehicleId], references: [id])
+  isActive     Boolean        @default(true)
+  lastPingAt   DateTime?
+  lastLat      Decimal?       @db.Decimal(9, 6)
+  lastLng      Decimal?       @db.Decimal(9, 6)
+  lastSpeedKmh Decimal?       @db.Decimal(6, 2)
+  createdAt    DateTime       @default(now())
+  updatedAt    DateTime       @updatedAt
+  telemetry    GpsTelemetry[]
+
+  @@map("gps_devices")
+}
+
+model GpsTelemetry {
+  id         String    @id @default(uuid())
+  deviceId   String
+  device     GpsDevice @relation(fields: [deviceId], references: [id])
+  latitude   Decimal   @db.Decimal(9, 6)
+  longitude  Decimal   @db.Decimal(9, 6)
+  speedKmh   Decimal?  @db.Decimal(6, 2)
+  heading    Decimal?  @db.Decimal(5, 2)
+  recordedAt DateTime  @default(now())
+
+  @@index([deviceId, recordedAt])
+  @@map("gps_telemetry")
+}
+
+enum InvoiceStatus {
+  DRAFT
+  ISSUED
+  PARTIALLY_PAID
+  PAID
+  DISPUTED
+  CANCELLED
+}
+
+model Invoice {
+  id            String        @id @default(uuid())
+  invoiceNumber String        @unique
+  shipmentId    String
+  shipment      Shipment      @relation(fields: [shipmentId], references: [id])
+  companyId     String
+  company       Company       @relation(fields: [companyId], references: [id])
+  freightAmount Decimal       @db.Decimal(14, 2)
+  otherCharges  Decimal       @default(0) @db.Decimal(14, 2)
+  vatRate       Decimal       @default(0) @db.Decimal(5, 2)
+  vatAmount     Decimal       @default(0) @db.Decimal(14, 2)
+  totalAmount   Decimal       @db.Decimal(14, 2)
+  paidAmount    Decimal       @default(0) @db.Decimal(14, 2)
+  balanceDue    Decimal       @db.Decimal(14, 2)
+  currency      String        @default("UGX")
+  status        InvoiceStatus @default(ISSUED)
+  invoiceDate   DateTime
+  dueDate       DateTime?
+  paidDate      DateTime?
+  notes         String?
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+
+  payments      Payment[]
+
+  @@index([status, dueDate])
+  @@index([companyId])
+  @@map("invoices")
+}
+
+model Payment {
+  id                   String   @id @default(uuid())
+  invoiceId            String
+  invoice              Invoice  @relation(fields: [invoiceId], references: [id])
+  amount               Decimal  @db.Decimal(14, 2)
+  currency             String   @default("UGX")
+  paymentMethod        String   // CASH, BANK_TRANSFER, MTN_MOMO, AIRTEL_MONEY, CHEQUE
+  referenceNumber      String?
+  payerName            String?
+  payerPhone           String?
+  paymentDate          DateTime
+  reconciliationStatus String   @default("RECORDED") // RECORDED, RECONCILED, FLAGGED
+  notes                String?
+  recordedById         String?
+  recordedBy           User?    @relation(fields: [recordedById], references: [id])
+  createdAt            DateTime @default(now())
+
+  @@index([invoiceId, paymentDate])
+  @@map("payments")
+}
+
+model Expense {
+  id                   String    @id @default(uuid())
+  shipmentId           String?
+  shipment             Shipment? @relation(fields: [shipmentId], references: [id])
+  vehicleId            String?
+  vehicle              Vehicle?  @relation(fields: [vehicleId], references: [id])
+  transporterCompanyId String?
+  transporter          Company?  @relation(fields: [transporterCompanyId], references: [id])
+  category             String    // FUEL, TRANSPORTER_PAYOUT, BORDER_CUSTOMS, DRIVER_ALLOWANCE, MAINTENANCE, WAREHOUSE, ADMIN, OTHER
+  amount               Decimal   @db.Decimal(14, 2)
+  currency             String    @default("UGX")
+  paymentMethod        String    @default("CASH")
+  referenceNumber      String?
+  expenseDate          DateTime
+  description          String
+  recordedById         String?
+  recordedBy           User?     @relation(fields: [recordedById], references: [id])
+  createdAt            DateTime  @default(now())
+
+  @@index([shipmentId, category])
+  @@index([expenseDate])
+  @@map("expenses")
+}
+
+model ActivityLog {
+  id        String   @id @default(uuid())
+  userId    String?
+  user      User?    @relation(fields: [userId], references: [id])
+  action    String
+  entity    String
+  entityId  String?
+  ipAddress String?
+  metadata  Json?
+  createdAt DateTime @default(now())
+
+  @@index([entity, entityId, createdAt])
+  @@map("activity_logs")
+}
