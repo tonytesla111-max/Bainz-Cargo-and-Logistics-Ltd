@@ -284,22 +284,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
       }
 
-      // 3. Seamless workspace entry (when ALLOW_DEMO_WORKSPACES=true)
-      if (demoAllowed) {
-        let preferredId: string | null = null;
-        try {
-          preferredId = localStorage.getItem(ACTIVE_WORKSPACE_KEY);
-        } catch {
-          preferredId = null;
-        }
-        const validPreferred = wsList.find((w) => w.id === preferredId)?.id;
-        const defaultId =
-          validPreferred || wsList.find((w) => w.role === 'SUPER_ADMIN')?.id || wsList[0]?.id || 'ws-ops-hq';
-        await switchWorkspace(defaultId);
-        return;
-      }
-
-      setUser(null);
+      // Enter the shared public workspace automatically; no sign-in form is shown.
+      const publicSession = await api.post<{ token: string; user: AuthUser }>('/auth/public-session');
+      setStoredToken(publicSession.token);
+      setUser(publicSession.user);
+      setWorkspaces([]);
+      return;
     } catch {
       setUser(null);
     } finally {
