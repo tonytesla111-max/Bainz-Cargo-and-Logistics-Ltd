@@ -49,28 +49,18 @@ function StartupScreen() {
 }
 
 function RoleGuard({ roles, children, useInternalShell = true }: { roles: UserRole[]; children: ReactNode; useInternalShell?: boolean }) {
-  const { user, loading, allowDemoWorkspaces, refreshSession, getHomePath } = useAuth();
-  useEffect(() => {
-    if (!loading && !user && allowDemoWorkspaces) {
-      void refreshSession();
-    }
-  }, [loading, user, allowDemoWorkspaces, refreshSession]);
+  const { user, loading, getHomePath } = useAuth();
 
-  if (loading || (!user && allowDemoWorkspaces)) return <StartupScreen />;
+  if (loading) return <StartupScreen />;
   if (!user) return <ProductionAuthGate />;
   if (!roles.includes(user.role)) return <Navigate to={getHomePath(user.role)} replace />;
   return useInternalShell ? <Layout>{children}</Layout> : <>{children}</>;
 }
 
 function CatchAllRedirect() {
-  const { user, loading, allowDemoWorkspaces, refreshSession, getHomePath } = useAuth();
-  useEffect(() => {
-    if (!loading && !user && allowDemoWorkspaces) {
-      void refreshSession();
-    }
-  }, [loading, user, allowDemoWorkspaces, refreshSession]);
+  const { user, loading, getHomePath } = useAuth();
 
-  if (loading || (!user && allowDemoWorkspaces)) return <StartupScreen />;
+  if (loading) return <StartupScreen />;
   if (!user) return <ProductionAuthGate />;
   return <Navigate to={getHomePath(user.role)} replace />;
 }
