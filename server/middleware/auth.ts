@@ -47,7 +47,7 @@ export function authenticate(req: AuthedRequest, res: Response, next: NextFuncti
   }
   try {
     const decoded = verifyToken(token);
-    const user = db
+    let user = db
       .prepare(
         `SELECT id, name, email, role, phone, customerId, transporterId, driverId, clearingAgentId,
                 isActive, tokenVersion, mustChangePassword
@@ -56,6 +56,20 @@ export function authenticate(req: AuthedRequest, res: Response, next: NextFuncti
       .get(decoded.sub) as
       | (Omit<AuthenticatedUser, 'mustChangePassword'> & { isActive: number; tokenVersion: number; mustChangePassword: number })
       | undefined;
+
+    // During rolling serverless restores, a signed session may still contain
+    // the pre-restore local ID while Supabase has already supplied the
+    // canonical row. Recover by the email inside the verified JWT, then apply
+    // the canonical database user's active flag, role and token version.
+    if (!user && decoded.email) {
+      user = db
+        .prepare(
+          `SELECT id, name, email, role, phone, customerId, transporterId, driverId, clearingAgentId,
+                  isActive, tokenVersion, mustChangePassword
+           FROM users WHERE lower(email) = lower(?)`
+        )
+        .get(decoded.email) as typeof user;
+    }
 
     if (!user || !user.isActive) {
       res.status(401).json({ message: 'Account is inactive or no longer exists' });
