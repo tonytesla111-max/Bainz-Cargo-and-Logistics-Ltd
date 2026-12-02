@@ -1,12 +1,15 @@
 import { Router, type Request, type Response } from 'express';
+import crypto from 'crypto';
 import { z } from 'zod';
-import { config } from '../config.ts';
+import { checkAppwriteBackendHealth, getAppwritePublicConfig, verifyAppwriteJwt } from '../appwrite.ts';
+import { config, type UserRole } from '../config.ts';
 import { db, newId } from '../db.ts';
 import { authenticate, authLimiter, type AuthedRequest } from '../middleware/auth.ts';
+import { dispatchNotification } from '../utils/notifications.ts';
 import {
   getClientIp,
   hashPassword,
-  logActivity,
+  logAudit,
   signToken,
   validatePasswordStrength,
   verifyPassword,
@@ -17,63 +20,559 @@ const router = Router();
 const setupSchema = z.object({
   name: z.string().trim().min(2).max(100),
   email: z.string().trim().email().toLowerCase(),
-  password: z.string().min(8).max(128),
+  password: z.string().min(10).max(128),
   phone: z.string().trim().max(30).optional().nullable(),
+});
+
+const registerCustomerSchema = z.object({
+  companyName: z.string().trim().min(2).max(160),
+  name: z.string().trim().min(2).max(100),
+  email: z.string().trim().email().toLowerCase(),
+  phone: z.string().trim().min(7).max(30),
+  city: z.string().trim().max(100).optional().nullable(),
+  country: z.string().trim().max(80).default('Uganda'),
+  address: z.string().trim().max(240).optional().nullable(),
+  password: z.string().min(10).max(128),
 });
 
 const loginSchema = z.object({
   email: z.string().trim().email().toLowerCase(),
-  password: z.string().min(1),
+  password: z.string().min(1).max(128),
 });
 
 const changePasswordSchema = z.object({
   currentPassword: z.string().min(1),
-  newPassword: z.string().min(8).max(128),
+  newPassword: z.string().min(10).max(128),
 });
 
 function setAuthCookie(res: Response, token: string): void {
   res.cookie('bcl_token', token, {
     httpOnly: true,
-    sameSite: 'lax',
+    sameSite: config.isProduction ? 'none' : 'lax',
     secure: config.isProduction,
+    partitioned: config.isProduction,
     maxAge: 12 * 60 * 60 * 1000,
-    path: '/',
   });
 }
 
-// GET /api/auth/status — public check for first-time setup and company branding
+function queryUserProfile(userId: string) {
+  return db
+    .prepare(
+      `SELECT u.id, u.name, u.email, u.role, u.phone, u.isActive, u.tokenVersion, u.mustChangePassword,
+              u.customerId, u.transporterId, u.driverId, u.clearingAgentId,
+              c.companyName as customerName,
+              t.businessName as transporterName, t.verificationStatus as transporterVerificationStatus,
+              ca.companyName as clearingAgentName,
+              d.name as driverProfileName
+       FROM users u
+       LEFT JOIN customers c ON c.id = u.customerId
+       LEFT JOIN transporters t ON t.id = u.transporterId
+       LEFT JOIN clearing_agents ca ON ca.id = u.clearingAgentId
+       LEFT JOIN drivers d ON d.id = u.driverId
+       WHERE u.id = ?`
+    )
+    .get(userId) as
+    | {
+        id: string;
+        name: string;
+        email: string;
+        role: UserRole;
+        phone: string | null;
+        isActive: number;
+        tokenVersion: number;
+        mustChangePassword: number;
+        customerId: string | null;
+        transporterId: string | null;
+        driverId: string | null;
+        clearingAgentId: string | null;
+        customerName: string | null;
+        transporterName: string | null;
+        transporterVerificationStatus: string | null;
+        clearingAgentName: string | null;
+        driverProfileName: string | null;
+      }
+    | undefined;
+}
+
+// GET /api/auth/status
 router.get('/status', (_req: Request, res: Response) => {
-  const userCount = db.prepare('SELECT COUNT(*) as count FROM users').get() as { count: number };
-  const settings = db
+  const branding = db
     .prepare('SELECT companyName, logoUrl, defaultCurrency, timezone, dateFormat FROM company_settings WHERE id = ?')
-    .get('default') as Record<string, unknown> | undefined;
+    .get('default');
+  const userCount = (
+    db.prepare(`SELECT COUNT(*) as c FROM users WHERE password NOT LIKE '!workspace-%'`).get() as { c: number }
+  ).c;
+  res.json({
+    needsSetup: userCount === 0,
+    allowDemoWorkspaces: config.allowDemoWorkspaces,
+    branding,
+    providers: config.providers,
+    appwrite: getAppwritePublicConfig(),
+  });
+});
+
+// GET /api/auth/appwrite-status — Live check of Appwrite auth & database integration
+router.get('/appwrite-status', async (_req: Request, res: Response) => {
+  const status = await checkAppwriteBackendHealth();
+  res.json(status);
+});
+
+// POST /api/auth/appwrite-exchange — Verify an Appwrite user JWT and issue a scoped Bainz session
+router.post('/appwrite-exchange', authLimiter, async (req: Request, res: Response) => {
+  const appwritePub = getAppwritePublicConfig();
+  if (!appwritePub.configured) {
+    res.status(503).json({
+      message: 'Appwrite authentication is not configured yet. Set APPWRITE_PROJECT_ID and APPWRITE_ENDPOINT in environment variables.',
+    });
+    return;
+  }
+
+  const parsed = z
+    .object({
+      jwt: z.string().trim().min(16),
+      companyName: z.string().trim().min(2).max(160).optional(),
+      phone: z.string().trim().min(7).max(30).optional(),
+      city: z.string().trim().max(100).optional(),
+      country: z.string().trim().max(80).optional(),
+    })
+    .safeParse(req.body || {});
+
+  if (!parsed.success) {
+    res.status(401).json({ message: 'Valid Appwrite session JWT is required.' });
+    return;
+  }
+
+  let awUser;
+  try {
+    awUser = await verifyAppwriteJwt(parsed.data.jwt);
+  } catch {
+    res.status(401).json({ message: 'Invalid or expired Appwrite session token.' });
+    return;
+  }
+
+  // Look up existing user by verified Appwrite email
+  const existing = db.prepare('SELECT id FROM users WHERE email = ?').get(awUser.email) as { id: string } | undefined;
+  let targetUserId = existing?.id;
+
+  if (!targetUserId) {
+    const adminEmails = new Set(
+      (process.env.APPWRITE_ADMIN_EMAILS || '')
+        .split(',')
+        .map((e) => e.trim().toLowerCase())
+        .filter(Boolean)
+    );
+    const hasRealUsers =
+      (db.prepare(`SELECT COUNT(*) as c FROM users WHERE password NOT LIKE '!workspace-%'`).get() as { c: number }).c > 0;
+    const assignAdmin = adminEmails.has(awUser.email) || !hasRealUsers;
+
+    targetUserId = newId();
+    const internalHash = `!appwrite-${awUser.id}-${crypto.randomBytes(12).toString('hex')}`;
+
+    if (assignAdmin) {
+      db.prepare(`
+        INSERT INTO users (id, name, email, password, role, phone, isActive, mustChangePassword, tokenVersion)
+        VALUES (?, ?, ?, ?, 'SUPER_ADMIN', ?, 1, 0, 0)
+      `).run(targetUserId, awUser.name, awUser.email, internalHash, parsed.data.phone || awUser.phone || null);
+    } else {
+      const customerId = newId();
+      const orgName = parsed.data.companyName || `${awUser.name} Logistics`;
+      const phone = parsed.data.phone || awUser.phone || '+256';
+      const tx = db.transaction(() => {
+        db.prepare(`
+          INSERT INTO customers (id, companyName, contactPerson, phone, email, city, country, billingCurrency)
+          VALUES (?, ?, ?, ?, ?, ?, ?, 'UGX')
+        `).run(customerId, orgName, awUser.name, phone, awUser.email, parsed.data.city || null, parsed.data.country || 'Uganda');
+
+        db.prepare(`
+          INSERT INTO users (id, name, email, password, role, phone, customerId, isActive, mustChangePassword, tokenVersion)
+          VALUES (?, ?, ?, ?, 'CUSTOMER', ?, ?, 1, 0, 0)
+        `).run(targetUserId, awUser.name, awUser.email, internalHash, phone, customerId);
+      });
+      tx();
+    }
+  }
+
+  const user = queryUserProfile(targetUserId);
+  if (!user || !user.isActive) {
+    res.status(403).json({ message: 'Your account is deactivated. Contact Bainz administration.' });
+    return;
+  }
+
+  const token = signToken({
+    sub: user.id,
+    email: user.email,
+    role: user.role,
+    tokenVersion: user.tokenVersion,
+    customerId: user.customerId,
+    transporterId: user.transporterId,
+    driverId: user.driverId,
+    clearingAgentId: user.clearingAgentId,
+  });
+  setAuthCookie(res, token);
+
+  logAudit({
+    userId: user.id,
+    action: 'APPWRITE_LOGIN_SUCCESS',
+    entity: 'User',
+    entityId: user.id,
+    ipAddress: getClientIp(req),
+    metadata: { appwriteUserId: awUser.id, role: user.role },
+  });
 
   res.json({
-    needsSetup: userCount.count === 0,
-    branding: settings || {
-      companyName: 'Bainz Cargo & Logistics Ltd',
-      logoUrl: null,
-      defaultCurrency: 'UGX',
-      timezone: 'Africa/Kampala',
-      dateFormat: 'DD/MM/YYYY',
+    token,
+    appwriteUser: awUser,
+    user: {
+      id: user.id,
+      name: user.name,
+      email: user.email,
+      role: user.role,
+      phone: user.phone,
+      customerId: user.customerId,
+      customerName: user.customerName,
+      transporterId: user.transporterId,
+      transporterName: user.transporterName,
+      transporterVerificationStatus: user.transporterVerificationStatus,
+      driverId: user.driverId,
+      clearingAgentId: user.clearingAgentId,
+      clearingAgentName: user.clearingAgentName,
+      mustChangePassword: Boolean(user.mustChangePassword),
     },
   });
 });
 
-// POST /api/auth/setup — one-time initial Super Admin creation (only when zero users exist)
-router.post('/setup', authLimiter, async (req: Request, res: Response) => {
-  const existing = db.prepare('SELECT COUNT(*) as count FROM users').get() as { count: number };
-  if (existing.count > 0) {
-    res.status(403).json({ message: 'Initial administrator setup has already been completed.' });
+// GET /api/auth/workspaces — Available role & partner workspaces for instant switching in preview/demo mode
+router.get('/workspaces', (_req: Request, res: Response) => {
+  if (!config.allowDemoWorkspaces) {
+    res.status(403).json({ message: 'Workspace switching is disabled in production mode.' });
+    return;
+  }
+  const rows = db
+    .prepare(
+      `SELECT u.id, u.name, u.role, u.customerId, u.transporterId, u.driverId, u.clearingAgentId,
+              c.companyName as customerName,
+              t.businessName as transporterName, t.verificationStatus as transporterVerificationStatus,
+              ca.companyName as clearingAgentName,
+              d.name as driverProfileName
+       FROM users u
+       LEFT JOIN customers c ON c.id = u.customerId
+       LEFT JOIN transporters t ON t.id = u.transporterId
+       LEFT JOIN clearing_agents ca ON ca.id = u.clearingAgentId
+       LEFT JOIN drivers d ON d.id = u.driverId
+       WHERE u.isActive = 1
+       ORDER BY CASE u.role
+         WHEN 'SUPER_ADMIN' THEN 0
+         WHEN 'OPERATIONS' THEN 1
+         WHEN 'MANAGEMENT' THEN 2
+         WHEN 'FINANCE' THEN 3
+         WHEN 'CUSTOMER' THEN 4
+         WHEN 'TRANSPORTER_ADMIN' THEN 5
+         WHEN 'CLEARING_AGENT' THEN 6
+         WHEN 'DRIVER' THEN 7
+         ELSE 8
+       END, u.name ASC`
+    )
+    .all();
+
+  res.json({ data: rows });
+});
+
+// POST /api/auth/switch-workspace — Issue a genuine scoped JWT & HttpOnly cookie for the chosen workspace
+router.post('/switch-workspace', (req: Request, res: Response) => {
+  if (!config.allowDemoWorkspaces) {
+    res.status(403).json({ message: 'Workspace switching is disabled in production mode.' });
+    return;
+  }
+  const parsed = z
+    .object({
+      userId: z.string().min(1).optional(),
+      role: z.string().min(1).optional(),
+    })
+    .safeParse(req.body || {});
+
+  if (!parsed.success) {
+    res.status(400).json({ message: 'Workspace userId or role is required.' });
     return;
   }
 
+  let targetId = parsed.data.userId;
+  if (!targetId && parsed.data.role) {
+    const byRole = db.prepare('SELECT id FROM users WHERE role = ? AND isActive = 1 ORDER BY createdAt ASC LIMIT 1').get(parsed.data.role) as
+      | { id: string }
+      | undefined;
+    targetId = byRole?.id;
+  }
+  if (!targetId) {
+    const fallback = db.prepare(`SELECT id FROM users WHERE isActive = 1 ORDER BY CASE WHEN role = 'SUPER_ADMIN' THEN 0 ELSE 1 END, createdAt ASC LIMIT 1`).get() as
+      | { id: string }
+      | undefined;
+    targetId = fallback?.id;
+  }
+
+  const user = targetId ? queryUserProfile(targetId) : undefined;
+  if (!user || !user.isActive) {
+    res.status(404).json({ message: 'Selected workspace is unavailable or inactive.' });
+    return;
+  }
+
+  const token = signToken({
+    sub: user.id,
+    email: user.email,
+    role: user.role,
+    tokenVersion: user.tokenVersion,
+    customerId: user.customerId,
+    transporterId: user.transporterId,
+    driverId: user.driverId,
+    clearingAgentId: user.clearingAgentId,
+  });
+  setAuthCookie(res, token);
+
+  logAudit({
+    userId: user.id,
+    action: 'WORKSPACE_SWITCHED',
+    entity: 'User',
+    entityId: user.id,
+    ipAddress: getClientIp(req),
+    metadata: { role: user.role },
+  });
+
+  res.json({
+    token,
+    user: {
+      id: user.id,
+      name: user.name,
+      email: user.email,
+      role: user.role,
+      phone: user.phone,
+      customerId: user.customerId,
+      customerName: user.customerName,
+      transporterId: user.transporterId,
+      transporterName: user.transporterName,
+      transporterVerificationStatus: user.transporterVerificationStatus,
+      driverId: user.driverId,
+      clearingAgentId: user.clearingAgentId,
+      clearingAgentName: user.clearingAgentName,
+      mustChangePassword: Boolean(user.mustChangePassword),
+    },
+  });
+});
+
+// POST /api/auth/quick-customer — Instant customer profile onboarding without sign-in friction (preview/demo only)
+router.post('/quick-customer', authLimiter, (req: Request, res: Response) => {
+  if (!config.allowDemoWorkspaces) {
+    res.status(403).json({ message: 'Instant workspace creation is disabled in production mode.' });
+    return;
+  }
+  const parsed = z
+    .object({
+      companyName: z.string().trim().min(2).max(160),
+      name: z.string().trim().min(2).max(100),
+      phone: z.string().trim().min(7).max(30),
+      email: z.string().trim().email().toLowerCase().optional().or(z.literal('')),
+      city: z.string().trim().max(100).optional().nullable(),
+      country: z.string().trim().max(80).default('Uganda'),
+      address: z.string().trim().max(240).optional().nullable(),
+    })
+    .safeParse(req.body);
+
+  if (!parsed.success) {
+    res.status(422).json({ message: 'Please provide company name, contact name, and phone number.' });
+    return;
+  }
+
+  const d = parsed.data;
+  const customerId = newId();
+  const userId = newId();
+  const email = d.email || `customer-${customerId.slice(0, 8)}@bainz-workspace.local`;
+  if (db.prepare('SELECT id FROM users WHERE email = ?').get(email)) {
+    res.status(409).json({ message: 'A workspace user with this email already exists.' });
+    return;
+  }
+  const internalLock = `!workspace-${Date.now()}-${customerId}`;
+
+  const tx = db.transaction(() => {
+    db.prepare(`
+      INSERT INTO customers (id, companyName, contactPerson, phone, email, address, city, country, billingCurrency)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'UGX')
+    `).run(customerId, d.companyName, d.name, d.phone, d.email || null, d.address || null, d.city || null, d.country || 'Uganda');
+
+    db.prepare(`
+      INSERT INTO users (id, name, email, password, role, phone, customerId, isActive, mustChangePassword, tokenVersion)
+      VALUES (?, ?, ?, ?, 'CUSTOMER', ?, ?, 1, 0, 0)
+    `).run(userId, d.name, email, internalLock, d.phone, customerId);
+  });
+  tx();
+
+  const token = signToken({
+    sub: userId,
+    email,
+    role: 'CUSTOMER',
+    tokenVersion: 0,
+    customerId,
+  });
+  setAuthCookie(res, token);
+
+  logAudit({ userId, action: 'QUICK_CUSTOMER_ONBOARD', entity: 'Customer', entityId: customerId, ipAddress: getClientIp(req), metadata: { companyName: d.companyName } });
+
+  res.status(201).json({
+    token,
+    user: {
+      id: userId,
+      name: d.name,
+      email,
+      role: 'CUSTOMER',
+      phone: d.phone,
+      customerId,
+      customerName: d.companyName,
+    },
+  });
+});
+
+// POST /api/auth/quick-transporter — Instant transporter partner onboarding without sign-in friction (preview/demo only)
+router.post('/quick-transporter', authLimiter, (req: Request, res: Response) => {
+  if (!config.allowDemoWorkspaces) {
+    res.status(403).json({ message: 'Instant workspace creation is disabled in production mode.' });
+    return;
+  }
+  const parsed = z
+    .object({
+      businessName: z.string().trim().min(2).max(160),
+      name: z.string().trim().min(2).max(100),
+      phone: z.string().trim().min(7).max(30),
+      country: z.string().trim().max(80).default('Uganda'),
+      operatingRegions: z.string().trim().max(240).optional().nullable(),
+    })
+    .safeParse(req.body);
+
+  if (!parsed.success) {
+    res.status(422).json({ message: 'Please provide business name, contact name, and phone number.' });
+    return;
+  }
+
+  const d = parsed.data;
+  const transporterId = newId();
+  const userId = newId();
+  const email = `transporter-${transporterId.slice(0, 8)}@bainz-workspace.local`;
+  const internalLock = `!workspace-${Date.now()}-${transporterId}`;
+
+  const tx = db.transaction(() => {
+    db.prepare(`
+      INSERT INTO transporters (id, businessName, contactPerson, phone, country, operatingRegions, verificationStatus)
+      VALUES (?, ?, ?, ?, ?, ?, 'PENDING_VERIFICATION')
+    `).run(transporterId, d.businessName, d.name, d.phone, d.country || 'Uganda', d.operatingRegions || null);
+
+    db.prepare(`
+      INSERT INTO users (id, name, email, password, role, phone, transporterId, isActive, mustChangePassword, tokenVersion)
+      VALUES (?, ?, ?, ?, 'TRANSPORTER_ADMIN', ?, ?, 1, 0, 0)
+    `).run(userId, d.name, email, internalLock, d.phone, transporterId);
+  });
+  tx();
+
+  const token = signToken({
+    sub: userId,
+    email,
+    role: 'TRANSPORTER_ADMIN',
+    tokenVersion: 0,
+    transporterId,
+  });
+  setAuthCookie(res, token);
+
+  logAudit({ userId, action: 'QUICK_TRANSPORTER_ONBOARD', entity: 'Transporter', entityId: transporterId, ipAddress: getClientIp(req), metadata: { businessName: d.businessName } });
+
+  res.status(201).json({
+    token,
+    user: {
+      id: userId,
+      name: d.name,
+      email,
+      role: 'TRANSPORTER_ADMIN',
+      phone: d.phone,
+      transporterId,
+      transporterName: d.businessName,
+      transporterVerificationStatus: 'PENDING_VERIFICATION',
+    },
+  });
+});
+
+// POST /api/auth/quick-agency — Instant clearing agency partner onboarding without sign-in friction (preview/demo only)
+router.post('/quick-agency', authLimiter, (req: Request, res: Response) => {
+  if (!config.allowDemoWorkspaces) {
+    res.status(403).json({ message: 'Instant workspace creation is disabled in production mode.' });
+    return;
+  }
+  const parsed = z
+    .object({
+      companyName: z.string().trim().min(2).max(160),
+      name: z.string().trim().min(2).max(100),
+      phone: z.string().trim().min(7).max(30),
+      country: z.string().trim().max(80).default('Uganda'),
+      borderPosts: z.string().trim().max(240).optional().nullable(),
+    })
+    .safeParse(req.body);
+
+  if (!parsed.success) {
+    res.status(422).json({ message: 'Please provide agency name, contact name, and phone number.' });
+    return;
+  }
+
+  const d = parsed.data;
+  const clearingAgentId = newId();
+  const userId = newId();
+  const email = `agency-${clearingAgentId.slice(0, 8)}@bainz-workspace.local`;
+  const internalLock = `!workspace-${Date.now()}-${clearingAgentId}`;
+
+  const tx = db.transaction(() => {
+    db.prepare(`
+      INSERT INTO clearing_agents (id, companyName, contactPerson, phone, country, borderPosts)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `).run(clearingAgentId, d.companyName, d.name, d.phone, d.country || 'Uganda', d.borderPosts || null);
+
+    db.prepare(`
+      INSERT INTO users (id, name, email, password, role, phone, clearingAgentId, isActive, mustChangePassword, tokenVersion)
+      VALUES (?, ?, ?, ?, 'CLEARING_AGENT', ?, ?, 1, 0, 0)
+    `).run(userId, d.name, email, internalLock, d.phone, clearingAgentId);
+  });
+  tx();
+
+  const token = signToken({
+    sub: userId,
+    email,
+    role: 'CLEARING_AGENT',
+    tokenVersion: 0,
+    clearingAgentId,
+  });
+  setAuthCookie(res, token);
+
+  logAudit({ userId, action: 'QUICK_AGENCY_ONBOARD', entity: 'ClearingAgent', entityId: clearingAgentId, ipAddress: getClientIp(req), metadata: { companyName: d.companyName } });
+
+  res.status(201).json({
+    token,
+    user: {
+      id: userId,
+      name: d.name,
+      email,
+      role: 'CLEARING_AGENT',
+      phone: d.phone,
+      clearingAgentId,
+      clearingAgentName: d.companyName,
+    },
+  });
+});
+
+// POST /api/auth/setup — One-time Initial Super Administrator Setup (zero hardcoded credentials)
+router.post('/setup', authLimiter, async (req: Request, res: Response) => {
+  const userCount = (
+    db.prepare(`SELECT COUNT(*) as c FROM users WHERE password NOT LIKE '!workspace-%'`).get() as { c: number }
+  ).c;
+  if (userCount > 0) {
+    res.status(403).json({ message: 'Initial setup has already been completed.' });
+    return;
+  }
   const parsed = setupSchema.safeParse(req.body);
   if (!parsed.success) {
-    res.status(422).json({ message: 'Invalid setup details', errors: parsed.error.flatten() });
+    res.status(422).json({ message: 'Please provide valid administrator details.', errors: parsed.error.flatten() });
     return;
   }
-
   const pwErr = validatePasswordStrength(parsed.data.password);
   if (pwErr) {
     res.status(422).json({ message: pwErr });
@@ -87,112 +586,190 @@ router.post('/setup', authLimiter, async (req: Request, res: Response) => {
     VALUES (?, ?, ?, ?, 'SUPER_ADMIN', ?, 1, 0, 0)
   `).run(id, parsed.data.name, parsed.data.email, hashed, parsed.data.phone || null);
 
-  const token = signToken({ userId: id, role: 'SUPER_ADMIN', tokenVersion: 0 });
-  setAuthCookie(res, token);
-
-  logActivity({
+  logAudit({
     userId: id,
-    action: 'INITIAL_ADMIN_SETUP',
+    action: 'INITIAL_SUPER_ADMIN_SETUP',
     entity: 'User',
     entityId: id,
     ipAddress: getClientIp(req),
     metadata: { email: parsed.data.email },
   });
 
+  const token = signToken({ sub: id, email: parsed.data.email, role: 'SUPER_ADMIN', tokenVersion: 0 });
+  setAuthCookie(res, token);
+
+  res.status(201).json({
+    token,
+    user: { id, name: parsed.data.name, email: parsed.data.email, role: 'SUPER_ADMIN', phone: parsed.data.phone || null },
+  });
+});
+
+// POST /api/auth/register-customer — Instant Customer Portal self-registration with strict customer-scoped access
+router.post('/register-customer', authLimiter, async (req: Request, res: Response) => {
+  const parsed = registerCustomerSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(422).json({ message: 'Please complete all required registration fields.', errors: parsed.error.flatten() });
+    return;
+  }
+  const d = parsed.data;
+  const pwErr = validatePasswordStrength(d.password);
+  if (pwErr) {
+    res.status(422).json({ message: pwErr });
+    return;
+  }
+
+  const existing = db.prepare('SELECT id FROM users WHERE email = ?').get(d.email);
+  if (existing) {
+    res.status(409).json({ message: 'An account with this email already exists. Please sign in instead.' });
+    return;
+  }
+
+  const customerId = newId();
+  const userId = newId();
+  const hashed = await hashPassword(d.password);
+
+  const tx = db.transaction(() => {
+    db.prepare(`
+      INSERT INTO customers (id, companyName, contactPerson, phone, email, address, city, country, billingCurrency)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'UGX')
+    `).run(customerId, d.companyName, d.name, d.phone, d.email, d.address || null, d.city || null, d.country || 'Uganda');
+
+    db.prepare(`
+      INSERT INTO users (id, name, email, password, role, phone, customerId, isActive, mustChangePassword, tokenVersion)
+      VALUES (?, ?, ?, ?, 'CUSTOMER', ?, ?, 1, 0, 0)
+    `).run(userId, d.name, d.email, hashed, d.phone, customerId);
+  });
+  tx();
+
+  logAudit({
+    userId,
+    action: 'CUSTOMER_SELF_REGISTER',
+    entity: 'Customer',
+    entityId: customerId,
+    ipAddress: getClientIp(req),
+    metadata: { companyName: d.companyName, email: d.email },
+  });
+
+  dispatchNotification({
+    eventType: 'BOOKING_CONFIRMATION',
+    title: 'New Customer Registered',
+    message: `${d.companyName} (${d.name}) registered on the Customer Portal.`,
+    entityType: 'Customer',
+    entityId: customerId,
+    recipientRoles: ['SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS'],
+  });
+
+  const token = signToken({
+    sub: userId,
+    email: d.email,
+    role: 'CUSTOMER',
+    tokenVersion: 0,
+    customerId,
+  });
+  setAuthCookie(res, token);
+
   res.status(201).json({
     token,
     user: {
-      id,
-      name: parsed.data.name,
-      email: parsed.data.email,
-      role: 'SUPER_ADMIN',
-      phone: parsed.data.phone || null,
-      companyId: null,
-      mustChangePassword: false,
+      id: userId,
+      name: d.name,
+      email: d.email,
+      role: 'CUSTOMER',
+      phone: d.phone,
+      customerId,
+      customerName: d.companyName,
     },
   });
 });
 
-// POST /api/auth/login — hardened with per-account lockout and audit log
+// POST /api/auth/login
 router.post('/login', authLimiter, async (req: Request, res: Response) => {
   const parsed = loginSchema.safeParse(req.body);
   if (!parsed.success) {
-    res.status(422).json({ message: 'Valid email and password are required.' });
+    res.status(400).json({ message: 'Valid email and password are required.' });
     return;
   }
-
+  const { email, password } = parsed.data;
   const user = db
     .prepare(
-      `SELECT id, name, email, password, role, phone, isActive, mustChangePassword, tokenVersion,
-              failedLoginAttempts, lockedUntil, companyId
-       FROM users WHERE email = ?`
+      `SELECT u.*, c.companyName as customerName, t.businessName as transporterName,
+              t.verificationStatus as transporterVerificationStatus,
+              ca.companyName as clearingAgentName, d.name as driverProfileName
+       FROM users u
+       LEFT JOIN customers c ON c.id = u.customerId
+       LEFT JOIN transporters t ON t.id = u.transporterId
+       LEFT JOIN clearing_agents ca ON ca.id = u.clearingAgentId
+       LEFT JOIN drivers d ON d.id = u.driverId
+       WHERE u.email = ?`
     )
-    .get(parsed.data.email) as
+    .get(email) as
     | {
         id: string;
         name: string;
         email: string;
         password: string;
-        role: string;
+        role: UserRole;
         phone: string | null;
         isActive: number;
         mustChangePassword: number;
         tokenVersion: number;
         failedLoginAttempts: number;
         lockedUntil: string | null;
-        companyId: string | null;
+        customerId: string | null;
+        transporterId: string | null;
+        driverId: string | null;
+        clearingAgentId: string | null;
+        customerName: string | null;
+        transporterName: string | null;
+        transporterVerificationStatus: string | null;
+        clearingAgentName: string | null;
       }
     | undefined;
 
-  if (!user || !user.isActive) {
+  if (!user) {
     res.status(401).json({ message: 'Invalid email or password.' });
+    return;
+  }
+
+  if (!user.isActive) {
+    res.status(403).json({ message: 'Your account has been deactivated. Contact Bainz administration.' });
     return;
   }
 
   if (user.lockedUntil && new Date(user.lockedUntil).getTime() > Date.now()) {
-    res.status(423).json({
-      message: 'Account temporarily locked due to repeated failed sign-in attempts. Try again in 15 minutes.',
-    });
+    res.status(423).json({ message: 'Account temporarily locked after repeated failed attempts. Try again in 15 minutes.' });
     return;
   }
 
-  const valid = await verifyPassword(parsed.data.password, user.password);
-  if (!valid) {
-    const nextAttempts = (user.failedLoginAttempts || 0) + 1;
-    const lockedUntil = nextAttempts >= 5 ? new Date(Date.now() + 15 * 60 * 1000).toISOString() : null;
-    db.prepare('UPDATE users SET failedLoginAttempts = ?, lockedUntil = ? WHERE id = ?').run(
-      nextAttempts,
+  const ok = await verifyPassword(password, user.password);
+  if (!ok) {
+    const attempts = (user.failedLoginAttempts || 0) + 1;
+    const lockedUntil = attempts >= 5 ? new Date(Date.now() + 15 * 60 * 1000).toISOString() : null;
+    db.prepare(`UPDATE users SET failedLoginAttempts = ?, lockedUntil = ?, updatedAt = datetime('now') WHERE id = ?`).run(
+      attempts,
       lockedUntil,
       user.id
     );
-    logActivity({
-      userId: user.id,
-      action: 'LOGIN_FAILED',
-      entity: 'Auth',
-      entityId: user.id,
-      ipAddress: getClientIp(req),
-      metadata: { attempts: nextAttempts },
-    });
+    logAudit({ userId: user.id, action: 'LOGIN_FAILED', entity: 'User', entityId: user.id, ipAddress: getClientIp(req), metadata: { attempts } });
     res.status(401).json({ message: 'Invalid email or password.' });
     return;
   }
 
-  db.prepare('UPDATE users SET failedLoginAttempts = 0, lockedUntil = NULL WHERE id = ?').run(user.id);
+  db.prepare(`UPDATE users SET failedLoginAttempts = 0, lockedUntil = NULL, updatedAt = datetime('now') WHERE id = ?`).run(user.id);
 
   const token = signToken({
-    userId: user.id,
-    role: user.role as Parameters<typeof signToken>[0]['role'],
+    sub: user.id,
+    email: user.email,
+    role: user.role,
     tokenVersion: user.tokenVersion,
+    customerId: user.customerId,
+    transporterId: user.transporterId,
+    driverId: user.driverId,
+    clearingAgentId: user.clearingAgentId,
   });
   setAuthCookie(res, token);
 
-  logActivity({
-    userId: user.id,
-    action: 'LOGIN_SUCCESS',
-    entity: 'Auth',
-    entityId: user.id,
-    ipAddress: getClientIp(req),
-  });
+  logAudit({ userId: user.id, action: 'LOGIN_SUCCESS', entity: 'User', entityId: user.id, ipAddress: getClientIp(req), metadata: { role: user.role } });
 
   res.json({
     token,
@@ -202,88 +779,96 @@ router.post('/login', authLimiter, async (req: Request, res: Response) => {
       email: user.email,
       role: user.role,
       phone: user.phone,
-      companyId: user.companyId,
+      customerId: user.customerId,
+      customerName: user.customerName,
+      transporterId: user.transporterId,
+      transporterName: user.transporterName,
+      transporterVerificationStatus: user.transporterVerificationStatus,
+      driverId: user.driverId,
+      clearingAgentId: user.clearingAgentId,
+      clearingAgentName: user.clearingAgentName,
       mustChangePassword: Boolean(user.mustChangePassword),
     },
   });
 });
 
-// POST /api/auth/logout
 router.post('/logout', authenticate, (req: AuthedRequest, res: Response) => {
-  res.clearCookie('bcl_token', { path: '/' });
-  logActivity({
-    userId: req.user?.id,
-    action: 'LOGOUT',
-    entity: 'Auth',
-    entityId: req.user?.id,
-    ipAddress: getClientIp(req),
+  res.clearCookie('bcl_token', {
+    httpOnly: true,
+    sameSite: config.isProduction ? 'none' : 'lax',
+    secure: config.isProduction,
+    partitioned: config.isProduction,
   });
+  logAudit({ userId: req.user?.id, action: 'LOGOUT', entity: 'User', entityId: req.user?.id, ipAddress: getClientIp(req) });
   res.json({ message: 'Signed out successfully' });
 });
 
-// GET /api/auth/me
 router.get('/me', authenticate, (req: AuthedRequest, res: Response) => {
-  const user = db
+  const row = db
     .prepare(
-      `SELECT u.id, u.name, u.email, u.role, u.phone, u.isActive, u.mustChangePassword, u.companyId,
-              c.name as companyName
+      `SELECT u.id, u.name, u.email, u.role, u.phone, u.customerId, u.transporterId, u.driverId, u.clearingAgentId, u.mustChangePassword,
+              c.companyName as customerName, t.businessName as transporterName, t.verificationStatus as transporterVerificationStatus,
+              ca.companyName as clearingAgentName, d.name as driverProfileName
        FROM users u
-       LEFT JOIN companies c ON c.id = u.companyId
+       LEFT JOIN customers c ON c.id = u.customerId
+       LEFT JOIN transporters t ON t.id = u.transporterId
+       LEFT JOIN clearing_agents ca ON ca.id = u.clearingAgentId
+       LEFT JOIN drivers d ON d.id = u.driverId
        WHERE u.id = ?`
     )
-    .get(req.user!.id) as Record<string, unknown> | undefined;
-
-  if (!user) {
-    res.status(404).json({ message: 'User not found' });
-    return;
-  }
-  res.json({ ...user, mustChangePassword: Boolean(user.mustChangePassword) });
+    .get(req.user!.id);
+  res.json(row);
 });
 
-// POST /api/auth/change-password — invalidates all prior sessions via tokenVersion++
 router.post('/change-password', authenticate, async (req: AuthedRequest, res: Response) => {
   const parsed = changePasswordSchema.safeParse(req.body);
   if (!parsed.success) {
-    res.status(422).json({ message: 'Current and new password are required.' });
+    res.status(422).json({ message: 'Please provide current and new passwords.' });
     return;
   }
-
   const pwErr = validatePasswordStrength(parsed.data.newPassword);
   if (pwErr) {
     res.status(422).json({ message: pwErr });
     return;
   }
+  const user = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user!.id) as {
+    id: string;
+    email: string;
+    role: UserRole;
+    password: string;
+    tokenVersion: number;
+    customerId: string | null;
+    transporterId: string | null;
+    driverId: string | null;
+    clearingAgentId: string | null;
+  };
 
-  const record = db
-    .prepare('SELECT password, tokenVersion, role FROM users WHERE id = ?')
-    .get(req.user!.id) as { password: string; tokenVersion: number; role: string } | undefined;
-
-  if (!record || !(await verifyPassword(parsed.data.currentPassword, record.password))) {
-    res.status(401).json({ message: 'Current password is incorrect.' });
+  const match = await verifyPassword(parsed.data.currentPassword, user.password);
+  if (!match) {
+    res.status(400).json({ message: 'Current password is incorrect.' });
     return;
   }
 
+  const nextVersion = (user.tokenVersion || 0) + 1;
   const hashed = await hashPassword(parsed.data.newPassword);
-  const nextVersion = record.tokenVersion + 1;
-  db.prepare(
-    `UPDATE users SET password = ?, mustChangePassword = 0, tokenVersion = ?, updatedAt = datetime('now') WHERE id = ?`
-  ).run(hashed, nextVersion, req.user!.id);
+  db.prepare(`UPDATE users SET password = ?, mustChangePassword = 0, tokenVersion = ?, updatedAt = datetime('now') WHERE id = ?`).run(
+    hashed,
+    nextVersion,
+    user.id
+  );
 
   const token = signToken({
-    userId: req.user!.id,
-    role: record.role as Parameters<typeof signToken>[0]['role'],
+    sub: user.id,
+    email: user.email,
+    role: user.role,
     tokenVersion: nextVersion,
+    customerId: user.customerId,
+    transporterId: user.transporterId,
+    driverId: user.driverId,
+    clearingAgentId: user.clearingAgentId,
   });
   setAuthCookie(res, token);
-
-  logActivity({
-    userId: req.user!.id,
-    action: 'PASSWORD_CHANGED',
-    entity: 'User',
-    entityId: req.user!.id,
-    ipAddress: getClientIp(req),
-  });
-
+  logAudit({ userId: user.id, action: 'PASSWORD_CHANGED', entity: 'User', entityId: user.id, ipAddress: getClientIp(req) });
   res.json({ message: 'Password updated successfully.', token });
 });
 

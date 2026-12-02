@@ -1,218 +1,228 @@
-import {
-  BarChart3,
-  Building2,
-  ClipboardList,
-  Compass,
-  FileSpreadsheet,
-  LayoutDashboard,
-  LogOut,
-  Menu,
-  Package,
-  Receipt,
-  Settings,
-  Truck,
-  X,
-} from 'lucide-react';
-import { useState } from 'react';
-import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
+import { Bell, CheckCheck, Menu, X } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { Link, useLocation } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
+import { api, getRealtimeSocket } from '../lib/api';
+import { formatDateTime } from '../lib/format';
+import { BottomCommandDock } from './BottomCommandDock';
+import { BrandMark } from './BrandMark';
+import {
+  DesktopSidebar,
+  getMobileDockItems,
+  SidebarNav,
+  WORKSPACE_NAV_ITEMS,
+} from './SidebarNav';
+import { WorkspaceSwitcher } from './WorkspaceSwitcher';
 
-const NAV_GROUPS = [
-  {
-    section: 'Operations',
-    items: [
-      { to: '/', label: 'Dashboard', icon: LayoutDashboard, end: true },
-      { to: '/shipments', label: 'Shipments & Dispatch', icon: Package },
-      { to: '/quotations', label: 'Quotations & Rates', icon: FileSpreadsheet },
-      { to: '/rfq', label: 'Transporter RFQ', icon: ClipboardList },
-    ],
-  },
-  {
-    section: 'Assets & Network',
-    items: [
-      { to: '/fleet', label: 'Fleet, Drivers & GPS', icon: Truck },
-      { to: '/network', label: 'Companies & Corridors', icon: Building2 },
-    ],
-  },
-  {
-    section: 'Finance & Oversight',
-    items: [
-      { to: '/finance', label: 'Invoices, Payments & Costs', icon: Receipt },
-      { to: '/reports', label: 'Reports & Audit Log', icon: BarChart3 },
-      { to: '/settings', label: 'Company & Users', icon: Settings },
-    ],
-  },
-];
+interface NotificationRow {
+  id: string;
+  eventType: string;
+  title: string;
+  message: string;
+  isRead: number;
+  createdAt: string;
+}
 
-const ROUTE_TITLES: Record<string, string> = {
-  '/': 'Operations Overview',
-  '/shipments': 'Shipments & Dispatch',
-  '/quotations': 'Freight Quotations & Rate Cards',
-  '/rfq': 'Transporter Procurement (RFQ)',
-  '/fleet': 'Fleet, Drivers & GPS Telemetry',
-  '/network': 'Companies, Corridors & Cargo Types',
-  '/finance': 'Financial Ledger & Profitability',
-  '/reports': 'Executive Reports & Audit Trail',
-  '/settings': 'Company Settings & User Access',
-};
-
-export default function Layout() {
-  const { user, settings, logout } = useAuth();
-  const [mobileOpen, setMobileOpen] = useState(false);
+export function Layout({ children }: { children: ReactNode }) {
+  const { branding, hasRole } = useAuth();
   const location = useLocation();
-  const navigate = useNavigate();
 
-  const currentSection =
-    ROUTE_TITLES[location.pathname] ||
-    (location.pathname.startsWith('/shipments/') ? 'Shipment Detail & Tracking' : 'Operations');
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [notifOpen, setNotifOpen] = useState(false);
+  const [notifications, setNotifications] = useState<NotificationRow[]>([]);
+  const [unreadCount, setUnreadCount] = useState(0);
 
-  const handleLogout = async () => {
-    await logout();
-    navigate('/login');
+  const closeSidebar = useCallback(() => setSidebarOpen(false), []);
+
+  const isMobileSidebarRoute = useMemo(() => {
+    const visible = WORKSPACE_NAV_ITEMS.filter((item) => hasRole(...item.roles));
+    const matchesPath = (to: string) =>
+      location.pathname === to || location.pathname.startsWith(`${to}/`);
+
+    const mobileDockPaths = new Set(getMobileDockItems(visible).map((i) => i.to));
+    const mobileOverflow = visible.some((item) => !mobileDockPaths.has(item.to) && matchesPath(item.to));
+    const onTracker = location.pathname.startsWith('/track');
+
+    return mobileOverflow || onTracker;
+  }, [hasRole, location.pathname]);
+
+  const activeSectionTitle = useMemo(() => {
+    if (location.pathname.startsWith('/profile') || location.pathname.startsWith('/settings')) {
+      return 'Profile & Settings';
+    }
+    if (location.pathname.startsWith('/track')) {
+      return 'Public Tracker';
+    }
+    if (location.pathname.startsWith('/shipments/')) {
+      return 'Shipment Dossier';
+    }
+    const matched = WORKSPACE_NAV_ITEMS.find((item) =>
+      item.to === '/' ? location.pathname === '/' : location.pathname.startsWith(item.to)
+    );
+    return matched?.label || 'Operations Console';
+  }, [location.pathname]);
+
+  const loadNotifications = useCallback(async () => {
+    try {
+      const res = await api.get<{ data: NotificationRow[]; unreadCount: number }>('/notifications');
+      setNotifications(res.data || []);
+      setUnreadCount(res.unreadCount || 0);
+    } catch {
+      // ignore silently
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadNotifications();
+    const socket = getRealtimeSocket();
+    if (!socket) return;
+    const onNotif = () => {
+      void loadNotifications();
+    };
+    socket.on('notification', onNotif);
+    return () => {
+      socket.off('notification', onNotif);
+    };
+  }, [loadNotifications]);
+
+  const markRead = async (id: string) => {
+    await api.patch(`/notifications/${id}/read`);
+    void loadNotifications();
   };
 
-  const navContent = (
-    <div className="flex flex-col h-full bg-[#0F2942] text-slate-100">
-      {/* Brand header */}
-      <div className="px-5 py-5 border-b border-white/10 flex items-center justify-between gap-3">
-        <Link to="/" onClick={() => setMobileOpen(false)} className="flex items-center gap-3 min-w-0">
-          {settings.logoUrl ? (
-            <img
-              src={settings.logoUrl}
-              alt={settings.companyName}
-              referrerPolicy="no-referrer"
-              className="w-9 h-9 rounded-md object-contain bg-white p-1 shrink-0"
-            />
-          ) : (
-            <div className="w-9 h-9 rounded-md bg-amber-600 text-white font-display font-bold text-sm flex items-center justify-center shrink-0">
-              BC
-            </div>
-          )}
-          <div className="min-w-0">
-            <p className="font-display text-sm font-bold text-white leading-tight truncate">
-              {settings.companyName}
-            </p>
-            <p className="text-[11px] text-slate-300 truncate">Uganda &amp; East Africa Freight</p>
-          </div>
-        </Link>
-        <button
-          type="button"
-          onClick={() => setMobileOpen(false)}
-          className="lg:hidden p-1.5 rounded text-slate-300 hover:text-white"
-          aria-label="Close navigation"
-        >
-          <X size={18} />
-        </button>
-      </div>
-
-      {/* Navigation */}
-      <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-5">
-        {NAV_GROUPS.map((group) => (
-          <div key={group.section}>
-            <p className="px-3 mb-1.5 text-[11px] font-medium text-slate-400">{group.section}</p>
-            <div className="space-y-0.5">
-              {group.items.map(({ to, label, icon: Icon, end }) => (
-                <NavLink
-                  key={to}
-                  to={to}
-                  end={end}
-                  onClick={() => setMobileOpen(false)}
-                  className={({ isActive }) =>
-                    `flex items-center gap-2.5 px-3 py-2.5 rounded-md text-sm transition-colors whitespace-nowrap ${
-                      isActive
-                        ? 'bg-white/15 text-white font-medium'
-                        : 'text-slate-300 hover:text-white hover:bg-white/10'
-                    }`
-                  }
-                >
-                  <Icon size={16} className="shrink-0" />
-                  <span className="truncate">{label}</span>
-                </NavLink>
-              ))}
-            </div>
-          </div>
-        ))}
-      </nav>
-
-      {/* Public portal shortcut + user account */}
-      <div className="px-3 py-4 border-t border-white/10 space-y-2.5">
-        <Link
-          to="/track"
-          className="flex items-center gap-2.5 px-3 py-2 rounded-md text-xs font-medium text-amber-200 hover:text-white hover:bg-white/10 transition-colors"
-        >
-          <Compass size={15} className="shrink-0" />
-          <span>Public Tracking Portal</span>
-        </Link>
-
-        <div className="flex items-center justify-between gap-2 px-3 py-2.5 rounded-md bg-black/20">
-          <div className="min-w-0">
-            <p className="text-xs font-semibold text-white truncate">{user?.name}</p>
-            <p className="text-[11px] text-slate-300 truncate">{user?.role?.replace(/_/g, ' ')}</p>
-          </div>
-          <button
-            type="button"
-            onClick={handleLogout}
-            title="Sign out"
-            className="p-1.5 rounded text-slate-300 hover:text-white hover:bg-white/10 shrink-0"
-          >
-            <LogOut size={15} />
-          </button>
-        </div>
-      </div>
-    </div>
-  );
+  const markAllRead = async () => {
+    await api.post('/notifications/read-all');
+    void loadNotifications();
+  };
 
   return (
-    <div className="min-h-screen flex bg-slate-50">
-      {/* Desktop Sidebar */}
-      <aside className="hidden lg:block w-64 shrink-0 sticky top-0 h-screen no-print">
-        {navContent}
-      </aside>
+    <div className="min-h-screen flex bg-[#F3F6FA] text-[#0B1A2E] overflow-x-clip">
+      <DesktopSidebar />
 
-      {/* Mobile Sidebar Drawer */}
-      {mobileOpen && (
-        <div className="fixed inset-0 z-50 lg:hidden flex no-print">
-          <div className="w-72 max-w-[85vw] h-full shadow-2xl">{navContent}</div>
-          <div className="flex-1 bg-slate-900/50" onClick={() => setMobileOpen(false)} />
-        </div>
-      )}
-
-      {/* Main workspace */}
       <div className="flex-1 min-w-0 flex flex-col">
-        <header className="sticky top-0 z-30 h-14 bg-white border-b border-slate-200 px-4 lg:px-8 flex items-center justify-between gap-4 no-print">
-          <div className="flex items-center gap-3 min-w-0">
+        <header className="sticky top-0 z-30 h-13 sm:h-14 bg-[#F3F6FA]/95 backdrop-blur-md border-b border-black/[0.06] px-3 sm:px-6 lg:px-8 flex items-center justify-between gap-2 sm:gap-4 no-print">
+          {/* Mobile (<768px): Hamburger + Brand */}
+          <div className="flex items-center gap-2.5 min-w-0 md:hidden">
             <button
               type="button"
-              onClick={() => setMobileOpen(true)}
-              aria-label="Open menu"
-              className="lg:hidden p-2 -ml-2 rounded-md text-slate-600 hover:bg-slate-100"
+              onClick={() => setSidebarOpen(true)}
+              aria-label="Open navigation sidebar"
+              title="More departments"
+              className={`w-9 h-9 rounded-full border flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
+                isMobileSidebarRoute
+                  ? 'bg-[#0B1A2E] border-[#0B1A2E] text-[#FF6B00]'
+                  : 'bg-white border-black/10 text-[#0B1A2E] hover:bg-[#E6ECF4]'
+              }`}
             >
-              <Menu size={18} />
+              <Menu size={17} />
             </button>
-            <div className="flex items-center gap-2 text-sm text-slate-500 min-w-0">
-              <span className="hidden sm:inline truncate">{settings.companyName}</span>
-              <span className="hidden sm:inline text-slate-300">/</span>
-              <span className="font-medium text-slate-900 truncate">{currentSection}</span>
-            </div>
+
+            <Link to="/" className="flex items-center gap-2 min-w-0">
+              <BrandMark logoUrl={branding.logoUrl} companyName={branding.companyName} size="sm" />
+              <span className="font-display font-bold text-sm text-[#0B1A2E] truncate">
+                <span className="hidden sm:inline">{branding.companyName}</span>
+                <span className="sm:hidden">Bainz Cargo</span>
+              </span>
+            </Link>
           </div>
 
-          <div className="flex items-center gap-4 shrink-0 text-xs text-slate-600">
-            <span className="hidden md:inline font-mono">
-              {settings.defaultCurrency} · {settings.timezone}
+          {/* Tablet & Desktop (768px+): Current Workspace Title */}
+          <div className="hidden md:flex items-center gap-2.5 min-w-0">
+            <span className="font-display font-semibold text-sm text-[#0B1A2E] truncate">
+              {activeSectionTitle}
             </span>
-            <Link
-              to="/shipments"
-              className="px-3.5 py-2 rounded-md bg-[#0F2942] text-white text-xs font-medium hover:bg-[#173B5E] transition-colors whitespace-nowrap shrink-0"
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0 relative">
+            <WorkspaceSwitcher variant="light" />
+
+            <button
+              type="button"
+              onClick={() => setNotifOpen((v) => !v)}
+              className="relative w-9 h-9 rounded-full bg-white border border-black/10 text-[#0B1A2E] hover:bg-[#E6ECF4] flex items-center justify-center transition-colors shrink-0 cursor-pointer"
+              aria-label="Notifications"
             >
-              New Shipment
-            </Link>
+              <Bell size={16} />
+              {unreadCount > 0 && (
+                <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-[#FF6B00] border border-[#0B1A2E]/15 text-[#0B1A2E] text-[10px] font-mono font-bold flex items-center justify-center">
+                  {unreadCount > 99 ? '99+' : unreadCount}
+                </span>
+              )}
+            </button>
+
+            {notifOpen && (
+              <>
+                <button
+                  type="button"
+                  aria-label="Close notifications"
+                  onClick={() => setNotifOpen(false)}
+                  className="fixed inset-0 z-40 bg-[#0B1A2E]/40 sm:bg-transparent"
+                />
+                <div className="fixed inset-x-3 top-14 sm:inset-auto sm:absolute sm:right-0 sm:top-12 sm:w-96 bg-white border border-black/[0.08] rounded-3xl shadow-2xl z-50 overflow-hidden max-h-[calc(100dvh-5.5rem)] flex flex-col">
+                  <div className="flex items-center justify-between px-4 sm:px-5 py-3.5 border-b border-slate-100 shrink-0">
+                    <span className="font-display text-sm font-bold text-[#0B1A2E]">Notifications</span>
+                    <div className="flex items-center gap-2">
+                      {unreadCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={markAllRead}
+                          className="inline-flex items-center gap-1 text-xs font-semibold text-[#0B1A2E] hover:underline"
+                        >
+                          <CheckCheck size={13} />
+                          Mark all read
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setNotifOpen(false)}
+                        aria-label="Close notifications"
+                        className="text-slate-400 hover:text-[#0B1A2E]"
+                      >
+                        <X size={15} />
+                      </button>
+                    </div>
+                  </div>
+                  <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain divide-y divide-slate-100">
+                    {notifications.length === 0 ? (
+                      <p className="p-6 text-center text-xs text-slate-500">No notifications yet.</p>
+                    ) : (
+                      notifications.map((n) => (
+                        <div
+                          key={n.id}
+                          className={`px-4 sm:px-5 py-3.5 text-xs ${n.isRead ? 'bg-white text-slate-600' : 'bg-[#FF6B00]/15 text-[#0B1A2E]'}`}
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <p className="font-semibold">{n.title}</p>
+                            {!n.isRead && (
+                              <button
+                                type="button"
+                                onClick={() => markRead(n.id)}
+                                className="text-[11px] font-semibold text-[#0B1A2E] hover:underline shrink-0"
+                              >
+                                Read
+                              </button>
+                            )}
+                          </div>
+                          <p className="mt-0.5 text-slate-600">{n.message}</p>
+                          <p className="mt-1 text-[11px] font-mono text-slate-400">{formatDateTime(n.createdAt)}</p>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+              </>
+            )}
           </div>
         </header>
 
-        <main className="flex-1 p-4 lg:p-8 max-w-[1440px] w-full mx-auto">
-          <Outlet />
+        <SidebarNav open={sidebarOpen} onClose={closeSidebar} />
+
+        <main className="flex-1 p-3.5 sm:p-6 lg:p-7 pb-[calc(5.25rem+env(safe-area-inset-bottom))] md:pb-8 max-w-[1360px] w-full mx-auto space-y-5">
+          {children}
         </main>
       </div>
+
+      <BottomCommandDock />
     </div>
   );
 }

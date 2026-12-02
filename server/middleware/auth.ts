@@ -4,77 +4,94 @@ import type { UserRole } from '../config.ts';
 import { db } from '../db.ts';
 import { verifyToken } from '../utils/security.ts';
 
-export interface AuthUser {
+export interface AuthenticatedUser {
   id: string;
   name: string;
   email: string;
   role: UserRole;
-  isActive: number;
-  mustChangePassword: number;
-  tokenVersion: number;
-  companyId: string | null;
+  phone?: string | null;
+  customerId?: string | null;
+  transporterId?: string | null;
+  driverId?: string | null;
+  clearingAgentId?: string | null;
+  mustChangePassword?: boolean;
 }
 
 export interface AuthedRequest extends Request {
-  user?: AuthUser;
+  user?: AuthenticatedUser;
 }
 
-export function extractToken(req: Request): string | null {
-  const authHeader = req.headers.authorization;
-  if (authHeader && authHeader.startsWith('Bearer ')) {
-    return authHeader.slice(7).trim();
+function extractToken(req: Request): string | null {
+  const header = req.headers.authorization;
+  if (header && header.startsWith('Bearer ')) {
+    return header.slice(7).trim();
   }
   const cookieHeader = req.headers.cookie;
   if (cookieHeader) {
     const match = cookieHeader
       .split(';')
-      .map((p) => p.trim())
-      .find((p) => p.startsWith('bcl_token='));
-    if (match) return decodeURIComponent(match.slice('bcl_token='.length));
+      .map((s) => s.trim())
+      .find((s) => s.startsWith('bcl_token='));
+    if (match) {
+      return decodeURIComponent(match.slice('bcl_token='.length));
+    }
   }
   return null;
 }
 
 export function authenticate(req: AuthedRequest, res: Response, next: NextFunction): void {
+  const token = extractToken(req);
+  if (!token) {
+    res.status(401).json({ message: 'Authentication required' });
+    return;
+  }
   try {
-    const token = extractToken(req);
-    if (!token) {
-      res.status(401).json({ message: 'Authentication required' });
-      return;
-    }
-
     const decoded = verifyToken(token);
     const user = db
       .prepare(
-        'SELECT id, name, email, role, isActive, mustChangePassword, tokenVersion, companyId FROM users WHERE id = ?'
+        `SELECT id, name, email, role, phone, customerId, transporterId, driverId, clearingAgentId,
+                isActive, tokenVersion, mustChangePassword
+         FROM users WHERE id = ?`
       )
-      .get(decoded.userId) as AuthUser | undefined;
+      .get(decoded.sub) as
+      | (Omit<AuthenticatedUser, 'mustChangePassword'> & { isActive: number; tokenVersion: number; mustChangePassword: number })
+      | undefined;
 
     if (!user || !user.isActive) {
-      res.status(401).json({ message: 'Account inactive or not found' });
+      res.status(401).json({ message: 'Account is inactive or no longer exists' });
       return;
     }
-
     if (user.tokenVersion !== decoded.tokenVersion) {
-      res.status(401).json({ message: 'Session invalidated. Please sign in again.' });
+      res.status(401).json({ message: 'Session has been invalidated. Please sign in again.' });
       return;
     }
 
-    req.user = user;
+    req.user = {
+      id: user.id,
+      name: user.name,
+      email: user.email,
+      role: user.role,
+      phone: user.phone,
+      customerId: user.customerId,
+      transporterId: user.transporterId,
+      driverId: user.driverId,
+      clearingAgentId: user.clearingAgentId,
+      mustChangePassword: Boolean(user.mustChangePassword),
+    };
     next();
   } catch {
-    res.status(401).json({ message: 'Invalid or expired session token' });
+    res.status(401).json({ message: 'Invalid or expired authentication token' });
   }
 }
 
-export function authorize(...roles: UserRole[]) {
+export function authorize(...allowedRoles: UserRole[]) {
   return (req: AuthedRequest, res: Response, next: NextFunction): void => {
     if (!req.user) {
       res.status(401).json({ message: 'Authentication required' });
       return;
     }
-    if (!roles.includes(req.user.role)) {
-      res.status(403).json({ message: 'Access denied: insufficient role permissions' });
+    if (!allowedRoles.includes(req.user.role)) {
+      res.status(403).json({ message: 'Insufficient permissions for this operation' });
       return;
     }
     next();
@@ -82,55 +99,97 @@ export function authorize(...roles: UserRole[]) {
 }
 
 /**
- * Row-level access guard for shipments:
- * - Internal Bainz roles (SUPER_ADMIN, ADMIN, MANAGER, OPERATOR, VIEWER) can view internal operations.
- * - TRANSPORTER users can only access shipments linked to their own transporter company (via awarded quote, vehicle, or shipper).
+ * Strict row-level tenant isolation across all 8 roles.
  */
-export function canUserAccessShipment(user: AuthUser, shipmentId: string): boolean {
-  if (user.role !== 'TRANSPORTER') return true;
-  if (!user.companyId) return false;
-  const row = db
-    .prepare(`
-      SELECT s.id
-      FROM shipments s
-      LEFT JOIN quotes q ON q.id = s.quoteId
-      LEFT JOIN vehicles v ON v.id = s.vehicleId
-      WHERE s.id = ?
-        AND (s.shipperCompanyId = ? OR q.transporterId = ? OR v.companyId = ?)
-    `)
-    .get(shipmentId, user.companyId, user.companyId, user.companyId);
-  return Boolean(row);
+export function canUserAccessShipment(user: AuthenticatedUser, shipmentId: string): boolean {
+  if (['SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE'].includes(user.role)) {
+    return true;
+  }
+
+  if (user.role === 'CUSTOMER') {
+    if (!user.customerId) return false;
+    const row = db
+      .prepare('SELECT id FROM shipments WHERE id = ? AND customerId = ?')
+      .get(shipmentId, user.customerId);
+    return Boolean(row);
+  }
+
+  if (user.role === 'TRANSPORTER_ADMIN') {
+    if (!user.transporterId) return false;
+    const row = db
+      .prepare(
+        `SELECT 1 FROM shipment_legs WHERE shipmentId = ? AND transporterId = ?
+         UNION
+         SELECT 1 FROM transporter_assignments WHERE shipmentId = ? AND transporterId = ?
+         LIMIT 1`
+      )
+      .get(shipmentId, user.transporterId, shipmentId, user.transporterId);
+    return Boolean(row);
+  }
+
+  if (user.role === 'DRIVER') {
+    if (!user.driverId) return false;
+    const row = db
+      .prepare(
+        `SELECT 1 FROM shipment_legs WHERE shipmentId = ? AND driverId = ?
+         UNION
+         SELECT 1 FROM transporter_assignments WHERE shipmentId = ? AND driverId = ?
+         LIMIT 1`
+      )
+      .get(shipmentId, user.driverId, shipmentId, user.driverId);
+    return Boolean(row);
+  }
+
+  if (user.role === 'CLEARING_AGENT') {
+    if (!user.clearingAgentId) return false;
+    const row = db
+      .prepare('SELECT 1 FROM customs_cases WHERE shipmentId = ? AND clearingAgentId = ? LIMIT 1')
+      .get(shipmentId, user.clearingAgentId);
+    return Boolean(row);
+  }
+
+  return false;
+}
+
+export function canUserAccessLeg(user: AuthenticatedUser, legId: string): boolean {
+  if (['SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS'].includes(user.role)) return true;
+  const leg = db
+    .prepare('SELECT id, shipmentId, transporterId, driverId FROM shipment_legs WHERE id = ?')
+    .get(legId) as { id: string; shipmentId: string; transporterId: string | null; driverId: string | null } | undefined;
+  if (!leg) return false;
+  if (user.role === 'TRANSPORTER_ADMIN') return Boolean(user.transporterId && leg.transporterId === user.transporterId);
+  if (user.role === 'DRIVER') return Boolean(user.driverId && leg.driverId === user.driverId);
+  return false;
 }
 
 export const apiLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: 400,
+  max: 1500,
   standardHeaders: true,
   legacyHeaders: false,
-  message: { message: 'Too many API requests, please try again shortly.' },
+  message: { message: 'Too many requests. Please try again shortly.' },
 });
 
 export const authLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: 15,
-  skipSuccessfulRequests: true,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: { message: 'Too many failed sign-in attempts. Please wait 15 minutes.' },
-});
-
-export const publicTrackLimiter = rateLimit({
-  windowMs: 10 * 60 * 1000,
   max: 40,
   standardHeaders: true,
   legacyHeaders: false,
-  message: { message: 'Tracking lookup limit reached. Please wait a few minutes.' },
+  message: { message: 'Too many authentication attempts. Please try again in 15 minutes.' },
+});
+
+export const publicTrackLimiter = rateLimit({
+  windowMs: 5 * 60 * 1000,
+  max: 90,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { message: 'Tracking rate limit reached. Please wait a moment and try again.' },
 });
 
 export const uploadLimiter = rateLimit({
-  windowMs: 60 * 60 * 1000,
-  max: 50,
+  windowMs: 15 * 60 * 1000,
+  max: 120,
   standardHeaders: true,
   legacyHeaders: false,
-  message: { message: 'Upload limit reached, please try again later.' },
+  message: { message: 'Upload rate limit reached. Please try again shortly.' },
 });

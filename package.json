@@ -5,10 +5,10 @@
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
-    "start": "node server.ts",
-    "build": "vite build",
+    "start": "node dist-server/server.mjs",
+    "build": "vite build && esbuild server.ts --bundle --platform=node --format=esm --packages=external --outfile=dist-server/server.mjs",
     "preview": "vite preview",
-    "clean": "rm -rf dist server.js",
+    "clean": "rm -rf dist dist-server server.js",
     "lint": "tsc --noEmit"
   },
   "dependencies": {
@@ -19,7 +19,9 @@
     "@types/jsonwebtoken": "^9.0.10",
     "@types/leaflet": "^1.9.22",
     "@types/multer": "^2.3.0",
+    "@vis.gl/react-google-maps": "^1.10.2",
     "@vitejs/plugin-react": "^6.1.1",
+    "appwrite": "^29.5.0",
     "bcryptjs": "^3.0.3",
     "better-sqlite3": "^13.2.0",
     "dotenv": "^17.2.3",
@@ -31,6 +33,7 @@
     "lucide-react": "^0.546.0",
     "motion": "^12.23.24",
     "multer": "^2.5.0",
+    "node-appwrite": "^32.5.0",
     "react": "^19.0.1",
     "react-dom": "^19.0.1",
     "react-router-dom": "^7.18.6",
@@ -38,6 +41,7 @@
     "socket.io": "^4.8.4",
     "socket.io-client": "^4.8.4",
     "vite": "^8.3.0",
+    "vite-plugin-pwa": "^2.0.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {

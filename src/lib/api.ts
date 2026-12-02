@@ -1,26 +1,19 @@
 import { io, type Socket } from 'socket.io-client';
 
-const TOKEN_KEY = 'bcl_auth_token';
+const LEGACY_TOKEN_KEY = 'bcl_auth_token';
+let memoryToken: string | null = null;
 
 export function getStoredToken(): string | null {
-  try {
-    return sessionStorage.getItem(TOKEN_KEY) || localStorage.getItem(TOKEN_KEY);
-  } catch {
-    return null;
-  }
+  return memoryToken;
 }
 
 export function setStoredToken(token: string | null): void {
+  memoryToken = token || null;
   try {
-    if (token) {
-      sessionStorage.setItem(TOKEN_KEY, token);
-      localStorage.setItem(TOKEN_KEY, token);
-    } else {
-      sessionStorage.removeItem(TOKEN_KEY);
-      localStorage.removeItem(TOKEN_KEY);
-    }
+    sessionStorage.removeItem(LEGACY_TOKEN_KEY);
+    localStorage.removeItem(LEGACY_TOKEN_KEY);
   } catch {
-    // ignore storage quota failures
+    // ignore storage access errors
   }
 }
 
@@ -84,15 +77,16 @@ let socketInstance: Socket | null = null;
 
 export function getRealtimeSocket(): Socket | null {
   const token = getStoredToken();
-  if (!token) return null;
+  const authPayload = token ? { token } : {};
   if (socketInstance && socketInstance.connected) return socketInstance;
   if (socketInstance) {
-    socketInstance.auth = { token };
+    socketInstance.auth = authPayload;
     socketInstance.connect();
     return socketInstance;
   }
   socketInstance = io({
-    auth: { token },
+    auth: authPayload,
+    withCredentials: true,
     reconnection: true,
     reconnectionAttempts: 5,
   });

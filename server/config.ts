@@ -4,7 +4,6 @@ import path from 'path';
 
 const isProduction = process.env.NODE_ENV === 'production';
 
-// Fail-fast in production if JWT_SECRET is missing, weak, or a known placeholder.
 const FORBIDDEN_SECRETS = new Set([
   'change_this_to_a_random_64_char_string',
   'change_this_in_production_please',
@@ -23,8 +22,6 @@ function resolveJwtSecret(): string {
       'SECURITY ERROR: JWT_SECRET must be set to a cryptographically random string of at least 32 characters in production.'
     );
   }
-  // Persist a locally generated development secret inside ./data/.dev_jwt_secret
-  // so tokens survive dev server restarts without ever hardcoding a secret in code.
   const dataDir = path.resolve(process.cwd(), 'data');
   fs.mkdirSync(dataDir, { recursive: true });
   const secretFile = path.join(dataDir, '.dev_jwt_secret');
@@ -53,16 +50,25 @@ function resolveGpsSecret(): string {
 
 export const UPLOAD_ROOT = path.resolve(process.cwd(), process.env.UPLOAD_DIR || 'uploads');
 export const DOCS_UPLOAD_DIR = path.join(UPLOAD_ROOT, 'documents');
+export const TRANSPORTER_DOCS_DIR = path.join(UPLOAD_ROOT, 'transporter-docs');
+export const POD_UPLOAD_DIR = path.join(UPLOAD_ROOT, 'pod');
 export const LOGOS_UPLOAD_DIR = path.join(UPLOAD_ROOT, 'logos');
 export const SQLITE_DB_PATH = path.resolve(process.cwd(), process.env.SQLITE_DB_PATH || 'data/bainz.db');
 
 fs.mkdirSync(path.dirname(SQLITE_DB_PATH), { recursive: true });
 fs.mkdirSync(DOCS_UPLOAD_DIR, { recursive: true });
+fs.mkdirSync(TRANSPORTER_DOCS_DIR, { recursive: true });
+fs.mkdirSync(POD_UPLOAD_DIR, { recursive: true });
 fs.mkdirSync(LOGOS_UPLOAD_DIR, { recursive: true });
 
 export const config = {
   isProduction,
   port: Number(process.env.PORT || 3000),
+  allowedOrigin: (process.env.ALLOWED_ORIGIN || process.env.APP_URL || '').trim(),
+  allowDemoWorkspaces:
+    process.env.ALLOW_DEMO_WORKSPACES !== undefined && process.env.ALLOW_DEMO_WORKSPACES.trim() !== ''
+      ? process.env.ALLOW_DEMO_WORKSPACES.trim() === 'true'
+      : true,
   jwtSecret: resolveJwtSecret(),
   jwtExpiresIn: process.env.JWT_EXPIRES_IN || '12h',
   gpsWebhookSecret: resolveGpsSecret(),
@@ -70,10 +76,47 @@ export const config = {
   defaultCountry: 'Uganda',
   defaultTimezone: 'Africa/Kampala',
   defaultCallingCode: '+256',
+  // External provider presence flags (never pretend active if unconfigured)
+  providers: {
+    emailConfigured: Boolean(process.env.SMTP_HOST && process.env.SMTP_USER),
+    smsConfigured: Boolean(process.env.SMS_API_KEY && process.env.SMS_SENDER_ID),
+    whatsappConfigured: Boolean(process.env.WHATSAPP_API_TOKEN && process.env.WHATSAPP_PHONE_ID),
+    supabaseStorageConfigured: Boolean(process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY),
+    appwriteConfigured: Boolean(
+      (process.env.APPWRITE_PROJECT_ID || process.env.VITE_APPWRITE_PROJECT_ID || '').trim()
+    ),
+    appwriteBackendConfigured: Boolean(
+      (process.env.APPWRITE_PROJECT_ID || process.env.VITE_APPWRITE_PROJECT_ID || '').trim() &&
+        (process.env.APPWRITE_API_KEY || '').trim() &&
+        (process.env.APPWRITE_DATABASE_ID || process.env.VITE_APPWRITE_DATABASE_ID || '').trim()
+    ),
+  },
 };
+
+export const USER_ROLES = [
+  'SUPER_ADMIN',
+  'MANAGEMENT',
+  'OPERATIONS',
+  'FINANCE',
+  'CLEARING_AGENT',
+  'TRANSPORTER_ADMIN',
+  'DRIVER',
+  'CUSTOMER',
+] as const;
+
+export type UserRole = (typeof USER_ROLES)[number];
+
+export const INTERNAL_ROLES: UserRole[] = ['SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE'];
+
+export const CURRENCIES = ['UGX', 'USD', 'EUR', 'KES', 'TZS', 'RWF', 'CNY', 'AED'] as const;
+
+export const SHIPMENT_MODES = ['ROAD', 'SEA', 'AIR', 'MULTIMODAL'] as const;
+export const LEG_MODES = ['ROAD', 'SEA', 'AIR', 'RAIL', 'LAST_MILE'] as const;
+export const CARGO_SCOPES = ['DOMESTIC', 'CROSS_BORDER', 'INTERNATIONAL'] as const;
 
 export const SHIPMENT_STATUSES = [
   'BOOKING_RECEIVED',
+  'AWAITING_COLLECTION',
   'CARGO_COLLECTED',
   'WAREHOUSE_RECEIVED',
   'DOCUMENTATION_PROCESSING',
@@ -89,17 +132,34 @@ export const SHIPMENT_STATUSES = [
 
 export type ShipmentStatus = (typeof SHIPMENT_STATUSES)[number];
 
+export const LEG_STATUSES = [
+  'PLANNED',
+  'ASSIGNED',
+  'COLLECTED',
+  'IN_TRANSIT',
+  'ARRIVED',
+  'COMPLETED',
+  'DELAYED',
+  'EXCEPTION',
+] as const;
+
+export const VERIFICATION_STATUSES = [
+  'PENDING_VERIFICATION',
+  'VERIFIED',
+  'REJECTED',
+  'SUSPENDED',
+] as const;
+
 export const CUSTOMS_STATUSES = [
   'NOT_REQUIRED',
   'DOCUMENTS_PENDING',
-  'ENTRY_PREPARED',
+  'DECLARATION_FILED',
   'BORDER_PROCESSING',
   'INSPECTION_HOLD',
+  'DUTIES_ASSESSED',
   'DUTIES_SETTLED',
   'CLEARED',
 ] as const;
-
-export const CARGO_SCOPES = ['DOMESTIC', 'CROSS_BORDER', 'INTERNATIONAL'] as const;
 
 export const DOCUMENT_TYPES = [
   'COMMERCIAL_INVOICE',
@@ -107,8 +167,23 @@ export const DOCUMENT_TYPES = [
   'CARGO_MANIFEST',
   'BILL_OF_LADING',
   'AIRWAY_BILL',
-  'CUSTOMS_ENTRY',
+  'CERTIFICATE_OF_ORIGIN',
+  'PERMIT_LICENCE',
+  'CUSTOMS_DECLARATION',
+  'CUSTOMS_RELEASE',
+  'INSPECTION_REPORT',
   'POD',
+  'CARGO_PHOTO',
+  'OTHER',
+] as const;
+
+export const TRANSPORTER_DOC_TYPES = [
+  'BUSINESS_REGISTRATION',
+  'TAX_CLEARANCE',
+  'GOODS_IN_TRANSIT_INSURANCE',
+  'THIRD_PARTY_INSURANCE',
+  'OPERATING_LICENCE',
+  'COMESA_PERMIT',
   'OTHER',
 ] as const;
 
@@ -121,20 +196,20 @@ export const PAYMENT_METHODS = [
 ] as const;
 
 export const EXPENSE_CATEGORIES = [
-  'FUEL',
-  'TRANSPORTER_PAYOUT',
-  'BORDER_CUSTOMS',
-  'DRIVER_ALLOWANCE',
-  'MAINTENANCE',
-  'WAREHOUSE',
-  'ADMIN',
+  'CLEARING_AGENT',
+  'CUSTOMS_DUTIES',
+  'HANDLING_STORAGE',
+  'PORT_AIRPORT_CHARGES',
+  'BORDER_FEES',
+  'CARGO_INSURANCE',
+  'DOCUMENTATION',
   'OTHER',
 ] as const;
 
 export const VEHICLE_TYPES = [
   'TRUCK',
   'TRAILER',
-  'CONTAINER',
+  'CONTAINER_CARRIER',
   'TANKER',
   'REFRIGERATED',
   'FLATBED',
@@ -143,13 +218,20 @@ export const VEHICLE_TYPES = [
   'VAN',
 ] as const;
 
-export const USER_ROLES = [
-  'SUPER_ADMIN',
-  'ADMIN',
-  'MANAGER',
-  'OPERATOR',
-  'VIEWER',
-  'TRANSPORTER',
+export const NOTIFICATION_EVENTS = [
+  'BOOKING_CONFIRMATION',
+  'QUOTATION_READY',
+  'TRANSPORTER_RFQ_INVITE',
+  'TRANSPORTER_ASSIGNMENT',
+  'CARGO_COLLECTION',
+  'SHIPMENT_DISPATCH',
+  'BORDER_PROCESSING',
+  'CUSTOMS_CLEARANCE',
+  'SHIPMENT_DELAY',
+  'DELIVERY_ARRIVAL',
+  'SUCCESSFUL_DELIVERY',
+  'INVOICE_CREATED',
+  'PAYMENT_CONFIRMED',
+  'DOCUMENT_EXPIRY_ALERT',
+  'SUPPORT_TICKET',
 ] as const;
-
-export type UserRole = (typeof USER_ROLES)[number];

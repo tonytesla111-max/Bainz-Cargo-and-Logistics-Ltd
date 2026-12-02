@@ -3,132 +3,210 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import fs from 'fs';
 import helmet from 'helmet';
 import http from 'http';
+import multer from 'multer';
 import path from 'path';
 import { Server as SocketIOServer } from 'socket.io';
+import { fileURLToPath } from 'url';
+import { getAppwritePublicConfig } from './server/appwrite.ts';
 import { config } from './server/config.ts';
 import { db, initializeDatabase } from './server/db.ts';
-import { apiLimiter, canUserAccessShipment, type AuthUser } from './server/middleware/auth.ts';
+import { apiLimiter, canUserAccessShipment, type AuthenticatedUser } from './server/middleware/auth.ts';
 import authRoutes from './server/routes/auth.ts';
+import customsRoutes from './server/routes/customs.ts';
 import financeRoutes from './server/routes/finance.ts';
-import gpsRoutes from './server/routes/gps.ts';
-import masterRoutes from './server/routes/masters.ts';
+import networkRoutes from './server/routes/network.ts';
 import procurementRoutes from './server/routes/procurement.ts';
 import settingsRoutes from './server/routes/settings.ts';
-import shipmentRoutes from './server/routes/shipments.ts';
+import shipmentRoutes, { bindShipmentsSocket } from './server/routes/shipments.ts';
+import { bindNotificationSocket } from './server/utils/notifications.ts';
 import { verifyToken } from './server/utils/security.ts';
 
-initializeDatabase();
-
-const app = express();
-const server = http.createServer(app);
-
-// Security headers (relaxed CSP in dev for Vite inline module scripts & map tiles)
-app.use(
-  helmet({
-    contentSecurityPolicy: false,
-    crossOriginEmbedderPolicy: false,
-  })
-);
-app.use(express.json({ limit: '2mb' }));
-app.use(express.urlencoded({ extended: true, limit: '2mb' }));
-
-// Real-time Socket.io with JWT + tokenVersion + row-level shipment room authorization
-const io = new SocketIOServer(server, {
-  cors: {
-    origin: true,
-    credentials: true,
-  },
-});
-app.set('io', io);
-
-io.on('connection', (socket) => {
-  const token = socket.handshake.auth?.token;
-  if (typeof token !== 'string' || !token) {
-    socket.disconnect(true);
-    return;
-  }
-  let user: AuthUser | undefined;
-  try {
-    const decoded = verifyToken(token);
-    user = db
-      .prepare('SELECT id, name, email, role, isActive, mustChangePassword, tokenVersion, companyId FROM users WHERE id = ?')
-      .get(decoded.userId) as AuthUser | undefined;
-    if (!user || !user.isActive || user.tokenVersion !== decoded.tokenVersion) {
-      socket.disconnect(true);
-      return;
+function extractCookieToken(cookieHeader: string | undefined): string | undefined {
+  if (!cookieHeader) return undefined;
+  for (const part of cookieHeader.split(';')) {
+    const eq = part.indexOf('=');
+    if (eq === -1) continue;
+    const key = part.slice(0, eq).trim();
+    if (key === 'bcl_token') {
+      return decodeURIComponent(part.slice(eq + 1).trim());
     }
-  } catch {
-    socket.disconnect(true);
-    return;
   }
-
-  socket.on('join_shipment', (shipmentId: unknown) => {
-    if (typeof shipmentId === 'string' && shipmentId.length <= 100 && user && canUserAccessShipment(user, shipmentId)) {
-      socket.join(`shipment_${shipmentId}`);
-    }
-  });
-
-  socket.on('leave_shipment', (shipmentId: unknown) => {
-    if (typeof shipmentId === 'string' && shipmentId.length <= 100) {
-      socket.leave(`shipment_${shipmentId}`);
-    }
-  });
-});
-
-// Rate limit API endpoints
-app.use('/api', apiLimiter);
-
-// Health endpoint
-app.get('/api/health', (_req: Request, res: Response) => {
-  res.json({
-    status: 'ok',
-    service: 'Bainz Cargo & Logistics Ltd API',
-    timezone: config.defaultTimezone,
-    currency: config.defaultCurrency,
-  });
-});
-
-// API Routes
-app.use('/api/auth', authRoutes);
-app.use('/api/settings', settingsRoutes);
-app.use('/api/procurement', procurementRoutes);
-app.use('/api/gps', gpsRoutes);
-app.use('/api/finance', financeRoutes);
-app.use('/api', masterRoutes);
-app.use('/api', shipmentRoutes);
-
-// Centralized API Error Handler
-app.use((err: Error & { code?: string; status?: number }, _req: Request, res: Response, _next: NextFunction) => {
-  if (err.code === 'LIMIT_FILE_SIZE') {
-    res.status(413).json({ message: 'File exceeds maximum allowed size.' });
-    return;
-  }
-  const status = err.status || 500;
-  res.status(status).json({
-    message: status === 500 ? 'Internal server error' : err.message,
-  });
-});
-
-async function attachFrontend(): Promise<void> {
-  const distDir = path.resolve(process.cwd(), 'dist');
-
-  if (!config.isProduction) {
-    const { createServer: createViteServer } = await import('vite');
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
-      appType: 'spa',
-    });
-    app.use(vite.middlewares);
-  } else if (fs.existsSync(distDir)) {
-    app.use(express.static(distDir));
-    app.get('*', (_req, res) => {
-      res.sendFile(path.join(distDir, 'index.html'));
-    });
-  }
-
-  server.listen(config.port, '0.0.0.0', () => {
-    console.log(`Bainz Cargo & Logistics Ltd platform listening on http://0.0.0.0:${config.port}`);
-  });
+  return undefined;
 }
 
-attachFrontend();
+export async function createApp(options: { attachVite?: boolean } = {}) {
+  initializeDatabase();
+  const app = express();
+  app.set('trust proxy', 1);
+
+  const server = http.createServer(app);
+  const io = new SocketIOServer(server, {
+    destroyUpgrade: false,
+    cors: {
+      origin: config.isProduction && config.allowedOrigin ? config.allowedOrigin : true,
+      credentials: true,
+    },
+  });
+
+  // Authenticate Socket.io connections via auth token, Bearer header, or HttpOnly bcl_token cookie
+  io.use((socket, next) => {
+    try {
+      const token =
+        (socket.handshake.auth?.token as string | undefined) ||
+        (typeof socket.handshake.headers.authorization === 'string' &&
+        socket.handshake.headers.authorization.startsWith('Bearer ')
+          ? socket.handshake.headers.authorization.slice(7).trim()
+          : undefined) ||
+        extractCookieToken(socket.handshake.headers.cookie);
+
+      if (!token) {
+        next(new Error('Authentication required'));
+        return;
+      }
+      const decoded = verifyToken(token);
+      const user = db
+        .prepare(
+          `SELECT id, name, email, role, customerId, transporterId, driverId, clearingAgentId, isActive, tokenVersion
+           FROM users WHERE id = ?`
+        )
+        .get(decoded.sub) as (AuthenticatedUser & { isActive: number; tokenVersion: number }) | undefined;
+
+      if (!user || !user.isActive || user.tokenVersion !== decoded.tokenVersion) {
+        next(new Error('Invalid session'));
+        return;
+      }
+      socket.data.user = user;
+      next();
+    } catch {
+      next(new Error('Invalid authentication token'));
+    }
+  });
+
+  io.on('connection', (socket) => {
+    const user = socket.data.user as AuthenticatedUser;
+    socket.join(`user:${user.id}`);
+
+    socket.on('join_shipment', (shipmentId: string) => {
+      if (typeof shipmentId === 'string' && canUserAccessShipment(user, shipmentId)) {
+        socket.join(`shipment:${shipmentId}`);
+      }
+    });
+    socket.on('leave_shipment', (shipmentId: string) => {
+      if (typeof shipmentId === 'string') {
+        socket.leave(`shipment:${shipmentId}`);
+      }
+    });
+  });
+
+  bindShipmentsSocket(io);
+  bindNotificationSocket(io);
+
+  app.use(
+    helmet({
+      contentSecurityPolicy: false,
+      crossOriginEmbedderPolicy: false,
+      crossOriginResourcePolicy: { policy: 'cross-origin' },
+    })
+  );
+  app.use(express.json({ limit: '4mb' }));
+  app.use(express.urlencoded({ extended: true, limit: '4mb' }));
+  app.use('/api', apiLimiter);
+
+  // Health endpoint
+  app.get('/api/health', (_req: Request, res: Response) => {
+    res.json({
+      status: 'ok',
+      service: 'Bainz Cargo & Logistics Ltd — Freight Forwarding Platform API',
+      model: 'OUTSOURCED_FREIGHT_FORWARDER',
+      timezone: config.defaultTimezone,
+      currency: config.defaultCurrency,
+    });
+  });
+
+  // Public runtime Maps browser configuration
+  app.get('/api/public/maps-config', (_req: Request, res: Response) => {
+    const googleMapsApiKey =
+      (process.env.VITE_GOOGLE_MAPS_API_KEY || process.env.GOOGLE_MAPS_API_KEY || '').trim();
+    res.json({ googleMapsApiKey });
+  });
+
+  // Public runtime Appwrite configuration (never exposes server API keys)
+  app.get('/api/public/appwrite-config', (_req: Request, res: Response) => {
+    res.json(getAppwritePublicConfig());
+  });
+
+  // Domain API Routes
+  app.use('/api/auth', authRoutes);
+  app.use('/api', settingsRoutes);
+  app.use('/api', networkRoutes);
+  app.use('/api/procurement', procurementRoutes);
+  app.use('/api/customs', customsRoutes);
+  app.use('/api/finance', financeRoutes);
+  app.use('/api', shipmentRoutes);
+
+  app.use('/api/*', (_req: Request, res: Response) => {
+    res.status(404).json({ message: 'API route not found' });
+  });
+
+  app.use((err: Error & { status?: number; type?: string }, _req: Request, res: Response, _next: NextFunction) => {
+    if (err instanceof multer.MulterError) {
+      if (err.code === 'LIMIT_FILE_SIZE') {
+        res.status(413).json({ message: 'Uploaded file exceeds the maximum allowed size limit.' });
+        return;
+      }
+      res.status(400).json({ message: `File upload error: ${err.message}` });
+      return;
+    }
+    if (err instanceof SyntaxError && err.status === 400) {
+      res.status(400).json({ message: 'Malformed JSON request body.' });
+      return;
+    }
+    console.error('Unhandled server error:', err);
+    res.status(500).json({ message: config.isProduction ? 'Internal server error' : err.message });
+  });
+
+  if (options.attachVite !== false) {
+    const distDir = path.resolve(process.cwd(), 'dist');
+    if (!config.isProduction) {
+      const { createServer: createViteServer } = await import('vite');
+      const vite = await createViteServer({
+        server: {
+          middlewareMode: true,
+          allowedHosts: true,
+          ws: {
+            server,
+            path: '/vite-hmr',
+          },
+        },
+        appType: 'spa',
+      });
+      app.use(vite.middlewares);
+    } else if (fs.existsSync(distDir)) {
+      app.use(express.static(distDir));
+      app.get('*', (_req, res) => {
+        res.sendFile(path.join(distDir, 'index.html'));
+      });
+    }
+  }
+
+  return { app, server, io };
+}
+
+export async function startServer() {
+  const { app, server, io } = await createApp({ attachVite: true });
+  server.listen(config.port, '0.0.0.0', () => {
+    console.log(`Bainz Cargo & Logistics Ltd Freight Forwarding Platform running on http://0.0.0.0:${config.port}`);
+  });
+  return { app, server, io };
+}
+
+const isDirectEntry =
+  typeof process.argv[1] === 'string' &&
+  path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+
+if (isDirectEntry) {
+  startServer().catch((err) => {
+    console.error('Failed to start server:', err);
+    process.exit(1);
+  });
+}

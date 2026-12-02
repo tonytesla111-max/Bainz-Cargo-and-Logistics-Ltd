@@ -3,10 +3,11 @@ import fs from 'fs';
 import multer from 'multer';
 import path from 'path';
 import { z } from 'zod';
-import { LOGOS_UPLOAD_DIR } from '../config.ts';
+import { config, LOGOS_UPLOAD_DIR } from '../config.ts';
 import { db, newId } from '../db.ts';
 import { authenticate, authorize, uploadLimiter, type AuthedRequest } from '../middleware/auth.ts';
-import { getClientIp, logActivity, verifyFileMagicBytes } from '../utils/security.ts';
+import { dispatchNotification } from '../utils/notifications.ts';
+import { generateCode, getClientIp, logAudit, verifyFileMagicBytes } from '../utils/security.ts';
 
 const router = Router();
 
@@ -17,11 +18,7 @@ const logoStorage = multer.diskStorage({
     cb(null, `logo-${newId()}${ext}`);
   },
 });
-
-const uploadLogo = multer({
-  storage: logoStorage,
-  limits: { fileSize: 2 * 1024 * 1024, files: 1 },
-});
+const uploadLogo = multer({ storage: logoStorage, limits: { fileSize: 2 * 1024 * 1024, files: 1 } });
 
 const updateSettingsSchema = z.object({
   companyName: z.string().trim().min(2).max(160).optional(),
@@ -32,7 +29,7 @@ const updateSettingsSchema = z.object({
   website: z.string().trim().max(200).optional().nullable(),
   registrationNo: z.string().trim().max(100).optional().nullable(),
   tin: z.string().trim().max(60).optional().nullable(),
-  defaultCurrency: z.enum(['UGX', 'USD', 'KES', 'TZS', 'RWF']).optional(),
+  defaultCurrency: z.enum(['UGX', 'USD', 'EUR', 'KES', 'TZS', 'RWF']).optional(),
   timezone: z.string().trim().max(60).optional(),
   dateFormat: z.enum(['DD/MM/YYYY', 'YYYY-MM-DD']).optional(),
   defaultVatRate: z.coerce.number().min(0).max(50).optional(),
@@ -44,49 +41,33 @@ const updateSettingsSchema = z.object({
   businessDocsNotes: z.string().trim().max(1000).optional().nullable(),
 });
 
-// GET /api/settings — authenticated users can read company profile for invoices/headers
-router.get('/', authenticate, (_req: Request, res: Response) => {
+// ── COMPANY SETTINGS ─────────────────────────────────────────────────────────
+router.get('/settings', authenticate, (_req: Request, res: Response) => {
   const row = db.prepare('SELECT * FROM company_settings WHERE id = ?').get('default');
-  res.json(row);
+  res.json({ ...(row as Record<string, unknown>), providers: config.providers });
 });
 
-// PUT /api/settings — SUPER_ADMIN and ADMIN only
-router.put('/', authenticate, authorize('SUPER_ADMIN', 'ADMIN'), (req: AuthedRequest, res: Response) => {
+router.put('/settings', authenticate, authorize('SUPER_ADMIN'), (req: AuthedRequest, res: Response) => {
   const parsed = updateSettingsSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(422).json({ message: 'Invalid company settings payload', errors: parsed.error.flatten() });
     return;
   }
-
-  const data = parsed.data;
-  const entries = Object.entries(data).filter(([, v]) => v !== undefined);
-  if (entries.length === 0) {
-    res.json(db.prepare('SELECT * FROM company_settings WHERE id = ?').get('default'));
-    return;
+  const entries = Object.entries(parsed.data).filter(([, v]) => v !== undefined);
+  if (entries.length > 0) {
+    const sets = entries.map(([k]) => `${k} = ?`).join(', ');
+    db.prepare(`UPDATE company_settings SET ${sets}, updatedAt = datetime('now') WHERE id = 'default'`).run(
+      ...entries.map(([, v]) => (v === '' ? null : v))
+    );
   }
-
-  const sets = entries.map(([k]) => `${k} = ?`).join(', ');
-  const values = entries.map(([, v]) => (v === '' ? null : v));
-
-  db.prepare(`UPDATE company_settings SET ${sets}, updatedAt = datetime('now') WHERE id = 'default'`).run(...values);
-
-  logActivity({
-    userId: req.user?.id,
-    action: 'SETTINGS_UPDATED',
-    entity: 'CompanySettings',
-    entityId: 'default',
-    ipAddress: getClientIp(req),
-    metadata: { updatedFields: entries.map(([k]) => k) },
-  });
-
+  logAudit({ userId: req.user?.id, action: 'SETTINGS_UPDATED', entity: 'CompanySettings', entityId: 'default', ipAddress: getClientIp(req), metadata: { fields: entries.map(([k]) => k) } });
   res.json(db.prepare('SELECT * FROM company_settings WHERE id = ?').get('default'));
 });
 
-// POST /api/settings/logo — upload company logo with magic-byte verification
 router.post(
-  '/logo',
+  '/settings/logo',
   authenticate,
-  authorize('SUPER_ADMIN', 'ADMIN'),
+  authorize('SUPER_ADMIN'),
   uploadLimiter,
   uploadLogo.single('logo'),
   (req: AuthedRequest, res: Response) => {
@@ -94,34 +75,20 @@ router.post(
       res.status(400).json({ message: 'Please select an image file (JPEG, PNG, or WebP).' });
       return;
     }
-
     const check = verifyFileMagicBytes(req.file.path);
     if (!check.valid || check.detectedMime === 'application/pdf') {
       fs.unlink(req.file.path, () => {});
-      res.status(415).json({ message: 'Only valid JPEG, PNG, or WebP logo images are allowed.' });
+      res.status(415).json({ message: 'Only valid JPEG, PNG, or WebP images are permitted.' });
       return;
     }
-
     const logoUrl = `/api/settings/logo/${req.file.filename}`;
-    db.prepare(`UPDATE company_settings SET logoUrl = ?, updatedAt = datetime('now') WHERE id = 'default'`).run(
-      logoUrl
-    );
-
-    logActivity({
-      userId: req.user?.id,
-      action: 'COMPANY_LOGO_UPDATED',
-      entity: 'CompanySettings',
-      entityId: 'default',
-      ipAddress: getClientIp(req),
-      metadata: { logoUrl },
-    });
-
+    db.prepare(`UPDATE company_settings SET logoUrl = ?, updatedAt = datetime('now') WHERE id = 'default'`).run(logoUrl);
+    logAudit({ userId: req.user?.id, action: 'COMPANY_LOGO_UPDATED', entity: 'CompanySettings', entityId: 'default', ipAddress: getClientIp(req) });
     res.json({ logoUrl });
   }
 );
 
-// GET /api/settings/logo/:filename — serve company logo safely
-router.get('/logo/:filename', (req: Request, res: Response) => {
+router.get('/settings/logo/:filename', (req: Request, res: Response) => {
   const safeName = path.basename(req.params.filename);
   const fullPath = path.resolve(LOGOS_UPLOAD_DIR, safeName);
   const rel = path.relative(LOGOS_UPLOAD_DIR, fullPath);
@@ -131,6 +98,142 @@ router.get('/logo/:filename', (req: Request, res: Response) => {
   }
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.sendFile(fullPath);
+});
+
+// ── NOTIFICATIONS ────────────────────────────────────────────────────────────
+router.get('/notifications', authenticate, (req: AuthedRequest, res: Response) => {
+  const rows = db
+    .prepare('SELECT * FROM notifications WHERE userId = ? ORDER BY createdAt DESC LIMIT 50')
+    .all(req.user!.id);
+  const unread = (
+    db.prepare('SELECT COUNT(*) as c FROM notifications WHERE userId = ? AND isRead = 0').get(req.user!.id) as { c: number }
+  ).c;
+  res.json({ data: rows, unreadCount: unread, providers: config.providers });
+});
+
+router.patch('/notifications/:id/read', authenticate, (req: AuthedRequest, res: Response) => {
+  db.prepare('UPDATE notifications SET isRead = 1 WHERE id = ? AND userId = ?').run(req.params.id, req.user!.id);
+  res.json({ message: 'Marked as read' });
+});
+
+router.post('/notifications/read-all', authenticate, (req: AuthedRequest, res: Response) => {
+  db.prepare('UPDATE notifications SET isRead = 1 WHERE userId = ?').run(req.user!.id);
+  res.json({ message: 'All notifications marked as read' });
+});
+
+// ── CUSTOMER SUPPORT & COMPLAINTS ────────────────────────────────────────────
+const createTicketSchema = z.object({
+  customerId: z.string().optional(),
+  shipmentId: z.string().optional().nullable(),
+  subject: z.string().trim().min(3).max(160),
+  category: z.enum(['GENERAL', 'TRACKING', 'CUSTOMS', 'BILLING', 'COMPLAINT', 'QUOTATION']).default('GENERAL'),
+  message: z.string().trim().min(5).max(2000),
+});
+
+router.get('/support', authenticate, (req: AuthedRequest, res: Response) => {
+  const conditions: string[] = ['1 = 1'];
+  const params: unknown[] = [];
+
+  if (req.user!.role === 'CUSTOMER') {
+    if (!req.user!.customerId) {
+      res.json({ data: [] });
+      return;
+    }
+    conditions.push('t.customerId = ?');
+    params.push(req.user!.customerId);
+  } else if (!['SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE'].includes(req.user!.role)) {
+    res.status(403).json({ message: 'Access denied' });
+    return;
+  }
+
+  const rows = db
+    .prepare(
+      `SELECT t.*, c.companyName as customerName, s.trackingNumber, u.name as createdByName
+       FROM support_tickets t
+       JOIN customers c ON c.id = t.customerId
+       LEFT JOIN shipments s ON s.id = t.shipmentId
+       LEFT JOIN users u ON u.id = t.createdById
+       WHERE ${conditions.join(' AND ')}
+       ORDER BY t.createdAt DESC`
+    )
+    .all(...params);
+
+  res.json({ data: rows });
+});
+
+router.post('/support', authenticate, authorize('CUSTOMER', 'SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS'), (req: AuthedRequest, res: Response) => {
+  const parsed = createTicketSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(422).json({ message: 'Invalid support request', errors: parsed.error.flatten() });
+    return;
+  }
+  const d = parsed.data;
+  const customerId = req.user!.role === 'CUSTOMER' ? req.user!.customerId : d.customerId;
+  if (!customerId) {
+    res.status(400).json({ message: 'Customer reference is required.' });
+    return;
+  }
+  if (!db.prepare('SELECT id FROM customers WHERE id = ?').get(customerId)) {
+    res.status(404).json({ message: 'Customer profile not found.' });
+    return;
+  }
+  if (d.shipmentId) {
+    const shp = db.prepare('SELECT id, customerId FROM shipments WHERE id = ?').get(d.shipmentId) as
+      | { id: string; customerId: string }
+      | undefined;
+    if (!shp || shp.customerId !== customerId) {
+      res.status(422).json({ message: 'Selected shipment does not belong to this customer.' });
+      return;
+    }
+  }
+  const id = newId();
+  const ticketNumber = generateCode('BCL-SUP');
+  db.prepare(`
+    INSERT INTO support_tickets (id, ticketNumber, customerId, shipmentId, subject, category, message, status, createdById)
+    VALUES (?, ?, ?, ?, ?, ?, ?, 'OPEN', ?)
+  `).run(id, ticketNumber, customerId, d.shipmentId || null, d.subject, d.category, d.message, req.user!.id);
+
+  dispatchNotification({
+    eventType: 'SUPPORT_TICKET',
+    title: `Support Inquiry ${ticketNumber}`,
+    message: d.subject,
+    entityType: 'SupportTicket',
+    entityId: id,
+    recipientRoles: ['SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS'],
+  });
+  logAudit({ userId: req.user!.id, action: 'CREATE_SUPPORT_TICKET', entity: 'SupportTicket', entityId: id, ipAddress: getClientIp(req) });
+  res.status(201).json(db.prepare('SELECT * FROM support_tickets WHERE id = ?').get(id));
+});
+
+router.patch('/support/:id', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS'), (req: AuthedRequest, res: Response) => {
+  const parsed = z.object({
+    status: z.enum(['OPEN', 'IN_PROGRESS', 'RESOLVED', 'CLOSED']),
+    resolutionNotes: z.string().trim().max(2000).optional().nullable(),
+  }).safeParse(req.body);
+  if (!parsed.success) {
+    res.status(422).json({ message: 'Invalid ticket update' });
+    return;
+  }
+  const ticket = db.prepare('SELECT * FROM support_tickets WHERE id = ?').get(req.params.id) as { id: string; customerId: string; ticketNumber: string } | undefined;
+  if (!ticket) {
+    res.status(404).json({ message: 'Support ticket not found' });
+    return;
+  }
+  db.prepare(`UPDATE support_tickets SET status = ?, resolutionNotes = ?, assignedToId = ?, updatedAt = datetime('now') WHERE id = ?`).run(
+    parsed.data.status,
+    parsed.data.resolutionNotes || null,
+    req.user!.id,
+    req.params.id
+  );
+  dispatchNotification({
+    eventType: 'SUPPORT_TICKET',
+    title: `Support Ticket ${ticket.ticketNumber} Updated`,
+    message: `Status changed to ${parsed.data.status}.`,
+    entityType: 'SupportTicket',
+    entityId: ticket.id,
+    customerId: ticket.customerId,
+  });
+  res.json(db.prepare('SELECT * FROM support_tickets WHERE id = ?').get(req.params.id));
 });
 
 export default router;

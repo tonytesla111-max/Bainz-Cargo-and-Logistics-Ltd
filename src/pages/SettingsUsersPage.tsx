@@ -1,19 +1,27 @@
-import { Building2, KeyRound, Plus, Shield, Upload, UserCheck, Users } from 'lucide-react';
-import { useCallback, useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
-  AlertBanner,
-  Button,
-  EmptyState,
-  FormField,
-  Modal,
-  PageHeader,
-  SectionCard,
-  SkeletonTable,
-  StatusText,
-} from '../components/ui';
+  Building2,
+  Compass,
+  Database,
+  KeyRound,
+  LogOut,
+  Plus,
+  RefreshCw,
+  ShieldCheck,
+  Upload,
+  User,
+  Users,
+} from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import { WORKSPACE_NAV_ITEMS } from '../components/SidebarNav';
+import { BrandMark } from '../components/BrandMark';
+import { PiloTabHero, type PiloHeroTab } from '../components/PiloTabHero';
+import { AppwriteAuthModal } from '../components/WorkspaceSwitcher';
+import { AlertBanner, Button, FormField, Modal, SearchBar, SectionCard, StatusText } from '../components/ui';
 import { useAuth, type UserRole } from '../context/AuthContext';
-import { api } from '../lib/api';
-import { formatDateEAT } from '../lib/format';
+import { api, ApiError, setStoredToken } from '../lib/api';
+import { ROLE_LABELS } from '../lib/format';
+import { useRegisterTabCreateAction } from '../lib/tabAction';
 
 interface UserRow {
   id: string;
@@ -22,887 +30,863 @@ interface UserRow {
   role: UserRole;
   phone?: string | null;
   isActive: number;
-  mustChangePassword: number;
-  companyId?: string | null;
-  companyName?: string | null;
-  createdAt: string;
+  customerName?: string | null;
+  transporterName?: string | null;
+  driverProfileName?: string | null;
+  clearingAgentName?: string | null;
 }
 
-interface CompanyOption {
+interface CompanySettings {
+  companyName: string;
+  logoUrl?: string | null;
+  address?: string | null;
+  phone?: string | null;
+  secondaryPhone?: string | null;
+  email?: string | null;
+  website?: string | null;
+  registrationNo?: string | null;
+  tin?: string | null;
+  defaultCurrency: string;
+  timezone: string;
+  dateFormat: string;
+  defaultVatRate: number;
+  invoicePrefix: string;
+  nextInvoiceSeq: number;
+  trackingPrefix: string;
+  paymentInstructions?: string | null;
+  invoiceTerms?: string | null;
+}
+
+interface RefOption {
   id: string;
-  name: string;
-  type: string;
+  label: string;
 }
 
-const ROLE_OPTIONS: Array<{ value: UserRole; label: string }> = [
-  { value: 'SUPER_ADMIN', label: 'Super Administrator' },
-  { value: 'ADMIN', label: 'Administrator' },
-  { value: 'MANAGER', label: 'Operations / Finance Manager' },
-  { value: 'OPERATOR', label: 'Dispatch Operator' },
-  { value: 'VIEWER', label: 'Executive Viewer (Read-Only)' },
-  { value: 'TRANSPORTER', label: 'Partner Transporter (Company-Scoped)' },
+type ProfileTabId = 'account' | 'company' | 'team' | 'channels';
+
+const ALL_ROLES: UserRole[] = [
+  'SUPER_ADMIN',
+  'MANAGEMENT',
+  'OPERATIONS',
+  'FINANCE',
+  'CLEARING_AGENT',
+  'TRANSPORTER_ADMIN',
+  'DRIVER',
+  'CUSTOMER',
 ];
 
-type SettingsTab = 'company' | 'users' | 'security';
+export function SettingsUsersPage() {
+  const { user, branding, hasRole, providers, appwriteConfig, allowDemoWorkspaces, logout, refreshSession } = useAuth();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const location = useLocation();
+  const navigate = useNavigate();
+  const companySectionRef = useRef<HTMLDivElement>(null);
+  const securitySectionRef = useRef<HTMLDivElement>(null);
+  const [companyFocusHighlight, setCompanyFocusHighlight] = useState(false);
+  const isSuperAdmin = hasRole('SUPER_ADMIN');
+  const canManageUsers = hasRole('SUPER_ADMIN', 'MANAGEMENT');
 
-export default function SettingsUsersPage() {
-  const { user, settings, isAdmin, refreshSettings, refreshUser } = useAuth();
-  const adminAccess = isAdmin();
+  const [activeTab, setActiveTab] = useState<ProfileTabId>('account');
+  const [settings, setSettings] = useState<CompanySettings | null>(null);
+  const [users, setUsers] = useState<UserRow[]>([]);
+  const [customers, setCustomers] = useState<RefOption[]>([]);
+  const [transporters, setTransporters] = useState<RefOption[]>([]);
+  const [drivers, setDrivers] = useState<RefOption[]>([]);
+  const [agents, setAgents] = useState<RefOption[]>([]);
 
-  const [tab, setTab] = useState<SettingsTab>(adminAccess ? 'company' : 'security');
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
 
-  // Company Settings Form
-  const [companyForm, setCompanyForm] = useState({
-    companyName: settings.companyName || 'Bainz Cargo & Logistics Ltd',
-    address: settings.address || '',
-    phone: settings.phone || '',
-    secondaryPhone: settings.secondaryPhone || '',
-    email: settings.email || '',
-    website: settings.website || '',
-    registrationNo: settings.registrationNo || '',
-    tin: settings.tin || '',
-    defaultCurrency: settings.defaultCurrency || 'UGX',
-    timezone: settings.timezone || 'Africa/Kampala',
-    dateFormat: settings.dateFormat || 'DD/MM/YYYY',
-    defaultVatRate: String(settings.defaultVatRate ?? 18),
-    invoicePrefix: settings.invoicePrefix || 'BCL-INV',
-    nextInvoiceSeq: String(settings.nextInvoiceSeq ?? 1001),
-    trackingPrefix: settings.trackingPrefix || 'BCL',
-    paymentInstructions: settings.paymentInstructions || '',
-    invoiceTerms: settings.invoiceTerms || '',
-    businessDocsNotes: settings.businessDocsNotes || '',
-  });
-  const [uploadingLogo, setUploadingLogo] = useState(false);
+  // Appwrite live status & auth modal
+  const [awModalOpen, setAwModalOpen] = useState(false);
+  const [awChecking, setAwChecking] = useState(false);
+  const [awLiveStatus, setAwLiveStatus] = useState<{
+    reachable: boolean;
+    endpoint: string;
+    projectId: string;
+    databaseId?: string;
+    configured?: boolean;
+    backendConfigured?: boolean;
+    message?: string;
+  } | null>(null);
 
-  // Sync form when settings load
-  useEffect(() => {
-    setCompanyForm({
-      companyName: settings.companyName || 'Bainz Cargo & Logistics Ltd',
-      address: settings.address || '',
-      phone: settings.phone || '',
-      secondaryPhone: settings.secondaryPhone || '',
-      email: settings.email || '',
-      website: settings.website || '',
-      registrationNo: settings.registrationNo || '',
-      tin: settings.tin || '',
-      defaultCurrency: settings.defaultCurrency || 'UGX',
-      timezone: settings.timezone || 'Africa/Kampala',
-      dateFormat: settings.dateFormat || 'DD/MM/YYYY',
-      defaultVatRate: String(settings.defaultVatRate ?? 18),
-      invoicePrefix: settings.invoicePrefix || 'BCL-INV',
-      nextInvoiceSeq: String(settings.nextInvoiceSeq ?? 1001),
-      trackingPrefix: settings.trackingPrefix || 'BCL',
-      paymentInstructions: settings.paymentInstructions || '',
-      invoiceTerms: settings.invoiceTerms || '',
-      businessDocsNotes: settings.businessDocsNotes || '',
-    });
-  }, [settings]);
+  // Create user modal
+  const [newUserOpen, setNewUserOpen] = useState(false);
+  const [uName, setUName] = useState('');
+  const [uEmail, setUEmail] = useState('');
+  const [uPhone, setUPhone] = useState('+256');
+  const [uRole, setURole] = useState<UserRole>('OPERATIONS');
+  const [uPass, setUPass] = useState('');
+  const [uCustomerId, setUCustomerId] = useState('');
+  const [uTransporterId, setUTransporterId] = useState('');
+  const [uDriverId, setUDriverId] = useState('');
+  const [uAgentId, setUAgentId] = useState('');
 
-  // Users state
-  const [users, setUsers] = useState<UserRow[]>([]);
-  const [companies, setCompanies] = useState<CompanyOption[]>([]);
-  const [loadingUsers, setLoadingUsers] = useState(false);
-  const [showCreateUser, setShowCreateUser] = useState(false);
-  const [editingUser, setEditingUser] = useState<UserRow | null>(null);
+  // Change password state
+  const [curPw, setCurPw] = useState('');
+  const [newPw, setNewPw] = useState('');
 
-  const [newUserForm, setNewUserForm] = useState({
-    name: '',
-    email: '',
-    phone: '',
-    role: 'OPERATOR' as UserRole,
-    companyId: '',
-    password: '',
-    mustChangePassword: true,
-  });
+  // Quick waybill lookup
+  const [trackCode, setTrackCode] = useState('');
 
-  const [editUserForm, setEditUserForm] = useState({
-    name: '',
-    phone: '',
-    role: 'OPERATOR' as UserRole,
-    companyId: '',
-    isActive: true,
-  });
+  const visibleDepartments = useMemo(
+    () =>
+      WORKSPACE_NAV_ITEMS.filter(
+        (item) => hasRole(...item.roles) && !['/', '/shipments', '/finance'].includes(item.to)
+      ),
+    [hasRole]
+  );
 
-  // Password Change Form
-  const [pwForm, setPwForm] = useState({
-    currentPassword: '',
-    newPassword: '',
-    confirmPassword: '',
-  });
-
-  const loadUsersAndCompanies = useCallback(async () => {
-    if (!adminAccess) return;
-    setLoadingUsers(true);
+  const checkAppwriteStatus = useCallback(async () => {
+    setAwChecking(true);
     try {
-      const [uRes, cRes] = await Promise.all([
-        api.get<{ data: UserRow[] }>('/users'),
-        api.get<{ data: CompanyOption[] }>('/companies'),
-      ]);
-      setUsers(uRes.data || []);
-      setCompanies(cRes.data || []);
+      const res = await api.get<{
+        reachable: boolean;
+        endpoint: string;
+        projectId: string;
+        databaseId?: string;
+        configured?: boolean;
+        backendConfigured?: boolean;
+        message?: string;
+      }>('/auth/appwrite-status');
+      setAwLiveStatus(res);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load user directory.');
+      setAwLiveStatus({
+        reachable: false,
+        endpoint: appwriteConfig.endpoint,
+        projectId: appwriteConfig.projectId,
+        databaseId: appwriteConfig.databaseId,
+        configured: appwriteConfig.configured,
+        backendConfigured: appwriteConfig.backendConfigured,
+        message: err instanceof ApiError ? err.message : 'Unable to reach /api/auth/appwrite-status.',
+      });
     } finally {
-      setLoadingUsers(false);
+      setAwChecking(false);
     }
-  }, [adminAccess]);
+  }, [appwriteConfig]);
+
+  const loadAll = useCallback(async () => {
+    try {
+      const stg = await api.get<CompanySettings>('/settings');
+      setSettings(stg);
+      if (canManageUsers) {
+        const [uRes, cRes, tRes, dRes, aRes] = await Promise.all([
+          api.get<{ data: UserRow[] }>('/users'),
+          api.get<{ data: Array<{ id: string; companyName: string }> }>('/customers'),
+          api.get<{ data: Array<{ id: string; businessName: string }> }>('/transporters'),
+          api.get<{ data: Array<{ id: string; name: string; transporterName: string }> }>('/drivers'),
+          api.get<{ data: Array<{ id: string; companyName: string }> }>('/clearing-agents'),
+        ]);
+        setUsers(uRes.data || []);
+        setCustomers((cRes.data || []).map((x) => ({ id: x.id, label: x.companyName })));
+        setTransporters((tRes.data || []).map((x) => ({ id: x.id, label: x.businessName })));
+        setDrivers((dRes.data || []).map((x) => ({ id: x.id, label: `${x.name} (${x.transporterName})` })));
+        setAgents((aRes.data || []).map((x) => ({ id: x.id, label: x.companyName })));
+      }
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Unable to load settings.');
+    }
+  }, [canManageUsers]);
 
   useEffect(() => {
-    if (adminAccess) {
-      loadUsersAndCompanies();
+    void loadAll();
+  }, [loadAll]);
+
+  const selectTab = useCallback(
+    (tabId: ProfileTabId) => {
+      setActiveTab(tabId);
+      const next = new URLSearchParams(searchParams);
+      next.set('tab', tabId);
+      next.delete('new');
+      next.delete('focus');
+      setSearchParams(next, { replace: true });
+    },
+    [searchParams, setSearchParams]
+  );
+
+  useEffect(() => {
+    const requestedTab = searchParams.get('tab') as ProfileTabId | null;
+    const newAction = searchParams.get('new');
+    const focus = searchParams.get('focus');
+
+    if (requestedTab && ['account', 'company', 'team', 'channels'].includes(requestedTab)) {
+      if (requestedTab === 'team' && !canManageUsers) {
+        setActiveTab('account');
+      } else {
+        setActiveTab(requestedTab);
+      }
     }
-  }, [adminAccess, loadUsersAndCompanies]);
+
+    if (newAction === 'user' && canManageUsers) {
+      setActiveTab('team');
+      setNewUserOpen(true);
+      const next = new URLSearchParams(searchParams);
+      next.set('tab', 'team');
+      next.delete('new');
+      setSearchParams(next, { replace: true });
+    }
+
+    if (focus === 'company') {
+      setActiveTab('company');
+      setCompanyFocusHighlight(true);
+      setTimeout(() => {
+        companySectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 120);
+      setTimeout(() => setCompanyFocusHighlight(false), 2800);
+      const next = new URLSearchParams(searchParams);
+      next.set('tab', 'company');
+      next.delete('focus');
+      setSearchParams(next, { replace: true });
+    }
+  }, [searchParams, setSearchParams, canManageUsers]);
+
+  useEffect(() => {
+    if (location.hash === '#security') {
+      setActiveTab('account');
+      setTimeout(() => {
+        securitySectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 140);
+    }
+  }, [location.hash]);
+
+  useRegisterTabCreateAction(
+    activeTab === 'team' && canManageUsers
+      ? { label: 'Add User', onTrigger: () => setNewUserOpen(true) }
+      : canManageUsers && activeTab === 'company'
+        ? {
+            label: 'Add User',
+            onTrigger: () => {
+              selectTab('team');
+              setNewUserOpen(true);
+            },
+          }
+        : { label: 'Appwrite Auth', onTrigger: () => setAwModalOpen(true) },
+    [activeTab, canManageUsers, selectTab]
+  );
 
   const handleSaveSettings = async (e: FormEvent) => {
     e.preventDefault();
-    setSaving(true);
+    if (!settings) return;
     setError(null);
-    setSuccess(null);
     try {
       await api.put('/settings', {
-        ...companyForm,
-        defaultVatRate: Number(companyForm.defaultVatRate || 0),
-        nextInvoiceSeq: Number(companyForm.nextInvoiceSeq || 1001),
+        companyName: settings.companyName,
+        address: settings.address || null,
+        phone: settings.phone || null,
+        secondaryPhone: settings.secondaryPhone || null,
+        email: settings.email || null,
+        website: settings.website || null,
+        registrationNo: settings.registrationNo || null,
+        tin: settings.tin || null,
+        defaultCurrency: settings.defaultCurrency,
+        defaultVatRate: Number(settings.defaultVatRate) || 0,
+        invoicePrefix: settings.invoicePrefix,
+        nextInvoiceSeq: Number(settings.nextInvoiceSeq) || 1,
+        trackingPrefix: settings.trackingPrefix,
+        paymentInstructions: settings.paymentInstructions || null,
+        invoiceTerms: settings.invoiceTerms || null,
       });
-      await refreshSettings();
-      setSuccess('Company settings saved. Invoices and portal headers have been updated.');
+      setSuccess('Company settings saved.');
+      await refreshSession();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to save company settings.');
-    } finally {
-      setSaving(false);
+      setError(err instanceof ApiError ? err.message : 'Unable to update company settings.');
     }
   };
 
-  const handleLogoUpload = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+  const handleLogoUpload = async (file: File | null) => {
     if (!file) return;
-    setUploadingLogo(true);
     setError(null);
-    setSuccess(null);
+    const fd = new FormData();
+    fd.append('logo', file);
     try {
-      const fd = new FormData();
-      fd.append('logo', file);
-      await api.upload('/settings/logo', fd);
-      await refreshSettings();
+      const res = await api.upload<{ logoUrl: string }>('/settings/logo', fd);
+      setSettings((prev) => (prev ? { ...prev, logoUrl: res.logoUrl } : prev));
       setSuccess('Company logo updated.');
+      await refreshSession();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to upload logo.');
-    } finally {
-      setUploadingLogo(false);
-      e.target.value = '';
+      setError(err instanceof ApiError ? err.message : 'Logo upload failed.');
     }
   };
 
   const handleCreateUser = async (e: FormEvent) => {
     e.preventDefault();
-    setSaving(true);
     setError(null);
     try {
       await api.post('/users', {
-        name: newUserForm.name,
-        email: newUserForm.email,
-        phone: newUserForm.phone || null,
-        role: newUserForm.role,
-        companyId: newUserForm.companyId || null,
-        password: newUserForm.password,
-        mustChangePassword: newUserForm.mustChangePassword,
+        name: uName,
+        email: uEmail,
+        phone: uPhone || null,
+        role: uRole,
+        password: uPass,
+        customerId: uRole === 'CUSTOMER' ? uCustomerId || null : null,
+        transporterId: uRole === 'TRANSPORTER_ADMIN' ? uTransporterId || null : null,
+        driverId: uRole === 'DRIVER' ? uDriverId || null : null,
+        clearingAgentId: uRole === 'CLEARING_AGENT' ? uAgentId || null : null,
       });
-      setShowCreateUser(false);
-      setNewUserForm({
-        name: '',
-        email: '',
-        phone: '',
-        role: 'OPERATOR',
-        companyId: '',
-        password: '',
-        mustChangePassword: true,
-      });
-      setSuccess('User account created.');
-      await loadUsersAndCompanies();
+      setNewUserOpen(false);
+      setUName('');
+      setUEmail('');
+      setUPass('');
+      setSuccess(`User created with role ${ROLE_LABELS[uRole]}.`);
+      await loadAll();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to create user.');
-    } finally {
-      setSaving(false);
+      setError(err instanceof ApiError ? err.message : 'Failed to create user.');
     }
   };
 
-  const openEditUser = (u: UserRow) => {
-    setEditingUser(u);
-    setEditUserForm({
-      name: u.name,
-      phone: u.phone || '',
-      role: u.role,
-      companyId: u.companyId || '',
-      isActive: Boolean(u.isActive),
-    });
-  };
-
-  const handleUpdateUser = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!editingUser) return;
-    setSaving(true);
-    setError(null);
+  const handleToggleUser = async (u: UserRow) => {
     try {
-      await api.put(`/users/${editingUser.id}`, {
-        name: editUserForm.name,
-        phone: editUserForm.phone || null,
-        role: editUserForm.role,
-        companyId: editUserForm.companyId || null,
-        isActive: editUserForm.isActive,
-      });
-      setEditingUser(null);
-      setSuccess('User permissions updated. Any revoked sessions have been invalidated.');
-      await loadUsersAndCompanies();
+      await api.put(`/users/${u.id}`, { isActive: !u.isActive });
+      await loadAll();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to update user.');
-    } finally {
-      setSaving(false);
+      setError(err instanceof ApiError ? err.message : 'Unable to update user status.');
     }
   };
 
   const handleChangePassword = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
-    setSuccess(null);
-    if (pwForm.newPassword !== pwForm.confirmPassword) {
-      setError('New password and confirmation do not match.');
-      return;
-    }
-    setSaving(true);
     try {
-      await api.post('/auth/change-password', {
-        currentPassword: pwForm.currentPassword,
-        newPassword: pwForm.newPassword,
+      const res = await api.post<{ message: string; token: string }>('/auth/change-password', {
+        currentPassword: curPw,
+        newPassword: newPw,
       });
-      setPwForm({ currentPassword: '', newPassword: '', confirmPassword: '' });
-      await refreshUser();
-      setSuccess('Password updated successfully. Your active session has been refreshed.');
+      if (res.token) setStoredToken(res.token);
+      setCurPw('');
+      setNewPw('');
+      setSuccess('Your password has been updated and older tokens invalidated.');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to update password.');
-    } finally {
-      setSaving(false);
+      setError(err instanceof ApiError ? err.message : 'Unable to change password.');
     }
   };
 
-  return (
-    <div className="space-y-6">
-      <PageHeader
-        title="Company Configuration & Access Control"
-        subtitle="Configure Bainz Cargo & Logistics Ltd legal details, invoice defaults, RBAC user accounts, and password security."
-        action={
-          adminAccess && tab === 'users' ? (
-            <Button onClick={() => setShowCreateUser(true)}>
-              <Plus size={15} />
-              Add Staff / Partner User
-            </Button>
-          ) : undefined
+  const activeUsersCount = users.filter((u) => Boolean(u.isActive)).length;
+  const activeUsersPct = users.length > 0 ? Math.round((activeUsersCount / users.length) * 100) : 100;
+
+  const profileInitials =
+    (user?.name || 'Bainz')
+      .trim()
+      .split(/\s+/)
+      .slice(0, 2)
+      .map((p) => p[0] || '')
+      .join('')
+      .toUpperCase() || 'BC';
+
+  const profileTabs: PiloHeroTab[] = [
+    { id: 'account', label: 'Account', icon: User },
+    { id: 'company', label: 'Company', icon: Building2 },
+    ...(canManageUsers ? [{ id: 'team', label: 'Team & Roles', icon: Users, badge: users.length }] : []),
+    { id: 'channels', label: 'Integrations', icon: Database },
+  ];
+
+  const heroPrimaryAction =
+    activeTab === 'team' && canManageUsers
+      ? {
+          title: 'Provision User',
+          subtitle: 'Create staff, partner, clearing or customer account',
+          onClick: () => setNewUserOpen(true),
         }
+      : activeTab === 'company'
+        ? {
+            title: isSuperAdmin ? 'Company & Legal Profile' : 'Company Profile',
+            subtitle: isSuperAdmin ? 'Update branding, TIN, VAT & invoice details' : 'Official registration & billing info',
+            onClick: () => companySectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }),
+          }
+        : activeTab === 'channels'
+          ? {
+              title: 'Appwrite Sign In',
+              subtitle: appwriteConfig.configured ? 'Sync cloud identity & database session' : 'Connect Appwrite or local login',
+              onClick: () => setAwModalOpen(true),
+            }
+          : canManageUsers
+            ? {
+                title: 'Provision User',
+                subtitle: 'Add team member or partner portal account',
+                onClick: () => {
+                  selectTab('team');
+                  setNewUserOpen(true);
+                },
+              }
+            : {
+                title: 'Appwrite Account',
+                subtitle: 'Sign in or update cloud credentials',
+                onClick: () => setAwModalOpen(true),
+              };
+
+  return (
+    <div className="space-y-4">
+      <PiloTabHero
+        title="Profile & Settings"
+        subtitle="Account, branding, team access & integrations"
+        primaryAction={heroPrimaryAction}
+        leftMetric={{
+          value: canManageUsers ? users.length : 8,
+          label: canManageUsers ? 'Total Accounts' : 'RBAC Roles',
+          subtext: canManageUsers ? `${activeUsersCount} active accounts` : 'Role-scoped portals',
+        }}
+        rightMetric={{
+          value: `${activeUsersPct}%`,
+          label: 'Active Account Rate',
+          subtext: appwriteConfig.configured ? 'Appwrite + JWT' : 'JWT + HttpOnly',
+          progressPct: activeUsersPct,
+        }}
+        tabs={profileTabs}
+        activeTab={activeTab}
+        onTabChange={(id) => selectTab(id as ProfileTabId)}
       />
 
-      {error && <AlertBanner type="error" message={error} onClose={() => setError(null)} />}
-      {success && <AlertBanner type="success" message={success} onClose={() => setSuccess(null)} />}
-      {user?.mustChangePassword && (
-        <AlertBanner
-          type="warning"
-          message="Your administrator requires you to change your initial password. Please update it under Account Security below."
-        />
-      )}
+      <AlertBanner type="error" message={error} onClose={() => setError(null)} />
+      <AlertBanner type="success" message={success} onClose={() => setSuccess(null)} />
 
-      {/* Tabs */}
-      <div className="border-b border-slate-200 flex items-center gap-6 overflow-x-auto">
-        {adminAccess && (
-          <button
-            type="button"
-            onClick={() => setTab('company')}
-            className={`inline-flex items-center gap-2 pb-3 text-sm font-medium border-b-2 transition-colors whitespace-nowrap ${
-              tab === 'company'
-                ? 'border-[#0F2942] text-[#0F2942]'
-                : 'border-transparent text-slate-500 hover:text-slate-800'
-            }`}
-          >
-            <Building2 size={15} />
-            <span>Company Settings</span>
-          </button>
-        )}
-        {adminAccess && (
-          <button
-            type="button"
-            onClick={() => setTab('users')}
-            className={`inline-flex items-center gap-2 pb-3 text-sm font-medium border-b-2 transition-colors whitespace-nowrap ${
-              tab === 'users'
-                ? 'border-[#0F2942] text-[#0F2942]'
-                : 'border-transparent text-slate-500 hover:text-slate-800'
-            }`}
-          >
-            <Users size={15} />
-            <span>Users &amp; Roles ({users.length})</span>
-          </button>
-        )}
-        <button
-          type="button"
-          onClick={() => setTab('security')}
-          className={`inline-flex items-center gap-2 pb-3 text-sm font-medium border-b-2 transition-colors whitespace-nowrap ${
-            tab === 'security'
-              ? 'border-[#0F2942] text-[#0F2942]'
-              : 'border-transparent text-slate-500 hover:text-slate-800'
-          }`}
-        >
-          <KeyRound size={15} />
-          <span>Account Security</span>
-        </button>
-      </div>
-
-      {/* ── TAB 1: COMPANY SETTINGS ── */}
-      {tab === 'company' && adminAccess && (
-        <div className="space-y-6">
+      {/* TAB 1: ACCOUNT, DEPARTMENTS & SECURITY */}
+      {activeTab === 'account' && (
+        <div className="space-y-4">
           <SectionCard
-            title="Corporate Identity & Logo"
-            subtitle="Enter official company contact, registration, and tax identification details as required for invoices and waybills. Leave blank until verified."
+            title="My Profile"
+            action={
+              <div className="flex flex-wrap items-center gap-2">
+                <Button size="sm" variant="secondary" onClick={() => setAwModalOpen(true)}>
+                  <KeyRound size={13} /> {appwriteConfig.configured ? 'Appwrite Sign In' : 'Sign In / Switch'}
+                </Button>
+                {!allowDemoWorkspaces && user && (
+                  <Button
+                    size="sm"
+                    variant="danger"
+                    onClick={() => {
+                      void logout().then(() => navigate('/', { replace: true }));
+                    }}
+                  >
+                    <LogOut size={13} /> Sign Out
+                  </Button>
+                )}
+              </div>
+            }
           >
-            <div className="flex flex-wrap items-center gap-5 pb-6 mb-6 border-b border-slate-200">
-              {settings.logoUrl ? (
-                <img
-                  src={settings.logoUrl}
-                  alt={settings.companyName}
-                  referrerPolicy="no-referrer"
-                  className="w-16 h-16 rounded-md object-contain border border-slate-200 bg-white p-1"
-                />
-              ) : (
-                <div className="w-16 h-16 rounded-md bg-[#0F2942] text-white font-display font-bold text-xl flex items-center justify-center">
-                  BC
-                </div>
-              )}
-              <div>
-                <p className="text-sm font-semibold text-slate-900">Company Logo</p>
-                <p className="text-xs text-slate-500 mt-0.5">PNG, JPEG, or WebP (max 2 MB). Verified by file signature.</p>
-                <label className="mt-2 inline-flex items-center gap-2 px-3 py-1.5 rounded-md border border-slate-300 bg-white text-xs font-medium text-slate-800 hover:bg-slate-50 cursor-pointer">
-                  <Upload size={13} />
-                  <span>{uploadingLogo ? 'Uploading...' : 'Upload Logo'}</span>
-                  <input
-                    type="file"
-                    accept="image/png,image/jpeg,image/webp"
-                    onChange={handleLogoUpload}
-                    disabled={uploadingLogo}
-                    className="hidden"
-                  />
-                </label>
+            <div className="flex flex-wrap items-center gap-4 text-xs">
+              <span className="w-12 h-12 rounded-full bg-[#0B1A2E] text-[#FF6B00] font-display font-bold text-base flex items-center justify-center shrink-0">
+                {profileInitials}
+              </span>
+              <div className="min-w-0 flex-1 space-y-0.5">
+                <p className="font-display font-bold text-base text-[#0B1A2E] truncate">{user?.name || 'Operations User'}</p>
+                <p className="text-slate-600 truncate">
+                  {user ? ROLE_LABELS[user.role] : 'Staff'} ·{' '}
+                  {user?.customerName || user?.transporterName || user?.clearingAgentName || branding.companyName}
+                </p>
+                <p className="font-mono text-slate-500 truncate">
+                  {user?.email || 'No email'} {user?.phone ? `· ${user.phone}` : ''}
+                </p>
               </div>
             </div>
-
-            <form onSubmit={handleSaveSettings} className="space-y-6">
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <FormField label="Company Legal Name" required>
-                  <input
-                    type="text"
-                    required
-                    value={companyForm.companyName}
-                    onChange={(e) => setCompanyForm({ ...companyForm, companyName: e.target.value })}
-                    className="bcl-input"
-                  />
-                </FormField>
-                <FormField label="Physical Office / Warehouse Address">
-                  <input
-                    type="text"
-                    value={companyForm.address}
-                    onChange={(e) => setCompanyForm({ ...companyForm, address: e.target.value })}
-                    placeholder="Enter official Kampala office / yard address"
-                    className="bcl-input"
-                  />
-                </FormField>
-                <FormField label="Primary Telephone (+256)">
-                  <input
-                    type="text"
-                    value={companyForm.phone}
-                    onChange={(e) => setCompanyForm({ ...companyForm, phone: e.target.value })}
-                    placeholder="+256 ..."
-                    className="bcl-input"
-                  />
-                </FormField>
-                <FormField label="Secondary Telephone (+256)">
-                  <input
-                    type="text"
-                    value={companyForm.secondaryPhone}
-                    onChange={(e) => setCompanyForm({ ...companyForm, secondaryPhone: e.target.value })}
-                    placeholder="+256 ..."
-                    className="bcl-input"
-                  />
-                </FormField>
-                <FormField label="Official Email">
-                  <input
-                    type="email"
-                    value={companyForm.email}
-                    onChange={(e) => setCompanyForm({ ...companyForm, email: e.target.value })}
-                    placeholder="Enter company email"
-                    className="bcl-input"
-                  />
-                </FormField>
-                <FormField label="Website">
-                  <input
-                    type="text"
-                    value={companyForm.website}
-                    onChange={(e) => setCompanyForm({ ...companyForm, website: e.target.value })}
-                    placeholder="https://..."
-                    className="bcl-input"
-                  />
-                </FormField>
-                <FormField label="Company Registration Number">
-                  <input
-                    type="text"
-                    value={companyForm.registrationNo}
-                    onChange={(e) => setCompanyForm({ ...companyForm, registrationNo: e.target.value })}
-                    placeholder="Enter official registration number"
-                    className="bcl-input font-mono"
-                  />
-                </FormField>
-                <FormField label="Tax Identification Number (TIN)">
-                  <input
-                    type="text"
-                    value={companyForm.tin}
-                    onChange={(e) => setCompanyForm({ ...companyForm, tin: e.target.value })}
-                    placeholder="Enter company TIN"
-                    className="bcl-input font-mono"
-                  />
-                </FormField>
-              </div>
-
-              <div className="pt-4 border-t border-slate-200">
-                <h3 className="font-display text-sm font-semibold text-slate-900 mb-3">
-                  Regional, Numbering &amp; Tax Defaults
-                </h3>
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                  <FormField label="Default Currency">
-                    <select
-                      value={companyForm.defaultCurrency}
-                      onChange={(e) => setCompanyForm({ ...companyForm, defaultCurrency: e.target.value })}
-                      className="bcl-input"
-                    >
-                      <option value="UGX">UGX — Ugandan Shilling</option>
-                      <option value="USD">USD — US Dollar</option>
-                      <option value="KES">KES — Kenyan Shilling</option>
-                      <option value="TZS">TZS — Tanzanian Shilling</option>
-                      <option value="RWF">RWF — Rwandan Franc</option>
-                    </select>
-                  </FormField>
-                  <FormField label="Timezone">
-                    <input
-                      type="text"
-                      value={companyForm.timezone}
-                      onChange={(e) => setCompanyForm({ ...companyForm, timezone: e.target.value })}
-                      className="bcl-input font-mono"
-                    />
-                  </FormField>
-                  <FormField label="Date Format">
-                    <select
-                      value={companyForm.dateFormat}
-                      onChange={(e) => setCompanyForm({ ...companyForm, dateFormat: e.target.value })}
-                      className="bcl-input"
-                    >
-                      <option value="DD/MM/YYYY">DD/MM/YYYY (Uganda Standard)</option>
-                      <option value="YYYY-MM-DD">YYYY-MM-DD (ISO)</option>
-                    </select>
-                  </FormField>
-                  <FormField label="Default VAT Rate (%)">
-                    <input
-                      type="number"
-                      min="0"
-                      max="50"
-                      step="0.5"
-                      value={companyForm.defaultVatRate}
-                      onChange={(e) => setCompanyForm({ ...companyForm, defaultVatRate: e.target.value })}
-                      className="bcl-input font-mono"
-                    />
-                  </FormField>
-                  <FormField label="Invoice Prefix">
-                    <input
-                      type="text"
-                      value={companyForm.invoicePrefix}
-                      onChange={(e) => setCompanyForm({ ...companyForm, invoicePrefix: e.target.value })}
-                      className="bcl-input font-mono"
-                    />
-                  </FormField>
-                  <FormField label="Next Invoice Sequence">
-                    <input
-                      type="number"
-                      min="1"
-                      value={companyForm.nextInvoiceSeq}
-                      onChange={(e) => setCompanyForm({ ...companyForm, nextInvoiceSeq: e.target.value })}
-                      className="bcl-input font-mono"
-                    />
-                  </FormField>
-                </div>
-              </div>
-
-              <div className="pt-4 border-t border-slate-200 grid grid-cols-1 md:grid-cols-2 gap-4">
-                <FormField
-                  label="Invoice Payment Instructions"
-                  hint="Displayed on printed invoices (e.g. bank account, MTN MoMo / Airtel merchant code)."
-                >
-                  <textarea
-                    rows={3}
-                    value={companyForm.paymentInstructions}
-                    onChange={(e) => setCompanyForm({ ...companyForm, paymentInstructions: e.target.value })}
-                    placeholder="Enter official bank or Mobile Money settlement instructions"
-                    className="bcl-input"
-                  />
-                </FormField>
-                <FormField label="Invoice Terms & Conditions">
-                  <textarea
-                    rows={3}
-                    value={companyForm.invoiceTerms}
-                    onChange={(e) => setCompanyForm({ ...companyForm, invoiceTerms: e.target.value })}
-                    placeholder="e.g. Payment due within 14 days of invoice date."
-                    className="bcl-input"
-                  />
-                </FormField>
-              </div>
-
-              <FormField label="Business Documentation & Compliance Notes">
-                <textarea
-                  rows={2}
-                  value={companyForm.businessDocsNotes}
-                  onChange={(e) => setCompanyForm({ ...companyForm, businessDocsNotes: e.target.value })}
-                  placeholder="Internal notes on clearing licences, transit bonds, or document retention policies"
-                  className="bcl-input"
-                />
-              </FormField>
-
-              <div className="flex justify-end">
-                <Button type="submit" disabled={saving}>
-                  {saving ? 'Saving Settings...' : 'Save Company Settings'}
-                </Button>
-              </div>
-            </form>
           </SectionCard>
+
+          <SectionCard
+            title="Departments & Quick Track"
+            subtitle="Direct workspace shortcuts and public waybill lookup"
+          >
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 min-[360px]:grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
+                {visibleDepartments.map((dept) => {
+                  const Icon = dept.icon;
+                  return (
+                    <Link
+                      key={dept.to}
+                      to={dept.to}
+                      className="group flex items-center gap-3 p-3 rounded-2xl bg-[#F3F6FA] hover:bg-[#0B1A2E] text-[#0B1A2E] hover:text-white border border-black/5 transition-colors min-w-0"
+                    >
+                      <span className="w-9 h-9 rounded-xl bg-white group-hover:bg-[#FF6B00] text-[#0B1A2E] flex items-center justify-center shrink-0 border border-black/5 transition-colors">
+                        <Icon size={16} />
+                      </span>
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold truncate">{dept.shortLabel}</p>
+                        <p className="text-[11px] text-slate-500 group-hover:text-slate-300 truncate">{dept.label}</p>
+                      </div>
+                    </Link>
+                  );
+                })}
+
+                <Link
+                  to="/track"
+                  className="group flex items-center gap-3 p-3 rounded-2xl bg-[#F3F6FA] hover:bg-[#0B1A2E] text-[#0B1A2E] hover:text-white border border-black/5 transition-colors min-w-0"
+                >
+                  <span className="w-9 h-9 rounded-xl bg-white group-hover:bg-[#FF6B00] text-[#0B1A2E] flex items-center justify-center shrink-0 border border-black/5 transition-colors">
+                    <Compass size={16} />
+                  </span>
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold truncate">Tracker</p>
+                    <p className="text-[11px] text-slate-500 group-hover:text-slate-300 truncate">Public Tracking</p>
+                  </div>
+                </Link>
+              </div>
+
+              <div className="pt-3 border-t border-slate-100">
+                <SearchBar
+                  value={trackCode}
+                  onChange={setTrackCode}
+                  onSubmit={() => {
+                    const code = trackCode.trim();
+                    navigate(code ? `/track?code=${encodeURIComponent(code.toUpperCase())}` : '/track');
+                  }}
+                  placeholder="Track waybill or container (e.g. BCL-...)"
+                  ariaLabel="Track shipment waybill number"
+                  size="md"
+                  mono
+                  submitLabel="Track"
+                  submitVariant="dark"
+                />
+              </div>
+            </div>
+          </SectionCard>
+
+          <div ref={securitySectionRef} id="security">
+            <SectionCard
+              title="Password & Security"
+              subtitle="Update your password (minimum 10 characters with uppercase, lowercase, number, and symbol)"
+            >
+              <form onSubmit={handleChangePassword} className="grid sm:grid-cols-3 gap-4 items-end max-w-2xl">
+                <FormField label="Current Password" required>
+                  <input type="password" className="bcl-input" value={curPw} onChange={(e) => setCurPw(e.target.value)} required />
+                </FormField>
+                <FormField label="New Password" required>
+                  <input type="password" className="bcl-input" value={newPw} onChange={(e) => setNewPw(e.target.value)} required />
+                </FormField>
+                <Button type="submit">
+                  <KeyRound size={14} /> Update Password
+                </Button>
+              </form>
+            </SectionCard>
+          </div>
         </div>
       )}
 
-      {/* ── TAB 2: USERS & ROLES ── */}
-      {tab === 'users' && adminAccess && (
+      {/* TAB 2: COMPANY BRANDING & LEGAL */}
+      {activeTab === 'company' && (
+        <>
+          {settings ? (
+            <div
+              ref={companySectionRef}
+              className={`rounded-3xl transition-all ${companyFocusHighlight ? 'ring-2 ring-[#FF6B00] ring-offset-2' : ''}`}
+            >
+              <SectionCard
+                title="Company Branding & Legal Configuration"
+                subtitle={
+                  isSuperAdmin
+                    ? 'Official Uganda registration, TIN, address, contact numbers, and invoice numbering'
+                    : 'View-only — only Super Administrators may modify legal company settings'
+                }
+              >
+                {isSuperAdmin && (!settings.phone || !settings.tin || !settings.paymentInstructions) && (
+                  <div className="mb-4 rounded-2xl bg-[#E6ECF4] border border-black/8 px-4 py-3 text-xs text-[#0B1A2E]">
+                    <p className="font-semibold">Complete your Day-1 company profile</p>
+                    <p className="text-slate-600 mt-0.5">
+                      Add your URSB registration, TIN, telephone, and bank or mobile money instructions so printed customer invoices and tracking pages carry your official details.
+                    </p>
+                  </div>
+                )}
+                <form onSubmit={handleSaveSettings} className="space-y-4">
+                  <div className="flex flex-wrap items-center gap-4 pb-4 border-b border-slate-100">
+                    <BrandMark logoUrl={settings.logoUrl} companyName={settings.companyName} size="xl" />
+                    {isSuperAdmin && (
+                      <label className="inline-flex items-center gap-2 px-3.5 py-2 rounded-full border border-black/10 text-xs font-semibold text-[#0B1A2E] hover:bg-[#E6ECF4] cursor-pointer transition-colors">
+                        <Upload size={14} /> Upload Official Logo
+                        <input type="file" accept="image/png,image/jpeg,image/webp" className="hidden" onChange={(e) => handleLogoUpload(e.target.files?.[0] || null)} />
+                      </label>
+                    )}
+                  </div>
+
+                  <div className="grid sm:grid-cols-3 gap-4">
+                    <FormField label="Company Name">
+                      <input className="bcl-input" disabled={!isSuperAdmin} value={settings.companyName} onChange={(e) => setSettings({ ...settings, companyName: e.target.value })} />
+                    </FormField>
+                    <FormField label="Company Registration No. (URSB)">
+                      <input className="bcl-input font-mono" disabled={!isSuperAdmin} value={settings.registrationNo || ''} onChange={(e) => setSettings({ ...settings, registrationNo: e.target.value })} placeholder="Enter official registration no." />
+                    </FormField>
+                    <FormField label="Tax Identification Number (TIN)">
+                      <input className="bcl-input font-mono" disabled={!isSuperAdmin} value={settings.tin || ''} onChange={(e) => setSettings({ ...settings, tin: e.target.value })} placeholder="Enter official URA TIN" />
+                    </FormField>
+                  </div>
+
+                  <div className="grid sm:grid-cols-3 gap-4">
+                    <FormField label="Primary Telephone (+256)">
+                      <input className="bcl-input font-mono" disabled={!isSuperAdmin} value={settings.phone || ''} onChange={(e) => setSettings({ ...settings, phone: e.target.value })} placeholder="+256 ..." />
+                    </FormField>
+                    <FormField label="Official Email">
+                      <input className="bcl-input" disabled={!isSuperAdmin} value={settings.email || ''} onChange={(e) => setSettings({ ...settings, email: e.target.value })} placeholder="operations@..." />
+                    </FormField>
+                    <FormField label="Website">
+                      <input className="bcl-input" disabled={!isSuperAdmin} value={settings.website || ''} onChange={(e) => setSettings({ ...settings, website: e.target.value })} placeholder="https://..." />
+                    </FormField>
+                  </div>
+
+                  <FormField label="Physical Office Address">
+                    <input className="bcl-input" disabled={!isSuperAdmin} value={settings.address || ''} onChange={(e) => setSettings({ ...settings, address: e.target.value })} placeholder="Enter official office address" />
+                  </FormField>
+
+                  <div className="grid sm:grid-cols-4 gap-4">
+                    <FormField label="Default Currency">
+                      <select className="bcl-input" disabled={!isSuperAdmin} value={settings.defaultCurrency} onChange={(e) => setSettings({ ...settings, defaultCurrency: e.target.value })}>
+                        <option value="UGX">UGX</option>
+                        <option value="USD">USD</option>
+                        <option value="KES">KES</option>
+                      </select>
+                    </FormField>
+                    <FormField label="Invoice Prefix">
+                      <input className="bcl-input font-mono" disabled={!isSuperAdmin} value={settings.invoicePrefix} onChange={(e) => setSettings({ ...settings, invoicePrefix: e.target.value })} />
+                    </FormField>
+                    <FormField label="Next Invoice Sequence">
+                      <input type="number" className="bcl-input font-mono" disabled={!isSuperAdmin} value={settings.nextInvoiceSeq} onChange={(e) => setSettings({ ...settings, nextInvoiceSeq: Number(e.target.value) })} />
+                    </FormField>
+                    <FormField label="Default VAT %">
+                      <input type="number" step="0.1" className="bcl-input font-mono" disabled={!isSuperAdmin} value={settings.defaultVatRate} onChange={(e) => setSettings({ ...settings, defaultVatRate: Number(e.target.value) })} />
+                    </FormField>
+                  </div>
+
+                  <FormField label="Invoice Bank / Mobile Money Payment Instructions">
+                    <textarea className="bcl-input min-h-[70px]" disabled={!isSuperAdmin} value={settings.paymentInstructions || ''} onChange={(e) => setSettings({ ...settings, paymentInstructions: e.target.value })} placeholder="Enter official bank accounts or merchant codes shown on printed customer invoices..." />
+                  </FormField>
+
+                  {isSuperAdmin && (
+                    <div className="flex justify-end">
+                      <Button type="submit">
+                        <ShieldCheck size={14} /> Save Official Settings
+                      </Button>
+                    </div>
+                  )}
+                </form>
+              </SectionCard>
+            </div>
+          ) : (
+            <SectionCard title="Company Settings">
+              <p className="text-xs text-slate-500">Loading company settings...</p>
+            </SectionCard>
+          )}
+        </>
+      )}
+
+      {/* TAB 3: TEAM & 8-ROLE ACCESS CONTROL */}
+      {activeTab === 'team' && canManageUsers && (
         <SectionCard
-          title="Staff & Partner Accounts"
-          subtitle="Role-based access control. Modifying a user's role or deactivating them immediately revokes active tokens."
+          title="Users & 8-Role Access Control"
+          subtitle="Provision internal staff, Clearing Agents, Transporter Admins, Drivers, and Customer accounts"
+          action={
+            <Button size="sm" variant="accent" onClick={() => setNewUserOpen(true)}>
+              <Plus size={13} /> Provision User
+            </Button>
+          }
           noPadding
         >
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
+          <div className="md:hidden divide-y divide-slate-100">
+            {users.map((u) => (
+              <div key={u.id} className="p-4 space-y-2 text-xs">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="font-semibold text-slate-900 truncate">{u.name}</p>
+                    <p className="text-slate-500 truncate">{u.email}</p>
+                  </div>
+                  <StatusText label={u.isActive ? 'Active' : 'Deactivated'} tone={u.isActive ? 'success' : 'danger'} />
+                </div>
+                <p className="text-slate-600">
+                  {ROLE_LABELS[u.role] || u.role} ·{' '}
+                  {u.customerName || u.transporterName || u.driverProfileName || u.clearingAgentName || 'Bainz Internal'}
+                </p>
+                <div className="flex justify-end">
+                  <Button size="sm" variant="secondary" onClick={() => handleToggleUser(u)}>
+                    {u.isActive ? 'Deactivate' : 'Activate'}
+                  </Button>
+                </div>
+              </div>
+            ))}
+          </div>
+          <div className="hidden md:block overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-slate-50 text-slate-500 border-b border-slate-200">
+                <tr>
                   <th className="px-4 py-3">Name &amp; Email</th>
                   <th className="px-4 py-3">Role</th>
-                  <th className="px-4 py-3">Scoped Company</th>
+                  <th className="px-4 py-3">Linked Organization / Profile</th>
                   <th className="px-4 py-3">Status</th>
-                  <th className="px-4 py-3">Created</th>
-                  <th className="px-4 py-3 text-right">Manage</th>
+                  <th className="px-4 py-3 text-right">Action</th>
                 </tr>
               </thead>
-              {loadingUsers ? (
-                <SkeletonTable rows={4} cols={6} />
-              ) : users.length === 0 ? (
-                <tbody>
-                  <tr>
-                    <td colSpan={6}>
-                      <EmptyState title="No users found" description="Create staff or transporter portal accounts." />
+              <tbody className="divide-y divide-slate-100">
+                {users.map((u) => (
+                  <tr key={u.id}>
+                    <td className="px-4 py-3">
+                      <p className="font-semibold text-slate-900">{u.name}</p>
+                      <p className="text-slate-500">{u.email}</p>
+                    </td>
+                    <td className="px-4 py-3 font-medium text-[#0B1A2E]">{ROLE_LABELS[u.role] || u.role}</td>
+                    <td className="px-4 py-3 text-slate-600">
+                      {u.customerName || u.transporterName || u.driverProfileName || u.clearingAgentName || 'Bainz Internal'}
+                    </td>
+                    <td className="px-4 py-3">
+                      <StatusText label={u.isActive ? 'Active' : 'Deactivated'} tone={u.isActive ? 'success' : 'danger'} />
+                    </td>
+                    <td className="px-4 py-3 text-right">
+                      <Button size="sm" variant="secondary" onClick={() => handleToggleUser(u)}>
+                        {u.isActive ? 'Deactivate' : 'Activate'}
+                      </Button>
                     </td>
                   </tr>
-                </tbody>
-              ) : (
-                <tbody className="divide-y divide-slate-100 text-sm">
-                  {users.map((u) => (
-                    <tr key={u.id} className="hover:bg-slate-50/70">
-                      <td className="px-4 py-3 align-top">
-                        <p className="font-medium text-slate-900">{u.name}</p>
-                        <p className="text-xs text-slate-500">{u.email}</p>
-                        {u.phone && <p className="text-xs text-slate-400">{u.phone}</p>}
-                      </td>
-                      <td className="px-4 py-3 align-top text-xs font-medium text-slate-800">
-                        {u.role.replace(/_/g, ' ')}
-                      </td>
-                      <td className="px-4 py-3 align-top text-xs text-slate-600">
-                        {u.companyName || 'Internal Staff'}
-                      </td>
-                      <td className="px-4 py-3 align-top">
-                        <StatusText
-                          label={u.isActive ? 'Active' : 'Deactivated'}
-                          tone={u.isActive ? 'success' : 'danger'}
-                        />
-                      </td>
-                      <td className="px-4 py-3 align-top text-xs text-slate-500">{formatDateEAT(u.createdAt)}</td>
-                      <td className="px-4 py-3 align-top text-right">
-                        <Button size="sm" variant="secondary" onClick={() => openEditUser(u)}>
-                          Edit
-                        </Button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              )}
+                ))}
+              </tbody>
             </table>
           </div>
         </SectionCard>
       )}
 
-      {/* ── TAB 3: ACCOUNT SECURITY ── */}
-      {tab === 'security' && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          <SectionCard title="Active Account Profile" subtitle="Your current session and assigned access level.">
-            <dl className="space-y-3 text-sm">
-              <div className="flex justify-between py-2 border-b border-slate-100">
-                <dt className="text-slate-500">Full Name</dt>
-                <dd className="font-medium text-slate-900">{user?.name}</dd>
+      {/* TAB 4: INTEGRATIONS & APPWRITE STATUS */}
+      {activeTab === 'channels' && (
+        <SectionCard
+          title="Platform Channels & Appwrite Status"
+          action={
+            <div className="flex flex-wrap items-center gap-2">
+              <Button size="sm" variant="secondary" onClick={checkAppwriteStatus} disabled={awChecking}>
+                <RefreshCw size={13} className={awChecking ? 'animate-spin' : ''} /> {awChecking ? 'Checking...' : 'Check Status'}
+              </Button>
+              <Button size="sm" variant="accent" onClick={() => setAwModalOpen(true)}>
+                <Database size={13} /> Appwrite Sign In
+              </Button>
+            </div>
+          }
+        >
+          <div className="grid grid-cols-1 min-[360px]:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+            <div className="p-3 rounded-2xl border border-slate-200 bg-slate-50">
+              <p className="text-slate-500">In-App &amp; Socket.io</p>
+              <div className="mt-1"><StatusText label="Active" tone="success" /></div>
+            </div>
+            <div className="p-3 rounded-2xl border border-slate-200 bg-slate-50">
+              <p className="text-slate-500">Email (SMTP)</p>
+              <div className="mt-1">
+                <StatusText label={providers.emailConfigured ? 'Configured' : 'Unconfigured'} tone={providers.emailConfigured ? 'success' : 'neutral'} />
               </div>
-              <div className="flex justify-between py-2 border-b border-slate-100">
-                <dt className="text-slate-500">Email</dt>
-                <dd className="font-mono text-xs text-slate-900">{user?.email}</dd>
+            </div>
+            <div className="p-3 rounded-2xl border border-slate-200 bg-slate-50">
+              <p className="text-slate-500">SMS / WhatsApp</p>
+              <div className="mt-1">
+                <StatusText
+                  label={providers.smsConfigured || providers.whatsappConfigured ? 'Configured' : 'Unconfigured'}
+                  tone={providers.smsConfigured || providers.whatsappConfigured ? 'success' : 'neutral'}
+                />
               </div>
-              <div className="flex justify-between py-2 border-b border-slate-100">
-                <dt className="text-slate-500">Assigned Role</dt>
-                <dd className="inline-flex items-center gap-1.5 font-medium text-[#0F2942]">
-                  <Shield size={14} />
-                  {user?.role?.replace(/_/g, ' ')}
-                </dd>
+            </div>
+            <div className="p-3 rounded-2xl border border-slate-200 bg-slate-50">
+              <p className="text-slate-500">Document Storage</p>
+              <div className="mt-1">
+                <StatusText
+                  label={providers.supabaseStorageConfigured ? 'Supabase Storage' : 'Local Verified Disk'}
+                  tone="info"
+                />
               </div>
-              <div className="flex justify-between py-2">
-                <dt className="text-slate-500">Company Scope</dt>
-                <dd className="text-slate-800">{user?.companyName || 'Bainz Cargo & Logistics Ltd (Internal)'}</dd>
+            </div>
+          </div>
+
+          <div className="mt-4 p-4 rounded-2xl bg-[#0B1A2E] text-white border border-white/10 space-y-2.5 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="font-display font-bold text-sm text-white">Appwrite Auth &amp; Database</p>
+              <StatusText
+                label={
+                  awLiveStatus
+                    ? awLiveStatus.reachable
+                      ? 'Healthy'
+                      : 'Offline / Unconfigured'
+                    : appwriteConfig.configured && appwriteConfig.backendConfigured
+                      ? 'Configured'
+                      : appwriteConfig.configured
+                        ? 'Client Only'
+                        : 'Env Pending'
+                }
+                tone={
+                  awLiveStatus?.reachable || (appwriteConfig.configured && appwriteConfig.backendConfigured)
+                    ? 'success'
+                    : appwriteConfig.configured
+                      ? 'info'
+                      : 'neutral'
+                }
+              />
+            </div>
+
+            <dl className="grid sm:grid-cols-3 gap-2.5 pt-2 border-t border-white/10">
+              <div>
+                <dt className="text-slate-400">Endpoint</dt>
+                <dd className="font-mono text-white mt-0.5 truncate">{awLiveStatus?.endpoint || appwriteConfig.endpoint}</dd>
+              </div>
+              <div>
+                <dt className="text-slate-400">Project ID</dt>
+                <dd className="font-mono text-white mt-0.5 truncate">{awLiveStatus?.projectId || appwriteConfig.projectId || 'Not set'}</dd>
+              </div>
+              <div>
+                <dt className="text-slate-400">Database ID</dt>
+                <dd className="font-mono text-white mt-0.5 truncate">{awLiveStatus?.databaseId || appwriteConfig.databaseId || 'Auth only'}</dd>
               </div>
             </dl>
-          </SectionCard>
 
-          <SectionCard
-            title="Change Password"
-            subtitle="Requires at least 10 characters with uppercase, lowercase, number, and symbol."
-          >
-            <form onSubmit={handleChangePassword} className="space-y-4">
-              <FormField label="Current Password" required>
-                <input
-                  type="password"
-                  required
-                  autoComplete="current-password"
-                  value={pwForm.currentPassword}
-                  onChange={(e) => setPwForm({ ...pwForm, currentPassword: e.target.value })}
-                  className="bcl-input"
-                />
-              </FormField>
-              <FormField label="New Password" required>
-                <input
-                  type="password"
-                  required
-                  autoComplete="new-password"
-                  value={pwForm.newPassword}
-                  onChange={(e) => setPwForm({ ...pwForm, newPassword: e.target.value })}
-                  className="bcl-input"
-                />
-              </FormField>
-              <FormField label="Confirm New Password" required>
-                <input
-                  type="password"
-                  required
-                  autoComplete="new-password"
-                  value={pwForm.confirmPassword}
-                  onChange={(e) => setPwForm({ ...pwForm, confirmPassword: e.target.value })}
-                  className="bcl-input"
-                />
-              </FormField>
-              <div className="flex justify-end">
-                <Button type="submit" disabled={saving}>
-                  <UserCheck size={15} />
-                  {saving ? 'Updating...' : 'Update Password'}
-                </Button>
-              </div>
-            </form>
-          </SectionCard>
-        </div>
+            {awLiveStatus?.message && (
+              <p className="text-[11px] text-[#FF6B00] font-mono">{awLiveStatus.message}</p>
+            )}
+          </div>
+        </SectionCard>
       )}
 
-      {/* ── MODAL: CREATE USER ── */}
-      <Modal
-        open={showCreateUser}
-        onClose={() => setShowCreateUser(false)}
-        title="Create Staff or Partner Account"
-        subtitle="No default passwords are used. Assign a strong initial password and require change on first login."
-      >
+      {/* Provision User Modal */}
+      <Modal open={newUserOpen} onClose={() => setNewUserOpen(false)} title="Provision Platform User Account">
         <form onSubmit={handleCreateUser} className="space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <FormField label="Full Name" required>
-              <input
-                type="text"
-                required
-                value={newUserForm.name}
-                onChange={(e) => setNewUserForm({ ...newUserForm, name: e.target.value })}
-                className="bcl-input"
-              />
-            </FormField>
-            <FormField label="Email Address" required>
-              <input
-                type="email"
-                required
-                value={newUserForm.email}
-                onChange={(e) => setNewUserForm({ ...newUserForm, email: e.target.value })}
-                className="bcl-input"
-              />
-            </FormField>
+          <div className="grid sm:grid-cols-2 gap-3">
+            <FormField label="Full Name" required><input className="bcl-input" value={uName} onChange={(e) => setUName(e.target.value)} required /></FormField>
+            <FormField label="Email" required><input type="email" className="bcl-input" value={uEmail} onChange={(e) => setUEmail(e.target.value)} required /></FormField>
           </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <FormField label="Telephone (+256)">
-              <input
-                type="text"
-                value={newUserForm.phone}
-                onChange={(e) => setNewUserForm({ ...newUserForm, phone: e.target.value })}
-                placeholder="+256 7XX XXX XXX"
-                className="bcl-input"
-              />
-            </FormField>
+          <div className="grid sm:grid-cols-2 gap-3">
             <FormField label="Role" required>
-              <select
-                value={newUserForm.role}
-                onChange={(e) => setNewUserForm({ ...newUserForm, role: e.target.value as UserRole })}
-                className="bcl-input"
-              >
-                {ROLE_OPTIONS.filter((r) => user?.role === 'SUPER_ADMIN' || r.value !== 'SUPER_ADMIN').map((r) => (
-                  <option key={r.value} value={r.value}>
-                    {r.label}
-                  </option>
-                ))}
+              <select className="bcl-input" value={uRole} onChange={(e) => setURole(e.target.value as UserRole)}>
+                {ALL_ROLES.map((r) => <option key={r} value={r}>{ROLE_LABELS[r]}</option>)}
               </select>
             </FormField>
+            <FormField label="Phone"><input className="bcl-input font-mono" value={uPhone} onChange={(e) => setUPhone(e.target.value)} /></FormField>
           </div>
 
-          <FormField
-            label="Partner Company Scope (Required for Transporter Role)"
-            hint="Leave empty for internal Bainz Cargo & Logistics staff."
-          >
-            <select
-              value={newUserForm.companyId}
-              onChange={(e) => setNewUserForm({ ...newUserForm, companyId: e.target.value })}
-              className="bcl-input"
-            >
-              <option value="">Internal Staff (Full Operational Access)</option>
-              {companies.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name} ({c.type})
-                </option>
-              ))}
-            </select>
+          {uRole === 'CUSTOMER' && (
+            <FormField label="Linked Customer Organization" required>
+              <select className="bcl-input" value={uCustomerId} onChange={(e) => setUCustomerId(e.target.value)} required>
+                <option value="">Select customer...</option>
+                {customers.map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}
+              </select>
+            </FormField>
+          )}
+          {uRole === 'TRANSPORTER_ADMIN' && (
+            <FormField label="Linked Transporter Company" required>
+              <select className="bcl-input" value={uTransporterId} onChange={(e) => setUTransporterId(e.target.value)} required>
+                <option value="">Select transporter...</option>
+                {transporters.map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}
+              </select>
+            </FormField>
+          )}
+          {uRole === 'DRIVER' && (
+            <FormField label="Linked Driver Profile" required>
+              <select className="bcl-input" value={uDriverId} onChange={(e) => setUDriverId(e.target.value)} required>
+                <option value="">Select driver...</option>
+                {drivers.map((d) => <option key={d.id} value={d.id}>{d.label}</option>)}
+              </select>
+            </FormField>
+          )}
+          {uRole === 'CLEARING_AGENT' && (
+            <FormField label="Linked Clearing Agent Firm" required>
+              <select className="bcl-input" value={uAgentId} onChange={(e) => setUAgentId(e.target.value)} required>
+                <option value="">Select clearing agent...</option>
+                {agents.map((a) => <option key={a.id} value={a.id}>{a.label}</option>)}
+              </select>
+            </FormField>
+          )}
+
+          <FormField label="Initial Password" required hint="Min 10 chars with uppercase, lowercase, number, and symbol.">
+            <input type="password" className="bcl-input" value={uPass} onChange={(e) => setUPass(e.target.value)} required />
           </FormField>
-
-          <FormField
-            label="Initial Strong Password"
-            required
-            hint="Minimum 10 characters with uppercase, lowercase, number, and symbol."
-          >
-            <input
-              type="password"
-              required
-              value={newUserForm.password}
-              onChange={(e) => setNewUserForm({ ...newUserForm, password: e.target.value })}
-              className="bcl-input"
-            />
-          </FormField>
-
-          <label className="flex items-center gap-2 text-xs text-slate-700">
-            <input
-              type="checkbox"
-              checked={newUserForm.mustChangePassword}
-              onChange={(e) => setNewUserForm({ ...newUserForm, mustChangePassword: e.target.checked })}
-              className="rounded border-slate-300"
-            />
-            <span>Prompt user to change password after signing in</span>
-          </label>
-
-          <div className="flex justify-end gap-2 pt-2">
-            <Button type="button" variant="secondary" onClick={() => setShowCreateUser(false)}>
-              Cancel
-            </Button>
-            <Button type="submit" disabled={saving}>
-              {saving ? 'Creating...' : 'Create User'}
-            </Button>
+          <div className="flex justify-end gap-2">
+            <Button type="button" variant="secondary" onClick={() => setNewUserOpen(false)}>Cancel</Button>
+            <Button type="submit">Create User</Button>
           </div>
         </form>
       </Modal>
 
-      {/* ── MODAL: EDIT USER ── */}
-      <Modal
-        open={Boolean(editingUser)}
-        onClose={() => setEditingUser(null)}
-        title={`Edit User — ${editingUser?.name || ''}`}
-        subtitle="Changing role or deactivating immediately revokes active JWT sessions."
-      >
-        <form onSubmit={handleUpdateUser} className="space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <FormField label="Full Name" required>
-              <input
-                type="text"
-                required
-                value={editUserForm.name}
-                onChange={(e) => setEditUserForm({ ...editUserForm, name: e.target.value })}
-                className="bcl-input"
-              />
-            </FormField>
-            <FormField label="Telephone (+256)">
-              <input
-                type="text"
-                value={editUserForm.phone}
-                onChange={(e) => setEditUserForm({ ...editUserForm, phone: e.target.value })}
-                className="bcl-input"
-              />
-            </FormField>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <FormField label="Role" required>
-              <select
-                value={editUserForm.role}
-                onChange={(e) => setEditUserForm({ ...editUserForm, role: e.target.value as UserRole })}
-                className="bcl-input"
-              >
-                {ROLE_OPTIONS.filter((r) => user?.role === 'SUPER_ADMIN' || r.value !== 'SUPER_ADMIN').map((r) => (
-                  <option key={r.value} value={r.value}>
-                    {r.label}
-                  </option>
-                ))}
-              </select>
-            </FormField>
-            <FormField label="Partner Company Scope">
-              <select
-                value={editUserForm.companyId}
-                onChange={(e) => setEditUserForm({ ...editUserForm, companyId: e.target.value })}
-                className="bcl-input"
-              >
-                <option value="">Internal Staff</option>
-                {companies.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
-                  </option>
-                ))}
-              </select>
-            </FormField>
-          </div>
-
-          <label className="flex items-center gap-2 text-xs text-slate-700">
-            <input
-              type="checkbox"
-              checked={editUserForm.isActive}
-              onChange={(e) => setEditUserForm({ ...editUserForm, isActive: e.target.checked })}
-              disabled={editingUser?.id === user?.id}
-              className="rounded border-slate-300"
-            />
-            <span>Account is active and permitted to sign in</span>
-          </label>
-
-          <div className="flex justify-end gap-2 pt-2">
-            <Button type="button" variant="secondary" onClick={() => setEditingUser(null)}>
-              Cancel
-            </Button>
-            <Button type="submit" disabled={saving}>
-              {saving ? 'Saving...' : 'Save Changes'}
-            </Button>
-          </div>
-        </form>
-      </Modal>
+      <AppwriteAuthModal open={awModalOpen} onClose={() => setAwModalOpen(false)} />
     </div>
   );
 }

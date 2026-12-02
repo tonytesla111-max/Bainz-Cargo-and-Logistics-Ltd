@@ -1,0 +1,803 @@
+import { Router, type Response } from 'express';
+import fs from 'fs';
+import multer from 'multer';
+import path from 'path';
+import { z } from 'zod';
+import {
+  CURRENCIES,
+  TRANSPORTER_DOC_TYPES,
+  TRANSPORTER_DOCS_DIR,
+  USER_ROLES,
+  VEHICLE_TYPES,
+  VERIFICATION_STATUSES,
+} from '../config.ts';
+import { db, newId } from '../db.ts';
+import { authenticate, authorize, uploadLimiter, type AuthedRequest } from '../middleware/auth.ts';
+import { dispatchNotification } from '../utils/notifications.ts';
+import {
+  getClientIp,
+  hashPassword,
+  logAudit,
+  validatePasswordStrength,
+  verifyFileMagicBytes,
+} from '../utils/security.ts';
+
+const router = Router();
+
+const trnDocStorage = multer.diskStorage({
+  destination: TRANSPORTER_DOCS_DIR,
+  filename: (_req, file, cb) => {
+    const ext = path.extname(file.originalname).toLowerCase().replace(/[^a-z0-9.]/g, '') || '.bin';
+    cb(null, `trndoc-${newId()}${ext}`);
+  },
+});
+const uploadTrnDoc = multer({ storage: trnDocStorage, limits: { fileSize: 10 * 1024 * 1024, files: 1 } });
+
+// ── CUSTOMERS ────────────────────────────────────────────────────────────────
+const customerSchema = z.object({
+  companyName: z.string().trim().min(2).max(160),
+  contactPerson: z.string().trim().max(120).optional().nullable(),
+  phone: z.string().trim().max(30).optional().nullable(),
+  email: z.string().trim().email().optional().nullable().or(z.literal('')),
+  tin: z.string().trim().max(60).optional().nullable(),
+  registrationNo: z.string().trim().max(80).optional().nullable(),
+  address: z.string().trim().max(240).optional().nullable(),
+  city: z.string().trim().max(100).optional().nullable(),
+  country: z.string().trim().max(80).default('Uganda'),
+  billingCurrency: z.enum(CURRENCIES).default('UGX'),
+  paymentTermsDays: z.coerce.number().int().min(0).max(180).default(14),
+  notes: z.string().trim().max(500).optional().nullable(),
+});
+
+router.get('/customers', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE', 'CUSTOMER'), (req: AuthedRequest, res: Response) => {
+  const { search } = req.query as { search?: string };
+  const conditions = ['c.isActive = 1'];
+  const params: unknown[] = [];
+
+  if (req.user!.role === 'CUSTOMER') {
+    if (!req.user!.customerId) {
+      res.json({ data: [] });
+      return;
+    }
+    conditions.push('c.id = ?');
+    params.push(req.user!.customerId);
+  }
+  if (search) {
+    conditions.push('(c.companyName LIKE ? OR c.contactPerson LIKE ? OR c.city LIKE ? OR c.email LIKE ?)');
+    params.push(`%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`);
+  }
+
+  const rows = db
+    .prepare(
+      `SELECT c.*,
+              (SELECT COUNT(*) FROM shipments s WHERE s.customerId = c.id) as shipmentCount,
+              (SELECT COALESCE(SUM(ci.balanceDue * ci.exchangeRate), 0) FROM customer_invoices ci WHERE ci.customerId = c.id AND ci.status IN ('ISSUED','PARTIALLY_PAID','DISPUTED')) as outstandingUgx
+       FROM customers c
+       WHERE ${conditions.join(' AND ')}
+       ORDER BY c.companyName ASC`
+    )
+    .all(...params);
+
+  res.json({ data: rows });
+});
+
+router.post('/customers', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS'), (req: AuthedRequest, res: Response) => {
+  const parsed = customerSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(422).json({ message: 'Invalid customer data', errors: parsed.error.flatten() });
+    return;
+  }
+  const d = parsed.data;
+  const id = newId();
+  db.prepare(`
+    INSERT INTO customers (id, companyName, contactPerson, phone, email, tin, registrationNo, address, city, country, billingCurrency, paymentTermsDays, notes)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    id, d.companyName, d.contactPerson || null, d.phone || null, d.email || null, d.tin || null,
+    d.registrationNo || null, d.address || null, d.city || null, d.country, d.billingCurrency,
+    d.paymentTermsDays, d.notes || null
+  );
+  logAudit({ userId: req.user!.id, action: 'CREATE_CUSTOMER', entity: 'Customer', entityId: id, ipAddress: getClientIp(req), metadata: { companyName: d.companyName } });
+  res.status(201).json(db.prepare('SELECT * FROM customers WHERE id = ?').get(id));
+});
+
+router.put('/customers/:id', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS'), (req: AuthedRequest, res: Response) => {
+  if (!db.prepare('SELECT id FROM customers WHERE id = ?').get(req.params.id)) {
+    res.status(404).json({ message: 'Customer not found' });
+    return;
+  }
+  const parsed = customerSchema.partial().safeParse(req.body);
+  if (!parsed.success) {
+    res.status(422).json({ message: 'Invalid customer update', errors: parsed.error.flatten() });
+    return;
+  }
+  const entries = Object.entries(parsed.data).filter(([, v]) => v !== undefined);
+  if (entries.length > 0) {
+    const sets = entries.map(([k]) => `${k} = ?`).join(', ');
+    db.prepare(`UPDATE customers SET ${sets}, updatedAt = datetime('now') WHERE id = ?`).run(
+      ...entries.map(([, v]) => (v === '' ? null : v)),
+      req.params.id
+    );
+  }
+  logAudit({ userId: req.user!.id, action: 'UPDATE_CUSTOMER', entity: 'Customer', entityId: req.params.id, ipAddress: getClientIp(req) });
+  res.json(db.prepare('SELECT * FROM customers WHERE id = ?').get(req.params.id));
+});
+
+// ── INDEPENDENT TRANSPORTERS & COMPLIANCE VERIFICATION GATE ──────────────────
+const transporterSchema = z.object({
+  businessName: z.string().trim().min(2).max(180),
+  contactPerson: z.string().trim().max(120).optional().nullable(),
+  phone: z.string().trim().max(30).optional().nullable(),
+  email: z.string().trim().email().optional().nullable().or(z.literal('')),
+  country: z.string().trim().max(80).default('Uganda'),
+  operatingRegions: z.string().trim().max(300).optional().nullable(),
+  availableRoutes: z.string().trim().max(400).optional().nullable(),
+  transportServices: z.string().trim().max(300).optional().nullable(),
+  vehicleTypes: z.string().trim().max(240).optional().nullable(),
+  pricingNotes: z.string().trim().max(400).optional().nullable(),
+  bankName: z.string().trim().max(120).optional().nullable(),
+  bankAccountName: z.string().trim().max(120).optional().nullable(),
+  bankAccountNo: z.string().trim().max(60).optional().nullable(),
+  mobileMoneyNumber: z.string().trim().max(40).optional().nullable(),
+  mobileMoneyProvider: z.enum(['MTN_MOMO', 'AIRTEL_MONEY', 'OTHER', '']).optional().nullable(),
+  tin: z.string().trim().max(60).optional().nullable(),
+  registrationNo: z.string().trim().max(80).optional().nullable(),
+});
+
+router.get('/transporters', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE', 'TRANSPORTER_ADMIN'), (req: AuthedRequest, res: Response) => {
+  const { search, verificationStatus } = req.query as { search?: string; verificationStatus?: string };
+  const conditions = ['t.isActive = 1'];
+  const params: unknown[] = [];
+
+  if (req.user!.role === 'TRANSPORTER_ADMIN') {
+    if (!req.user!.transporterId) {
+      res.json({ data: [] });
+      return;
+    }
+    conditions.push('t.id = ?');
+    params.push(req.user!.transporterId);
+  }
+  if (verificationStatus) {
+    conditions.push('t.verificationStatus = ?');
+    params.push(verificationStatus);
+  }
+  if (search) {
+    conditions.push('(t.businessName LIKE ? OR t.operatingRegions LIKE ? OR t.availableRoutes LIKE ?)');
+    params.push(`%${search}%`, `%${search}%`, `%${search}%`);
+  }
+
+  const rows = db
+    .prepare(
+      `SELECT t.*,
+              (SELECT COUNT(*) FROM vehicles v WHERE v.transporterId = t.id AND v.isActive = 1) as vehicleCount,
+              (SELECT COUNT(*) FROM drivers d WHERE d.transporterId = t.id AND d.isActive = 1) as driverCount,
+              (SELECT COUNT(*) FROM transporter_documents td WHERE td.transporterId = t.id) as documentCount,
+              (SELECT COUNT(*) FROM transporter_assignments ta WHERE ta.transporterId = t.id) as totalAssignments,
+              (SELECT COALESCE(SUM(ti.balanceDue * ti.exchangeRate), 0) FROM transporter_invoices ti WHERE ti.transporterId = t.id AND ti.status IN ('PENDING_APPROVAL','APPROVED','PARTIALLY_PAID')) as payableBalanceUgx
+       FROM transporters t
+       WHERE ${conditions.join(' AND ')}
+       ORDER BY CASE t.verificationStatus WHEN 'VERIFIED' THEN 0 WHEN 'PENDING_VERIFICATION' THEN 1 ELSE 2 END, t.businessName ASC`
+    )
+    .all(...params);
+
+  res.json({ data: rows });
+});
+
+router.post('/transporters', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS'), (req: AuthedRequest, res: Response) => {
+  const parsed = transporterSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(422).json({ message: 'Invalid transporter details', errors: parsed.error.flatten() });
+    return;
+  }
+  const d = parsed.data;
+  const id = newId();
+  // Always starts as PENDING_VERIFICATION until documents & compliance are checked!
+  db.prepare(`
+    INSERT INTO transporters (
+      id, businessName, contactPerson, phone, email, country, operatingRegions, availableRoutes,
+      transportServices, vehicleTypes, pricingNotes, bankName, bankAccountName, bankAccountNo,
+      mobileMoneyNumber, mobileMoneyProvider, tin, registrationNo, verificationStatus
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING_VERIFICATION')
+  `).run(
+    id, d.businessName, d.contactPerson || null, d.phone || null, d.email || null, d.country,
+    d.operatingRegions || null, d.availableRoutes || null, d.transportServices || null, d.vehicleTypes || null,
+    d.pricingNotes || null, d.bankName || null, d.bankAccountName || null, d.bankAccountNo || null,
+    d.mobileMoneyNumber || null, d.mobileMoneyProvider || null, d.tin || null, d.registrationNo || null
+  );
+  logAudit({ userId: req.user!.id, action: 'CREATE_TRANSPORTER', entity: 'Transporter', entityId: id, ipAddress: getClientIp(req), metadata: { businessName: d.businessName } });
+  res.status(201).json(db.prepare('SELECT * FROM transporters WHERE id = ?').get(id));
+});
+
+router.put('/transporters/:id', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'TRANSPORTER_ADMIN'), (req: AuthedRequest, res: Response) => {
+  if (req.user!.role === 'TRANSPORTER_ADMIN' && req.user!.transporterId !== req.params.id) {
+    res.status(403).json({ message: 'You may only update your own transporter profile.' });
+    return;
+  }
+  if (!db.prepare('SELECT id FROM transporters WHERE id = ?').get(req.params.id)) {
+    res.status(404).json({ message: 'Transporter not found' });
+    return;
+  }
+  const parsed = transporterSchema.partial().safeParse(req.body);
+  if (!parsed.success) {
+    res.status(422).json({ message: 'Invalid transporter update', errors: parsed.error.flatten() });
+    return;
+  }
+  const entries = Object.entries(parsed.data).filter(([, v]) => v !== undefined);
+  if (entries.length > 0) {
+    const sets = entries.map(([k]) => `${k} = ?`).join(', ');
+    db.prepare(`UPDATE transporters SET ${sets}, updatedAt = datetime('now') WHERE id = ?`).run(
+      ...entries.map(([, v]) => (v === '' ? null : v)),
+      req.params.id
+    );
+  }
+  logAudit({ userId: req.user!.id, action: 'UPDATE_TRANSPORTER', entity: 'Transporter', entityId: req.params.id, ipAddress: getClientIp(req) });
+  res.json(db.prepare('SELECT * FROM transporters WHERE id = ?').get(req.params.id));
+});
+
+// PATCH /api/transporters/:id/verify — Management/Super Admin Compliance Verification Gate
+router.patch('/transporters/:id/verify', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT'), (req: AuthedRequest, res: Response) => {
+  if (!db.prepare('SELECT id FROM transporters WHERE id = ?').get(req.params.id)) {
+    res.status(404).json({ message: 'Transporter not found' });
+    return;
+  }
+  const parsed = z.object({
+    verificationStatus: z.enum(VERIFICATION_STATUSES),
+    verificationNotes: z.string().trim().max(500).optional().nullable(),
+  }).safeParse(req.body);
+
+  if (!parsed.success) {
+    res.status(422).json({ message: 'Invalid verification decision' });
+    return;
+  }
+
+  const verifiedAt = parsed.data.verificationStatus === 'VERIFIED' ? new Date().toISOString() : null;
+  db.prepare(`
+    UPDATE transporters
+    SET verificationStatus = ?, verificationNotes = ?, verifiedById = ?, verifiedAt = COALESCE(?, verifiedAt), updatedAt = datetime('now')
+    WHERE id = ?
+  `).run(parsed.data.verificationStatus, parsed.data.verificationNotes || null, req.user!.id, verifiedAt, req.params.id);
+
+  logAudit({ userId: req.user!.id, action: 'VERIFY_TRANSPORTER', entity: 'Transporter', entityId: req.params.id, ipAddress: getClientIp(req), metadata: parsed.data });
+  dispatchNotification({
+    eventType: 'TRANSPORTER_ASSIGNMENT',
+    title: 'Transporter Verification Updated',
+    message: `Verification status changed to ${parsed.data.verificationStatus.replace(/_/g, ' ')}.`,
+    entityType: 'Transporter',
+    entityId: req.params.id,
+    transporterId: req.params.id,
+  });
+
+  res.json(db.prepare('SELECT * FROM transporters WHERE id = ?').get(req.params.id));
+});
+
+// Transporter Compliance Documents
+router.get('/transporters/:id/documents', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'TRANSPORTER_ADMIN'), (req: AuthedRequest, res: Response) => {
+  if (req.user!.role === 'TRANSPORTER_ADMIN' && req.user!.transporterId !== req.params.id) {
+    res.status(403).json({ message: 'Access denied' });
+    return;
+  }
+  if (!db.prepare('SELECT id FROM transporters WHERE id = ?').get(req.params.id)) {
+    res.status(404).json({ message: 'Transporter not found' });
+    return;
+  }
+  const rows = db
+    .prepare('SELECT * FROM transporter_documents WHERE transporterId = ? ORDER BY createdAt DESC')
+    .all(req.params.id);
+  res.json({ data: rows });
+});
+
+router.post(
+  '/transporters/:id/documents',
+  authenticate,
+  authorize('SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'TRANSPORTER_ADMIN'),
+  uploadLimiter,
+  uploadTrnDoc.single('file'),
+  (req: AuthedRequest, res: Response) => {
+    if (req.user!.role === 'TRANSPORTER_ADMIN' && req.user!.transporterId !== req.params.id) {
+      if (req.file) fs.unlink(req.file.path, () => {});
+      res.status(403).json({ message: 'Access denied' });
+      return;
+    }
+    if (!db.prepare('SELECT id FROM transporters WHERE id = ?').get(req.params.id)) {
+      if (req.file) fs.unlink(req.file.path, () => {});
+      res.status(404).json({ message: 'Transporter not found' });
+      return;
+    }
+    if (!req.file) {
+      res.status(400).json({ message: 'Please attach a PDF, JPEG, PNG, or WebP document.' });
+      return;
+    }
+    const magic = verifyFileMagicBytes(req.file.path);
+    if (!magic.valid) {
+      fs.unlink(req.file.path, () => {});
+      res.status(415).json({ message: 'File signature rejected. Upload a genuine PDF or image.' });
+      return;
+    }
+    const parsed = z.object({
+      docType: z.enum(TRANSPORTER_DOC_TYPES),
+      title: z.string().trim().min(2).max(160),
+      documentNumber: z.string().trim().max(80).optional().nullable(),
+      expiryDate: z.string().optional().nullable(),
+      notes: z.string().trim().max(300).optional().nullable(),
+    }).safeParse(req.body);
+    if (!parsed.success) {
+      fs.unlink(req.file.path, () => {});
+      res.status(422).json({ message: 'Invalid compliance document metadata' });
+      return;
+    }
+    const id = newId();
+    db.prepare(`
+      INSERT INTO transporter_documents (id, transporterId, docType, title, documentNumber, fileName, originalName, mimeType, sizeBytes, expiryDate, notes, uploadedById)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      id, req.params.id, parsed.data.docType, parsed.data.title, parsed.data.documentNumber || null,
+      req.file.filename, req.file.originalname, magic.detectedMime || req.file.mimetype,
+      req.file.size, parsed.data.expiryDate || null, parsed.data.notes || null, req.user!.id
+    );
+    logAudit({ userId: req.user!.id, action: 'UPLOAD_TRANSPORTER_DOC', entity: 'TransporterDocument', entityId: id, ipAddress: getClientIp(req) });
+    res.status(201).json(db.prepare('SELECT * FROM transporter_documents WHERE id = ?').get(id));
+  }
+);
+
+router.get('/transporters/:id/documents/:docId/file', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'TRANSPORTER_ADMIN'), (req: AuthedRequest, res: Response) => {
+  if (req.user!.role === 'TRANSPORTER_ADMIN' && req.user!.transporterId !== req.params.id) {
+    res.status(403).json({ message: 'Access denied' });
+    return;
+  }
+  const doc = db
+    .prepare('SELECT * FROM transporter_documents WHERE id = ? AND transporterId = ?')
+    .get(req.params.docId, req.params.id) as { fileName: string; mimeType: string; originalName: string } | undefined;
+  if (!doc) {
+    res.status(404).json({ message: 'Document not found' });
+    return;
+  }
+  const fullPath = path.resolve(TRANSPORTER_DOCS_DIR, path.basename(doc.fileName));
+  if (!fs.existsSync(fullPath)) {
+    res.status(404).json({ message: 'Document file missing on disk' });
+    return;
+  }
+  res.setHeader('Content-Type', doc.mimeType);
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Content-Disposition', `inline; filename="${doc.originalName.replace(/[^a-zA-Z0-9._-]/g, '_')}"`);
+  res.sendFile(fullPath);
+});
+
+// ── CLEARING AGENTS ──────────────────────────────────────────────────────────
+const clearingAgentSchema = z.object({
+  companyName: z.string().trim().min(2).max(160),
+  contactPerson: z.string().trim().max(120).optional().nullable(),
+  phone: z.string().trim().max(30).optional().nullable(),
+  email: z.string().trim().email().optional().nullable().or(z.literal('')),
+  country: z.string().trim().max(80).default('Uganda'),
+  borderPosts: z.string().trim().max(240).optional().nullable(),
+  portsAirports: z.string().trim().max(240).optional().nullable(),
+  licenceNumber: z.string().trim().max(80).optional().nullable(),
+  licenceExpiry: z.string().optional().nullable(),
+  bankPaymentDetails: z.string().trim().max(400).optional().nullable(),
+});
+
+router.get('/clearing-agents', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE', 'CLEARING_AGENT'), (req: AuthedRequest, res: Response) => {
+  const conditions = ['isActive = 1'];
+  const params: unknown[] = [];
+  if (req.user!.role === 'CLEARING_AGENT' && req.user!.clearingAgentId) {
+    conditions.push('id = ?');
+    params.push(req.user!.clearingAgentId);
+  }
+  const rows = db
+    .prepare(
+      `SELECT ca.*,
+              (SELECT COUNT(*) FROM customs_cases cc WHERE cc.clearingAgentId = ca.id) as totalCases,
+              (SELECT COUNT(*) FROM customs_cases cc WHERE cc.clearingAgentId = ca.id AND cc.status != 'CLEARED') as activeCases
+       FROM clearing_agents ca
+       WHERE ${conditions.join(' AND ')}
+       ORDER BY ca.companyName ASC`
+    )
+    .all(...params);
+  res.json({ data: rows });
+});
+
+router.post('/clearing-agents', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS'), (req: AuthedRequest, res: Response) => {
+  const parsed = clearingAgentSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(422).json({ message: 'Invalid clearing agent details', errors: parsed.error.flatten() });
+    return;
+  }
+  const d = parsed.data;
+  const id = newId();
+  db.prepare(`
+    INSERT INTO clearing_agents (id, companyName, contactPerson, phone, email, country, borderPosts, portsAirports, licenceNumber, licenceExpiry, bankPaymentDetails)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    id, d.companyName, d.contactPerson || null, d.phone || null, d.email || null, d.country,
+    d.borderPosts || null, d.portsAirports || null, d.licenceNumber || null, d.licenceExpiry || null,
+    d.bankPaymentDetails || null
+  );
+  logAudit({ userId: req.user!.id, action: 'CREATE_CLEARING_AGENT', entity: 'ClearingAgent', entityId: id, ipAddress: getClientIp(req) });
+  res.status(201).json(db.prepare('SELECT * FROM clearing_agents WHERE id = ?').get(id));
+});
+
+// ── TRANSPORTER-OWNED VEHICLES (Strictly owned by independent transporters) ──
+const vehicleSchema = z.object({
+  transporterId: z.string().min(1),
+  registrationNo: z.string().trim().min(3).max(30),
+  type: z.enum(VEHICLE_TYPES),
+  capacityTonnes: z.coerce.number().positive(),
+  bodyType: z.string().trim().max(80).optional().nullable(),
+  make: z.string().trim().max(60).optional().nullable(),
+  model: z.string().trim().max(60).optional().nullable(),
+  year: z.coerce.number().int().min(1980).max(2035).optional().nullable(),
+  insuranceExpiry: z.string().optional().nullable(),
+  fitnessExpiry: z.string().optional().nullable(),
+  comesaPermitExpiry: z.string().optional().nullable(),
+  status: z.enum(['AVAILABLE', 'IN_TRANSIT', 'MAINTENANCE', 'OUT_OF_SERVICE']).default('AVAILABLE'),
+});
+
+router.get('/vehicles', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'TRANSPORTER_ADMIN', 'DRIVER'), (req: AuthedRequest, res: Response) => {
+  const { transporterId, search } = req.query as { transporterId?: string; search?: string };
+  const conditions = ['v.isActive = 1'];
+  const params: unknown[] = [];
+
+  if (req.user!.role === 'TRANSPORTER_ADMIN') {
+    conditions.push('v.transporterId = ?');
+    params.push(req.user!.transporterId || '');
+  } else if (transporterId) {
+    conditions.push('v.transporterId = ?');
+    params.push(transporterId);
+  }
+  if (search) {
+    conditions.push('(v.registrationNo LIKE ? OR t.businessName LIKE ?)');
+    params.push(`%${search}%`, `%${search}%`);
+  }
+
+  const rows = db
+    .prepare(
+      `SELECT v.*, t.businessName as transporterName, t.verificationStatus as transporterVerificationStatus
+       FROM vehicles v
+       JOIN transporters t ON t.id = v.transporterId
+       WHERE ${conditions.join(' AND ')}
+       ORDER BY v.registrationNo ASC`
+    )
+    .all(...params);
+  res.json({ data: rows });
+});
+
+router.post('/vehicles', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'TRANSPORTER_ADMIN'), (req: AuthedRequest, res: Response) => {
+  const payload = {
+    ...req.body,
+    transporterId: req.user!.role === 'TRANSPORTER_ADMIN' ? req.user!.transporterId : req.body.transporterId,
+  };
+  const parsed = vehicleSchema.safeParse(payload);
+  if (!parsed.success) {
+    res.status(422).json({ message: 'Invalid vehicle details — every vehicle must belong to a registered transporter.', errors: parsed.error.flatten() });
+    return;
+  }
+  const d = parsed.data;
+  if (!db.prepare('SELECT id FROM transporters WHERE id = ?').get(d.transporterId)) {
+    res.status(404).json({ message: 'Selected transporter does not exist.' });
+    return;
+  }
+  const id = newId();
+  try {
+    db.prepare(`
+      INSERT INTO vehicles (id, transporterId, registrationNo, type, capacityTonnes, bodyType, make, model, year, insuranceExpiry, fitnessExpiry, comesaPermitExpiry, status)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      id, d.transporterId, d.registrationNo.toUpperCase(), d.type, d.capacityTonnes, d.bodyType || null,
+      d.make || null, d.model || null, d.year || null, d.insuranceExpiry || null, d.fitnessExpiry || null,
+      d.comesaPermitExpiry || null, d.status
+    );
+    logAudit({ userId: req.user!.id, action: 'CREATE_VEHICLE', entity: 'Vehicle', entityId: id, ipAddress: getClientIp(req), metadata: { registrationNo: d.registrationNo, transporterId: d.transporterId } });
+    res.status(201).json(db.prepare('SELECT * FROM vehicles WHERE id = ?').get(id));
+  } catch {
+    res.status(409).json({ message: 'A vehicle with this registration number is already registered.' });
+  }
+});
+
+// ── TRANSPORTER-EMPLOYED DRIVERS ─────────────────────────────────────────────
+const driverSchema = z.object({
+  transporterId: z.string().min(1),
+  name: z.string().trim().min(2).max(120),
+  phone: z.string().trim().min(7).max(30),
+  licenseNo: z.string().trim().min(3).max(60),
+  licenseClass: z.string().trim().max(40).optional().nullable(),
+  licenseExpiry: z.string().optional().nullable(),
+  nationalIdOrPassport: z.string().trim().max(60).optional().nullable(),
+  country: z.string().trim().max(80).default('Uganda'),
+  emergencyContact: z.string().trim().max(80).optional().nullable(),
+  status: z.enum(['AVAILABLE', 'ON_TRIP', 'OFF_DUTY']).default('AVAILABLE'),
+});
+
+router.get('/drivers', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'TRANSPORTER_ADMIN'), (req: AuthedRequest, res: Response) => {
+  const { transporterId, search } = req.query as { transporterId?: string; search?: string };
+  const conditions = ['d.isActive = 1'];
+  const params: unknown[] = [];
+
+  if (req.user!.role === 'TRANSPORTER_ADMIN') {
+    conditions.push('d.transporterId = ?');
+    params.push(req.user!.transporterId || '');
+  } else if (transporterId) {
+    conditions.push('d.transporterId = ?');
+    params.push(transporterId);
+  }
+  if (search) {
+    conditions.push('(d.name LIKE ? OR d.phone LIKE ? OR d.licenseNo LIKE ?)');
+    params.push(`%${search}%`, `%${search}%`, `%${search}%`);
+  }
+
+  const rows = db
+    .prepare(
+      `SELECT d.*, t.businessName as transporterName,
+              (SELECT COUNT(*) FROM shipment_legs l WHERE l.driverId = d.id) as assignedLegsCount
+       FROM drivers d
+       JOIN transporters t ON t.id = d.transporterId
+       WHERE ${conditions.join(' AND ')}
+       ORDER BY d.name ASC`
+    )
+    .all(...params);
+  res.json({ data: rows });
+});
+
+router.post('/drivers', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'TRANSPORTER_ADMIN'), (req: AuthedRequest, res: Response) => {
+  const payload = {
+    ...req.body,
+    transporterId: req.user!.role === 'TRANSPORTER_ADMIN' ? req.user!.transporterId : req.body.transporterId,
+  };
+  const parsed = driverSchema.safeParse(payload);
+  if (!parsed.success) {
+    res.status(422).json({ message: 'Invalid driver details — every driver must be linked to an independent transporter.', errors: parsed.error.flatten() });
+    return;
+  }
+  const d = parsed.data;
+  if (!db.prepare('SELECT id FROM transporters WHERE id = ?').get(d.transporterId)) {
+    res.status(404).json({ message: 'Selected transporter does not exist.' });
+    return;
+  }
+  const id = newId();
+  try {
+    db.prepare(`
+      INSERT INTO drivers (id, transporterId, name, phone, licenseNo, licenseClass, licenseExpiry, nationalIdOrPassport, country, emergencyContact, status)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      id, d.transporterId, d.name, d.phone, d.licenseNo, d.licenseClass || null, d.licenseExpiry || null,
+      d.nationalIdOrPassport || null, d.country, d.emergencyContact || null, d.status
+    );
+    logAudit({ userId: req.user!.id, action: 'CREATE_DRIVER', entity: 'Driver', entityId: id, ipAddress: getClientIp(req), metadata: { name: d.name, transporterId: d.transporterId } });
+    res.status(201).json(db.prepare('SELECT * FROM drivers WHERE id = ?').get(id));
+  } catch {
+    res.status(409).json({ message: 'A driver with this phone or driving permit number already exists.' });
+  }
+});
+
+// ── ROUTES, GOODS TYPES & FREIGHT RATES ──────────────────────────────────────
+router.get('/routes', authenticate, (_req: AuthedRequest, res: Response) => {
+  res.json({ data: db.prepare('SELECT * FROM routes WHERE isActive = 1 ORDER BY isCrossBorder DESC, name ASC').all() });
+});
+
+router.post('/routes', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS'), (req: AuthedRequest, res: Response) => {
+  const parsed = z.object({
+    name: z.string().trim().min(2).max(160),
+    originCity: z.string().trim().min(2).max(100),
+    originCountry: z.string().trim().min(2).max(80).default('Uganda'),
+    originPortAirport: z.string().trim().max(140).optional().nullable(),
+    transitCountries: z.string().trim().max(180).optional().nullable(),
+    borderPosts: z.string().trim().max(180).optional().nullable(),
+    destCity: z.string().trim().min(2).max(100),
+    destCountry: z.string().trim().min(2).max(80).default('Uganda'),
+    destPortAirport: z.string().trim().max(140).optional().nullable(),
+    defaultMode: z.enum(['ROAD', 'SEA', 'AIR', 'MULTIMODAL']).default('ROAD'),
+    distanceKm: z.coerce.number().positive().optional().nullable(),
+    estimatedDays: z.coerce.number().int().positive().optional().nullable(),
+  }).safeParse(req.body);
+  if (!parsed.success) {
+    res.status(422).json({ message: 'Invalid route data', errors: parsed.error.flatten() });
+    return;
+  }
+  const d = parsed.data;
+  const id = newId();
+  const isCrossBorder = d.originCountry.toLowerCase() !== d.destCountry.toLowerCase() ? 1 : 0;
+  db.prepare(`
+    INSERT INTO routes (id, name, originCity, originCountry, originPortAirport, transitCountries, borderPosts, destCity, destCountry, destPortAirport, defaultMode, distanceKm, estimatedDays, isCrossBorder)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    id, d.name, d.originCity, d.originCountry, d.originPortAirport || null, d.transitCountries || null,
+    d.borderPosts || null, d.destCity, d.destCountry, d.destPortAirport || null, d.defaultMode,
+    d.distanceKm ?? null, d.estimatedDays ?? null, isCrossBorder
+  );
+  res.status(201).json(db.prepare('SELECT * FROM routes WHERE id = ?').get(id));
+});
+
+router.get('/goods', authenticate, (_req: AuthedRequest, res: Response) => {
+  res.json({ data: db.prepare('SELECT * FROM goods_types ORDER BY name ASC').all() });
+});
+
+router.get('/rates', authenticate, (_req: AuthedRequest, res: Response) => {
+  const rows = db
+    .prepare(
+      `SELECT fr.*, r.name as routeName, r.originCity, r.originCountry, r.destCity, r.destCountry
+       FROM freight_rates fr
+       JOIN routes r ON r.id = fr.routeId
+       WHERE fr.isActive = 1
+       ORDER BY r.name ASC`
+    )
+    .all();
+  res.json({ data: rows });
+});
+
+router.post('/rates', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE'), (req: AuthedRequest, res: Response) => {
+  const parsed = z.object({
+    routeId: z.string().min(1),
+    transportMode: z.enum(['ROAD', 'SEA', 'AIR', 'MULTIMODAL']).default('ROAD'),
+    vehicleType: z.string().optional().nullable(),
+    pricingModel: z.enum(['FLAT', 'PER_TONNE', 'PER_KG', 'PER_CBM']).default('FLAT'),
+    rateAmount: z.coerce.number().positive(),
+    currency: z.enum(CURRENCIES).default('UGX'),
+    notes: z.string().trim().max(300).optional().nullable(),
+  }).safeParse(req.body);
+  if (!parsed.success) {
+    res.status(422).json({ message: 'Invalid freight rate', errors: parsed.error.flatten() });
+    return;
+  }
+  const d = parsed.data;
+  if (!db.prepare('SELECT id FROM routes WHERE id = ?').get(d.routeId)) {
+    res.status(404).json({ message: 'Selected route does not exist.' });
+    return;
+  }
+  const id = newId();
+  db.prepare(`
+    INSERT INTO freight_rates (id, routeId, transportMode, vehicleType, pricingModel, rateAmount, currency, notes)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(id, d.routeId, d.transportMode, d.vehicleType || null, d.pricingModel, d.rateAmount, d.currency, d.notes || null);
+  res.status(201).json(db.prepare('SELECT * FROM freight_rates WHERE id = ?').get(id));
+});
+
+// ── USERS & 8-ROLE RBAC DIRECTORY ────────────────────────────────────────────
+router.get('/roles', authenticate, (_req: AuthedRequest, res: Response) => {
+  res.json({ data: db.prepare('SELECT * FROM roles ORDER BY code ASC').all() });
+});
+
+router.get('/users', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT'), (_req: AuthedRequest, res: Response) => {
+  const rows = db
+    .prepare(
+      `SELECT u.id, u.name, u.email, u.role, u.phone, u.isActive, u.mustChangePassword,
+              u.customerId, u.transporterId, u.driverId, u.clearingAgentId, u.createdAt,
+              c.companyName as customerName, t.businessName as transporterName,
+              d.name as driverProfileName, ca.companyName as clearingAgentName
+       FROM users u
+       LEFT JOIN customers c ON c.id = u.customerId
+       LEFT JOIN transporters t ON t.id = u.transporterId
+       LEFT JOIN drivers d ON d.id = u.driverId
+       LEFT JOIN clearing_agents ca ON ca.id = u.clearingAgentId
+       ORDER BY u.createdAt DESC`
+    )
+    .all();
+  res.json({ data: rows });
+});
+
+router.post('/users', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT'), async (req: AuthedRequest, res: Response) => {
+  const parsed = z.object({
+    name: z.string().trim().min(2).max(100),
+    email: z.string().trim().email().toLowerCase(),
+    password: z.string().min(10).max(128),
+    role: z.enum(USER_ROLES),
+    phone: z.string().trim().max(30).optional().nullable(),
+    customerId: z.string().optional().nullable(),
+    transporterId: z.string().optional().nullable(),
+    driverId: z.string().optional().nullable(),
+    clearingAgentId: z.string().optional().nullable(),
+    mustChangePassword: z.boolean().default(true),
+  }).safeParse(req.body);
+
+  if (!parsed.success) {
+    res.status(422).json({ message: 'Invalid user details — strong password (10+ chars) required.', errors: parsed.error.flatten() });
+    return;
+  }
+  const d = parsed.data;
+  if (req.user!.role !== 'SUPER_ADMIN' && d.role === 'SUPER_ADMIN') {
+    res.status(403).json({ message: 'Only Super Administrators can assign the SUPER_ADMIN role.' });
+    return;
+  }
+  const pwErr = validatePasswordStrength(d.password);
+  if (pwErr) {
+    res.status(422).json({ message: pwErr });
+    return;
+  }
+
+  // Enforce tenant linkage for external portal roles
+  if (d.role === 'CUSTOMER' && !d.customerId) {
+    res.status(422).json({ message: 'CUSTOMER accounts must be linked to a Customer profile.' });
+    return;
+  }
+  if (d.role === 'TRANSPORTER_ADMIN' && !d.transporterId) {
+    res.status(422).json({ message: 'TRANSPORTER_ADMIN accounts must be linked to a Transporter company.' });
+    return;
+  }
+  if (d.role === 'DRIVER' && !d.driverId) {
+    res.status(422).json({ message: 'DRIVER accounts must be linked to a registered Driver profile.' });
+    return;
+  }
+  if (d.role === 'CLEARING_AGENT' && !d.clearingAgentId) {
+    res.status(422).json({ message: 'CLEARING_AGENT accounts must be linked to a Clearing Agent partner.' });
+    return;
+  }
+
+  if (d.customerId && !db.prepare('SELECT id FROM customers WHERE id = ?').get(d.customerId)) {
+    res.status(422).json({ message: 'Linked Customer profile does not exist.' });
+    return;
+  }
+  if (d.transporterId && !db.prepare('SELECT id FROM transporters WHERE id = ?').get(d.transporterId)) {
+    res.status(422).json({ message: 'Linked Transporter profile does not exist.' });
+    return;
+  }
+  if (d.clearingAgentId && !db.prepare('SELECT id FROM clearing_agents WHERE id = ?').get(d.clearingAgentId)) {
+    res.status(422).json({ message: 'Linked Clearing Agent profile does not exist.' });
+    return;
+  }
+
+  // If driverId is provided, verify it exists and automatically link transporterId from the driver record
+  let resolvedTransporterId = d.transporterId || null;
+  if (d.driverId) {
+    const drv = db.prepare('SELECT transporterId FROM drivers WHERE id = ?').get(d.driverId) as { transporterId: string } | undefined;
+    if (!drv) {
+      res.status(422).json({ message: 'Linked Driver profile does not exist.' });
+      return;
+    }
+    resolvedTransporterId = drv.transporterId;
+  }
+
+  const id = newId();
+  const hashed = await hashPassword(d.password);
+  try {
+    db.prepare(`
+      INSERT INTO users (id, name, email, password, role, phone, customerId, transporterId, driverId, clearingAgentId, isActive, mustChangePassword, tokenVersion)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, 0)
+    `).run(
+      id, d.name, d.email, hashed, d.role, d.phone || null,
+      d.customerId || null, resolvedTransporterId, d.driverId || null, d.clearingAgentId || null,
+      d.mustChangePassword ? 1 : 0
+    );
+    logAudit({ userId: req.user!.id, action: 'CREATE_USER', entity: 'User', entityId: id, ipAddress: getClientIp(req), metadata: { email: d.email, role: d.role } });
+    res.status(201).json(db.prepare('SELECT id, name, email, role, phone, customerId, transporterId, driverId, clearingAgentId, isActive, createdAt FROM users WHERE id = ?').get(id));
+  } catch {
+    res.status(409).json({ message: 'A user with this email already exists.' });
+  }
+});
+
+router.put('/users/:id', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT'), (req: AuthedRequest, res: Response) => {
+  const parsed = z.object({
+    name: z.string().trim().min(2).max(100).optional(),
+    role: z.enum(USER_ROLES).optional(),
+    phone: z.string().trim().max(30).optional().nullable(),
+    isActive: z.boolean().optional(),
+  }).safeParse(req.body);
+  if (!parsed.success) {
+    res.status(422).json({ message: 'Invalid user update' });
+    return;
+  }
+  const target = db.prepare('SELECT id, role FROM users WHERE id = ?').get(req.params.id) as { id: string; role: string } | undefined;
+  if (!target) {
+    res.status(404).json({ message: 'User not found' });
+    return;
+  }
+  if (req.user!.role !== 'SUPER_ADMIN' && (target.role === 'SUPER_ADMIN' || parsed.data.role === 'SUPER_ADMIN')) {
+    res.status(403).json({ message: 'Only Super Administrators can modify SUPER_ADMIN accounts.' });
+    return;
+  }
+  if (req.params.id === req.user!.id && parsed.data.isActive === false) {
+    res.status(400).json({ message: 'You cannot deactivate your own active account.' });
+    return;
+  }
+
+  const entries = Object.entries(parsed.data).filter(([, v]) => v !== undefined);
+  if (entries.length > 0) {
+    const sets = entries.map(([k]) => `${k} = ?`).join(', ');
+    const bump = parsed.data.isActive === false || parsed.data.role !== undefined ? ', tokenVersion = tokenVersion + 1' : '';
+    db.prepare(`UPDATE users SET ${sets}${bump}, updatedAt = datetime('now') WHERE id = ?`).run(
+      ...entries.map(([k, v]) => (k === 'isActive' ? (v ? 1 : 0) : v === '' ? null : v)),
+      req.params.id
+    );
+  }
+  logAudit({ userId: req.user!.id, action: 'UPDATE_USER', entity: 'User', entityId: req.params.id, ipAddress: getClientIp(req), metadata: parsed.data });
+  res.json(db.prepare('SELECT id, name, email, role, phone, isActive, createdAt FROM users WHERE id = ?').get(req.params.id));
+});
+
+export default router;

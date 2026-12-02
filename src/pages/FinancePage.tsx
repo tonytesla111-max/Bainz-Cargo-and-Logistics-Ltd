@@ -1,1582 +1,1504 @@
-import {
-  CheckCircle2,
-  CreditCard,
-  FileText,
-  Plus,
-  Printer,
-  Receipt,
-  TrendingUp,
-  Wallet,
-} from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
-import { Link } from 'react-router-dom';
-import {
-  AlertBanner,
-  Button,
-  EmptyState,
-  FormField,
-  KpiMetric,
-  Modal,
-  PageHeader,
-  SectionCard,
-  SkeletonTable,
-  StatusText,
-} from '../components/ui';
+import { ArrowDownLeft, ArrowUpRight, CheckCircle2, CreditCard, FileMinus, FileSpreadsheet, Layers, Plus, Printer, Receipt, Trash2, TrendingUp } from 'lucide-react';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
+import { BrandMark } from '../components/BrandMark';
+import { PiloTabHero } from '../components/PiloTabHero';
+import { AlertBanner, Button, EmptyState, FormField, Modal, SectionCard, StatusText } from '../components/ui';
 import { useAuth } from '../context/AuthContext';
-import { api } from '../lib/api';
+import { api, ApiError } from '../lib/api';
+import { useRegisterTabCreateAction } from '../lib/tabAction';
 import {
+  CURRENCIES,
   EXPENSE_CATEGORY_LABELS,
-  formatDateEAT,
+  FINANCIAL_STATUS_META,
+  formatDate,
   formatMoney,
+  formatUgx,
   PAYMENT_METHOD_LABELS,
+  PAYMENT_METHODS,
+  todayIsoDate,
 } from '../lib/format';
 
-interface InvoiceRow {
+interface CustomerInvoice {
   id: string;
   invoiceNumber: string;
   shipmentId: string;
-  shipmentNumber: string;
   trackingNumber: string;
   originCity: string;
-  originCountry: string;
   destCity: string;
-  destCountry: string;
-  waybillNo?: string | null;
-  companyId: string;
-  companyName: string;
-  companyAddress?: string | null;
-  companyPhone?: string | null;
-  companyEmail?: string | null;
-  companyTin?: string | null;
-  freightAmount: number;
-  otherCharges: number;
+  customerId: string;
+  customerName: string;
+  customerAddress?: string | null;
+  customerPhone?: string | null;
+  customerTin?: string | null;
+  subtotal: number;
   vatRate: number;
   vatAmount: number;
+  creditNotesTotal: number;
   totalAmount: number;
   paidAmount: number;
   balanceDue: number;
   currency: string;
+  exchangeRate: number;
+  convertedTotalUgx: number;
   status: string;
   invoiceDate: string;
   dueDate?: string | null;
-  paidDate?: string | null;
-  notes?: string | null;
+  items: Array<{ id: string; description: string; quantity: number; unitPrice: number; lineTotal: number }>;
+  creditNotes: Array<{ id: string; creditNoteNumber: string; amount: number; reason: string; issuedAt: string }>;
 }
 
-interface PaymentRow {
+interface CustomerPayment {
   id: string;
-  invoiceId: string;
+  receiptNumber: string;
   invoiceNumber: string;
-  invoiceTotal: number;
-  companyName: string;
+  customerName: string;
   amount: number;
   currency: string;
+  convertedAmountUgx: number;
   paymentMethod: string;
   referenceNumber?: string | null;
-  payerName?: string | null;
-  payerPhone?: string | null;
   paymentDate: string;
   reconciliationStatus: string;
-  notes?: string | null;
-  recordedByName?: string | null;
+}
+
+interface TransporterInvoice {
+  id: string;
+  supplierInvoiceNo: string;
+  shipmentId: string;
+  trackingNumber: string;
+  transporterId: string;
+  transporterName: string;
+  bankName?: string | null;
+  bankAccountNo?: string | null;
+  mobileMoneyNumber?: string | null;
+  amount: number;
+  paidAmount: number;
+  balanceDue: number;
+  currency: string;
+  exchangeRate: number;
+  convertedAmountUgx: number;
+  status: string;
+  invoiceDate: string;
+}
+
+interface TransporterPayment {
+  id: string;
+  voucherNumber: string;
+  supplierInvoiceNo: string;
+  transporterName: string;
+  trackingNumber: string;
+  amount: number;
+  currency: string;
+  convertedAmountUgx: number;
+  paymentMethod: string;
+  referenceNumber?: string | null;
+  paymentDate: string;
 }
 
 interface ExpenseRow {
   id: string;
-  shipmentId?: string | null;
-  shipmentNumber?: string | null;
-  trackingNumber?: string | null;
-  vehicleId?: string | null;
-  vehicleReg?: string | null;
-  transporterCompanyId?: string | null;
-  transporterName?: string | null;
+  trackingNumber: string;
   category: string;
-  amount: number;
-  currency: string;
-  paymentMethod: string;
-  referenceNumber?: string | null;
-  expenseDate: string;
+  vendorName?: string | null;
+  clearingAgentName?: string | null;
   description: string;
-  recordedByName?: string | null;
+  amount: number;
+  paidAmount: number;
+  paymentStatus: string;
+  currency: string;
+  convertedAmountUgx: number;
+  expenseDate: string;
 }
 
-interface ProfitabilityRow {
+interface ProfitRow {
   id: string;
-  shipmentNumber: string;
   trackingNumber: string;
+  customerName: string;
   originCity: string;
   destCity: string;
-  cargoScope: string;
-  status: string;
-  shipperName: string;
-  freightRevenue: number;
-  fuelCost: number;
-  transporterCost: number;
-  otherExpenses: number;
-  totalExpenses: number;
-  netProfit: number;
-  marginPct: number;
+  shipmentMode: string;
+  revenueBasisUgx: number;
+  customerReceivedUgx: number;
+  transporterBilledUgx: number;
+  clearingCostUgx: number;
+  handlingCostUgx: number;
+  otherCostUgx: number;
+  totalAccruedCostsUgx: number;
+  grossContributionUgx: number;
+  grossMarginPct: number;
+  cashContributionUgx: number;
 }
 
-interface ShipmentOption {
+interface ShipmentOpt {
   id: string;
-  shipmentNumber: string;
   trackingNumber: string;
-  shipperCompanyId: string;
-  shipperName: string;
+  customerId: string;
+  customerName: string;
   originCity: string;
   destCity: string;
-  freightAmount?: number | null;
-  currency?: string;
 }
 
-interface CompanyOption {
+interface TransporterOpt {
   id: string;
-  name: string;
-  type: string;
+  businessName: string;
 }
 
-interface VehicleOption {
-  id: string;
-  registrationNo: string;
-  type: string;
-}
+export function FinancePage() {
+  const { hasRole, branding } = useAuth();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const canFinance = hasRole('SUPER_ADMIN', 'MANAGEMENT', 'FINANCE');
 
-const INVOICE_STATUS_META: Record<string, { label: string; tone: 'neutral' | 'info' | 'warning' | 'success' | 'danger' }> = {
-  DRAFT: { label: 'Draft', tone: 'neutral' },
-  ISSUED: { label: 'Issued', tone: 'info' },
-  PARTIALLY_PAID: { label: 'Partially Paid', tone: 'warning' },
-  PAID: { label: 'Paid in Full', tone: 'success' },
-  DISPUTED: { label: 'Disputed', tone: 'danger' },
-  CANCELLED: { label: 'Cancelled', tone: 'neutral' },
-};
-
-const RECON_META: Record<string, { label: string; tone: 'neutral' | 'info' | 'warning' | 'success' | 'danger' }> = {
-  RECORDED: { label: 'Recorded', tone: 'info' },
-  RECONCILED: { label: 'Reconciled', tone: 'success' },
-  FLAGGED: { label: 'Flagged', tone: 'danger' },
-};
-
-type TabKey = 'invoices' | 'payments' | 'expenses' | 'profitability';
-
-const todayIso = () => new Date().toISOString().slice(0, 10);
-
-export default function FinancePage() {
-  const { settings, canManage, canOperate, hasRole } = useAuth();
-  const isTransporter = hasRole('TRANSPORTER');
-  const [tab, setTab] = useState<TabKey>('invoices');
-
-  const [invoices, setInvoices] = useState<InvoiceRow[]>([]);
-  const [payments, setPayments] = useState<PaymentRow[]>([]);
+  const [tab, setTab] = useState<'ar_invoices' | 'ar_payments' | 'ap_invoices' | 'ap_payments' | 'expenses' | 'profitability'>('ar_invoices');
+  const [arInvoices, setArInvoices] = useState<CustomerInvoice[]>([]);
+  const [arPayments, setArPayments] = useState<CustomerPayment[]>([]);
+  const [apInvoices, setApInvoices] = useState<TransporterInvoice[]>([]);
+  const [apPayments, setApPayments] = useState<TransporterPayment[]>([]);
   const [expenses, setExpenses] = useState<ExpenseRow[]>([]);
-  const [profitability, setProfitability] = useState<ProfitabilityRow[]>([]);
-  const [shipments, setShipments] = useState<ShipmentOption[]>([]);
-  const [companies, setCompanies] = useState<CompanyOption[]>([]);
-  const [vehicles, setVehicles] = useState<VehicleOption[]>([]);
+  const [profitRows, setProfitRows] = useState<ProfitRow[]>([]);
+  const [shipments, setShipments] = useState<ShipmentOpt[]>([]);
+  const [transporters, setTransporters] = useState<TransporterOpt[]>([]);
+  const [companyMeta, setCompanyMeta] = useState<Record<string, string | null>>({});
 
-  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
 
-  const [invoiceStatusFilter, setInvoiceStatusFilter] = useState('');
-  const [invoiceSearch, setInvoiceSearch] = useState('');
-  const [expenseCategoryFilter, setExpenseCategoryFilter] = useState('');
-
   // Modals
-  const [showCreateInvoice, setShowCreateInvoice] = useState(false);
-  const [showRecordPayment, setShowRecordPayment] = useState(false);
-  const [showCreateExpense, setShowCreateExpense] = useState(false);
-  const [printInvoice, setPrintInvoice] = useState<InvoiceRow | null>(null);
-  const [submitting, setSubmitting] = useState(false);
+  const [printInvoice, setPrintInvoice] = useState<CustomerInvoice | null>(null);
+  const [newArOpen, setNewArOpen] = useState(false);
+  const [payArTarget, setPayArTarget] = useState<CustomerInvoice | null>(null);
+  const [creditTarget, setCreditTarget] = useState<CustomerInvoice | null>(null);
+  const [newApOpen, setNewApOpen] = useState(false);
+  const [payApTarget, setPayApTarget] = useState<TransporterInvoice | null>(null);
+  const [newExpOpen, setNewExpOpen] = useState(false);
 
-  // Invoice form
-  const [invForm, setInvForm] = useState({
-    shipmentId: '',
-    companyId: '',
-    freightAmount: '',
-    otherCharges: '0',
-    vatRate: String(settings.defaultVatRate ?? 18),
-    currency: settings.defaultCurrency || 'UGX',
-    invoiceDate: todayIso(),
-    dueDate: '',
-    notes: '',
-  });
+  // New Customer Invoice state
+  const [arShipmentId, setArShipmentId] = useState('');
+  const [arCurrency, setArCurrency] = useState('UGX');
+  const [arFx, setArFx] = useState('1');
+  const [arVat, setArVat] = useState('0');
+  const [arDate, setArDate] = useState(todayIsoDate());
+  const [arDue, setArDue] = useState('');
+  const [arItems, setArItems] = useState([{ description: 'Freight Forwarding & Transport Coordination', quantity: '1', unitPrice: '8500000' }]);
 
-  // Payment form
-  const [payForm, setPayForm] = useState({
-    invoiceId: '',
-    amount: '',
-    currency: settings.defaultCurrency || 'UGX',
-    paymentMethod: 'BANK_TRANSFER',
-    referenceNumber: '',
-    payerName: '',
-    payerPhone: '',
-    paymentDate: todayIso(),
-    notes: '',
-  });
+  // Customer Payment state
+  const [pAmount, setPAmount] = useState('');
+  const [pMethod, setPMethod] = useState('BANK_TRANSFER');
+  const [pRef, setPRef] = useState('');
+  const [pDate, setPDate] = useState(todayIsoDate());
 
-  // Expense form
-  const [expForm, setExpForm] = useState({
-    shipmentId: '',
-    vehicleId: '',
-    transporterCompanyId: '',
-    category: 'FUEL',
-    amount: '',
-    currency: settings.defaultCurrency || 'UGX',
-    paymentMethod: 'CASH',
-    referenceNumber: '',
-    expenseDate: todayIso(),
-    description: '',
-  });
+  // Credit Note state
+  const [cnAmount, setCnAmount] = useState('');
+  const [cnReason, setCnReason] = useState('');
+
+  // Transporter Invoice state
+  const [apNo, setApNo] = useState('');
+  const [apShipmentId, setApShipmentId] = useState('');
+  const [apTransporterId, setApTransporterId] = useState('');
+  const [apAmount, setApAmount] = useState('');
+  const [apCurrency, setApCurrency] = useState('UGX');
+  const [apFx, setApFx] = useState('1');
+  const [apDate, setApDate] = useState(todayIsoDate());
+
+  // Transporter Settlement state
+  const [tpAmount, setTpAmount] = useState('');
+  const [tpMethod, setTpMethod] = useState('BANK_TRANSFER');
+  const [tpRef, setTpRef] = useState('');
+  const [tpDate, setTpDate] = useState(todayIsoDate());
+
+  // Direct Expense state
+  const [exShipmentId, setExShipmentId] = useState('');
+  const [exCategory, setExCategory] = useState('CLEARING_AGENT');
+  const [exVendor, setExVendor] = useState('');
+  const [exDesc, setExDesc] = useState('');
+  const [exAmount, setExAmount] = useState('');
+  const [exPaid, setExPaid] = useState('0');
+  const [exCurrency, setExCurrency] = useState('UGX');
+  const [exFx, setExFx] = useState('1');
+  const [exDate, setExDate] = useState(todayIsoDate());
 
   const loadAll = useCallback(async () => {
-    setLoading(true);
-    setError(null);
     try {
-      const invRes = await api.get<{ data: InvoiceRow[] }>('/finance/invoices');
-      setInvoices(invRes.data || []);
-
-      if (!isTransporter) {
-        const [payRes, expRes, profRes, shpRes, compRes, vehRes] = await Promise.all([
-          api.get<{ data: PaymentRow[] }>('/finance/payments'),
-          api.get<{ data: ExpenseRow[] }>('/finance/expenses'),
-          canManage() || hasRole('VIEWER')
-            ? api.get<{ data: ProfitabilityRow[] }>('/finance/profitability')
-            : Promise.resolve({ data: [] as ProfitabilityRow[] }),
-          api.get<{ data: ShipmentOption[] }>('/shipments'),
-          api.get<{ data: CompanyOption[] }>('/companies'),
-          api.get<{ data: VehicleOption[] }>('/fleet'),
-        ]);
-        setPayments(payRes.data || []);
-        setExpenses(expRes.data || []);
-        setProfitability(profRes.data || []);
-        setShipments(shpRes.data || []);
-        setCompanies(compRes.data || []);
-        setVehicles(vehRes.data || []);
+      const [ci, cp, ti, tp, ex, sh, tr, stg] = await Promise.all([
+        api.get<{ data: CustomerInvoice[] }>('/finance/customer-invoices'),
+        api.get<{ data: CustomerPayment[] }>('/finance/customer-payments'),
+        api.get<{ data: TransporterInvoice[] }>('/finance/transporter-invoices'),
+        canFinance ? api.get<{ data: TransporterPayment[] }>('/finance/transporter-payments') : Promise.resolve({ data: [] }),
+        api.get<{ data: ExpenseRow[] }>('/finance/expenses'),
+        api.get<{ data: ShipmentOpt[] }>('/shipments'),
+        api.get<{ data: TransporterOpt[] }>('/transporters'),
+        api.get<Record<string, string | null>>('/settings'),
+      ]);
+      setArInvoices(ci.data || []);
+      setArPayments(cp.data || []);
+      setApInvoices(ti.data || []);
+      setApPayments(tp.data || []);
+      setExpenses(ex.data || []);
+      setShipments(sh.data || []);
+      setTransporters(tr.data || []);
+      setCompanyMeta(stg || {});
+      if (canFinance) {
+        const pf = await api.get<{ data: ProfitRow[] }>('/finance/profitability');
+        setProfitRows(pf.data || []);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load financial records.');
-    } finally {
-      setLoading(false);
+      setError(err instanceof ApiError ? err.message : 'Unable to load financial ledgers.');
     }
-  }, [isTransporter, canManage, hasRole]);
+  }, [canFinance]);
 
   useEffect(() => {
-    loadAll();
+    void loadAll();
   }, [loadAll]);
 
-  // Derived totals
-  const totals = useMemo(() => {
-    const activeInv = invoices.filter((i) => i.status !== 'CANCELLED');
-    const billed = activeInv.reduce((sum, i) => sum + Number(i.totalAmount || 0), 0);
-    const collected = activeInv.reduce((sum, i) => sum + Number(i.paidAmount || 0), 0);
-    const outstanding = activeInv
-      .filter((i) => ['ISSUED', 'PARTIALLY_PAID', 'DISPUTED'].includes(i.status))
-      .reduce((sum, i) => sum + Number(i.balanceDue || 0), 0);
-    const expTotal = expenses.reduce((sum, e) => sum + Number(e.amount || 0), 0);
-    return { billed, collected, outstanding, expTotal };
-  }, [invoices, expenses]);
+  useEffect(() => {
+    const newAction = searchParams.get('new');
+    if (!newAction) return;
+    if (newAction === 'ar_invoice' && canFinance) {
+      setTab('ar_invoices');
+      setArShipmentId((prev) => prev || shipments[0]?.id || '');
+      setNewArOpen(true);
+    } else if (newAction === 'expense' && canFinance) {
+      setTab('expenses');
+      setExShipmentId((prev) => prev || shipments[0]?.id || '');
+      setNewExpOpen(true);
+    }
+    const next = new URLSearchParams(searchParams);
+    next.delete('new');
+    setSearchParams(next, { replace: true });
+  }, [searchParams, setSearchParams, canFinance, shipments]);
 
-  const filteredInvoices = useMemo(() => {
-    return invoices.filter((i) => {
-      if (invoiceStatusFilter && i.status !== invoiceStatusFilter) return false;
-      if (invoiceSearch.trim()) {
-        const q = invoiceSearch.toLowerCase();
-        return (
-          i.invoiceNumber.toLowerCase().includes(q) ||
-          i.companyName.toLowerCase().includes(q) ||
-          i.trackingNumber.toLowerCase().includes(q) ||
-          i.shipmentNumber.toLowerCase().includes(q)
-        );
-      }
-      return true;
-    });
-  }, [invoices, invoiceStatusFilter, invoiceSearch]);
+  useRegisterTabCreateAction(
+    canFinance
+      ? tab === 'ap_invoices' || tab === 'ap_payments'
+        ? {
+            label: 'Log Bill',
+            onTrigger: () => {
+              setApShipmentId(shipments[0]?.id || '');
+              setApTransporterId(transporters[0]?.id || '');
+              setNewApOpen(true);
+            },
+          }
+        : tab === 'expenses'
+          ? {
+              label: 'Log Expense',
+              onTrigger: () => {
+                setExShipmentId(shipments[0]?.id || '');
+                setNewExpOpen(true);
+              },
+            }
+          : {
+              label: 'Issue Invoice',
+              onTrigger: () => {
+                setArShipmentId(shipments[0]?.id || '');
+                setNewArOpen(true);
+              },
+            }
+      : null,
+    [canFinance, tab, shipments, transporters]
+  );
 
-  const filteredExpenses = useMemo(() => {
-    if (!expenseCategoryFilter) return expenses;
-    return expenses.filter((e) => e.category === expenseCategoryFilter);
-  }, [expenses, expenseCategoryFilter]);
+  useEffect(() => {
+    if (newArOpen && !arShipmentId && shipments[0]?.id) {
+      setArShipmentId(shipments[0].id);
+    }
+    if (newExpOpen && !exShipmentId && shipments[0]?.id) {
+      setExShipmentId(shipments[0].id);
+    }
+  }, [newArOpen, arShipmentId, newExpOpen, exShipmentId, shipments]);
 
-  // Live invoice preview math
-  const invSubtotal = (Number(invForm.freightAmount) || 0) + (Number(invForm.otherCharges) || 0);
-  const invVatAmt = Math.round((invSubtotal * (Number(invForm.vatRate) || 0)) / 100);
-  const invTotal = invSubtotal + invVatAmt;
-
-  const handleShipmentSelectForInvoice = (shipmentId: string) => {
-    const shp = shipments.find((s) => s.id === shipmentId);
-    setInvForm((prev) => ({
-      ...prev,
-      shipmentId,
-      companyId: shp?.shipperCompanyId || prev.companyId,
-      freightAmount: shp?.freightAmount ? String(shp.freightAmount) : prev.freightAmount,
-      currency: shp?.currency || prev.currency,
-    }));
-  };
-
-  const openPaymentModalForInvoice = (inv?: InvoiceRow) => {
-    setPayForm({
-      invoiceId: inv?.id || '',
-      amount: inv && inv.balanceDue > 0 ? String(inv.balanceDue) : '',
-      currency: inv?.currency || settings.defaultCurrency || 'UGX',
-      paymentMethod: 'BANK_TRANSFER',
-      referenceNumber: '',
-      payerName: inv?.companyName || '',
-      payerPhone: inv?.companyPhone || '',
-      paymentDate: todayIso(),
-      notes: '',
-    });
-    setShowRecordPayment(true);
-  };
-
-  const handleCreateInvoice = async (e: FormEvent) => {
+  const handleCreateArInvoice = async (e: FormEvent) => {
     e.preventDefault();
-    setSubmitting(true);
+    const sh = shipments.find((s) => s.id === arShipmentId);
+    if (!sh) return;
     setError(null);
     try {
-      await api.post('/finance/invoices', {
-        shipmentId: invForm.shipmentId,
-        companyId: invForm.companyId,
-        freightAmount: Number(invForm.freightAmount),
-        otherCharges: Number(invForm.otherCharges || 0),
-        vatRate: Number(invForm.vatRate || 0),
-        currency: invForm.currency,
-        invoiceDate: invForm.invoiceDate,
-        dueDate: invForm.dueDate || null,
-        notes: invForm.notes || null,
+      await api.post('/finance/customer-invoices', {
+        shipmentId: sh.id,
+        customerId: sh.customerId,
+        vatRate: Number(arVat) || 0,
+        currency: arCurrency,
+        exchangeRate: arCurrency === 'UGX' ? 1 : Number(arFx) || 1,
+        invoiceDate: arDate,
+        dueDate: arDue || null,
+        items: arItems.map((i) => ({ description: i.description, quantity: Number(i.quantity) || 1, unitPrice: Number(i.unitPrice) || 0 })),
       });
-      setShowCreateInvoice(false);
-      setSuccess('Customer invoice issued successfully.');
-      setInvForm({
-        shipmentId: '',
-        companyId: '',
-        freightAmount: '',
-        otherCharges: '0',
-        vatRate: String(settings.defaultVatRate ?? 18),
-        currency: settings.defaultCurrency || 'UGX',
-        invoiceDate: todayIso(),
-        dueDate: '',
-        notes: '',
-      });
+      setNewArOpen(false);
+      setSuccess('Customer invoice issued.');
       await loadAll();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to issue invoice.');
-    } finally {
-      setSubmitting(false);
+      setError(err instanceof ApiError ? err.message : 'Failed to issue customer invoice.');
     }
   };
 
-  const handleInvoiceStatusChange = async (id: string, status: string) => {
-    setError(null);
-    try {
-      await api.put(`/finance/invoices/${id}`, { status });
-      setSuccess(`Invoice status updated to ${INVOICE_STATUS_META[status]?.label || status}.`);
-      await loadAll();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to update invoice.');
-    }
-  };
-
-  const handleRecordPayment = async (e: FormEvent) => {
+  const handleRecordArPayment = async (e: FormEvent) => {
     e.preventDefault();
-    setSubmitting(true);
+    if (!payArTarget) return;
     setError(null);
     try {
-      await api.post('/finance/payments', {
-        invoiceId: payForm.invoiceId,
-        amount: Number(payForm.amount),
-        currency: payForm.currency,
-        paymentMethod: payForm.paymentMethod,
-        referenceNumber: payForm.referenceNumber || null,
-        payerName: payForm.payerName || null,
-        payerPhone: payForm.payerPhone || null,
-        paymentDate: payForm.paymentDate,
-        notes: payForm.notes || null,
+      await api.post('/finance/customer-payments', {
+        invoiceId: payArTarget.id,
+        amount: Number(pAmount),
+        currency: payArTarget.currency,
+        exchangeRate: payArTarget.exchangeRate,
+        paymentMethod: pMethod,
+        referenceNumber: pRef || null,
+        paymentDate: pDate,
       });
-      setShowRecordPayment(false);
-      setSuccess('Payment recorded and invoice balance updated.');
+      setPayArTarget(null);
+      setPRef('');
+      setSuccess('Customer payment recorded and invoice balance reconciled.');
       await loadAll();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to record payment.');
-    } finally {
-      setSubmitting(false);
+      setError(err instanceof ApiError ? err.message : 'Unable to record payment.');
     }
   };
 
-  const handleReconcile = async (paymentId: string, reconciliationStatus: 'RECORDED' | 'RECONCILED' | 'FLAGGED') => {
+  const handleIssueCreditNote = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!creditTarget) return;
     setError(null);
     try {
-      await api.patch(`/finance/payments/${paymentId}/reconcile`, { reconciliationStatus });
-      setSuccess(`Payment marked as ${reconciliationStatus.toLowerCase()}.`);
+      await api.post(`/finance/customer-invoices/${creditTarget.id}/credit-note`, {
+        amount: Number(cnAmount),
+        reason: cnReason,
+      });
+      setCreditTarget(null);
+      setCnAmount('');
+      setCnReason('');
+      setSuccess('Credit note issued and receivable balance adjusted.');
       await loadAll();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to update reconciliation status.');
+      setError(err instanceof ApiError ? err.message : 'Failed to issue credit note.');
+    }
+  };
+
+  const handleCreateApInvoice = async (e: FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    try {
+      await api.post('/finance/transporter-invoices', {
+        supplierInvoiceNo: apNo,
+        shipmentId: apShipmentId,
+        transporterId: apTransporterId,
+        amount: Number(apAmount),
+        currency: apCurrency,
+        exchangeRate: apCurrency === 'UGX' ? 1 : Number(apFx) || 1,
+        invoiceDate: apDate,
+      });
+      setNewApOpen(false);
+      setApNo('');
+      setApAmount('');
+      setSuccess('Transporter supplier invoice logged.');
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Failed to log transporter invoice.');
+    }
+  };
+
+  const handleApproveAp = async (id: string, status: 'APPROVED' | 'DISPUTED') => {
+    setError(null);
+    try {
+      await api.patch(`/finance/transporter-invoices/${id}/approve`, { status });
+      setSuccess(`Transporter invoice marked ${status}.`);
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Approval update failed.');
+    }
+  };
+
+  const handleRecordApPayment = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!payApTarget) return;
+    setError(null);
+    try {
+      await api.post('/finance/transporter-payments', {
+        transporterInvoiceId: payApTarget.id,
+        amount: Number(tpAmount),
+        currency: payApTarget.currency,
+        exchangeRate: payApTarget.exchangeRate,
+        paymentMethod: tpMethod,
+        referenceNumber: tpRef || null,
+        paymentDate: tpDate,
+      });
+      setPayApTarget(null);
+      setTpRef('');
+      setSuccess('Transporter settlement payout recorded.');
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Failed to record transporter settlement.');
     }
   };
 
   const handleCreateExpense = async (e: FormEvent) => {
     e.preventDefault();
-    setSubmitting(true);
     setError(null);
     try {
       await api.post('/finance/expenses', {
-        shipmentId: expForm.shipmentId || null,
-        vehicleId: expForm.vehicleId || null,
-        transporterCompanyId: expForm.transporterCompanyId || null,
-        category: expForm.category,
-        amount: Number(expForm.amount),
-        currency: expForm.currency,
-        paymentMethod: expForm.paymentMethod,
-        referenceNumber: expForm.referenceNumber || null,
-        expenseDate: expForm.expenseDate,
-        description: expForm.description,
+        shipmentId: exShipmentId,
+        category: exCategory,
+        vendorName: exVendor || null,
+        description: exDesc,
+        amount: Number(exAmount),
+        paidAmount: Number(exPaid) || 0,
+        currency: exCurrency,
+        exchangeRate: exCurrency === 'UGX' ? 1 : Number(exFx) || 1,
+        expenseDate: exDate,
       });
-      setShowCreateExpense(false);
-      setSuccess('Operating expense recorded.');
-      setExpForm({
-        shipmentId: '',
-        vehicleId: '',
-        transporterCompanyId: '',
-        category: 'FUEL',
-        amount: '',
-        currency: settings.defaultCurrency || 'UGX',
-        paymentMethod: 'CASH',
-        referenceNumber: '',
-        expenseDate: todayIso(),
-        description: '',
-      });
+      setNewExpOpen(false);
+      setExDesc('');
+      setExAmount('');
+      setSuccess('Direct shipment expense recorded.');
       await loadAll();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to record expense.');
-    } finally {
-      setSubmitting(false);
+      setError(err instanceof ApiError ? err.message : 'Failed to record expense.');
     }
   };
 
-  const invoicePayments = useMemo(() => {
-    if (!printInvoice) return [];
-    return payments.filter((p) => p.invoiceId === printInvoice.id);
-  }, [printInvoice, payments]);
+  const handleSettleExpense = async (exp: ExpenseRow) => {
+    const remaining = Math.max(0, exp.amount - exp.paidAmount);
+    if (remaining <= 0) return;
+    try {
+      await api.patch(`/finance/expenses/${exp.id}/pay`, {
+        paidAmount: remaining,
+        paymentMethod: 'BANK_TRANSFER',
+      });
+      setSuccess('Direct expense settled.');
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Unable to settle expense.');
+    }
+  };
+
+  const totalArUgx = arInvoices.reduce((s, i) => s + Number(i.convertedTotalUgx || 0), 0);
+  const totalArDueUgx = arInvoices.reduce((s, i) => s + Number(i.balanceDue || 0) * Number(i.exchangeRate || 1), 0);
+  const arCollectedPct = totalArUgx > 0 ? Math.max(0, Math.min(100, Math.round(((totalArUgx - totalArDueUgx) / totalArUgx) * 100))) : 0;
+
+  const totalApUgx = apInvoices.reduce((s, i) => s + Number(i.convertedAmountUgx || 0), 0);
+  const totalExpUgx = expenses.reduce((s, e) => s + Number(e.convertedAmountUgx || 0), 0);
+  const totalProfitUgx = profitRows.reduce((s, p) => s + Number(p.grossContributionUgx || 0), 0);
+  const avgMarginPct =
+    profitRows.length > 0
+      ? Math.max(
+          0,
+          Math.min(
+            100,
+            Math.round(profitRows.reduce((s, p) => s + Number(p.grossMarginPct || 0), 0) / profitRows.length)
+          )
+        )
+      : arCollectedPct;
 
   return (
-    <div className="space-y-6">
-      <div className="no-print space-y-6">
-        <PageHeader
-          title="Invoices, Payments & Operating Costs"
-          subtitle="UGX billing, partial payment reconciliation (Bank, Cash, MTN Mobile Money, Airtel Money), expenses, and shipment margins."
-          action={
-            <div className="flex flex-wrap items-center gap-2">
-              {canOperate() && !isTransporter && (
-                <Button variant="secondary" onClick={() => setShowCreateExpense(true)}>
-                  <Wallet size={15} />
-                  Record Expense
-                </Button>
-              )}
-              {canManage() && (
-                <>
-                  <Button variant="secondary" onClick={() => openPaymentModalForInvoice()}>
-                    <CreditCard size={15} />
-                    Record Payment
-                  </Button>
-                  <Button onClick={() => setShowCreateInvoice(true)}>
-                    <Plus size={15} />
-                    Issue Invoice
-                  </Button>
-                </>
-              )}
-            </div>
+    <div className="space-y-4">
+      <div className="no-print space-y-4">
+        <PiloTabHero
+          title="Finance & Dual Ledgers"
+          subtitle="Receivables (AR), Transporter Payables (AP), expenses & margins"
+          primaryAction={
+            canFinance
+              ? tab === 'ap_invoices' || tab === 'ap_payments'
+                ? {
+                    title: 'Log Transporter Bill',
+                    subtitle: 'Record supplier invoice for management approval',
+                    onClick: () => {
+                      setApShipmentId(shipments[0]?.id || '');
+                      setApTransporterId(transporters[0]?.id || '');
+                      setNewApOpen(true);
+                    },
+                  }
+                : tab === 'expenses'
+                  ? {
+                      title: 'Log Direct Expense',
+                      subtitle: 'Record duties, border fees & handling outlays',
+                      onClick: () => {
+                        setExShipmentId(shipments[0]?.id || '');
+                        setNewExpOpen(true);
+                      },
+                    }
+                  : {
+                      title: 'Issue Customer Invoice',
+                      subtitle: 'Generate VAT-compliant receivable',
+                      onClick: () => {
+                        setArShipmentId(shipments[0]?.id || '');
+                        setNewArOpen(true);
+                      },
+                    }
+              : undefined
           }
+          leftMetric={{
+            value: tab === 'ap_invoices' || tab === 'ap_payments' ? formatUgx(totalApUgx) : formatUgx(totalArDueUgx),
+            label: tab === 'ap_invoices' || tab === 'ap_payments' ? 'Total AP Billed' : 'Open AR Balance',
+            subtext: `${arInvoices.length} AR · ${apInvoices.length} AP · ${formatUgx(totalExpUgx)} exp`,
+          }}
+          rightMetric={{
+            value: tab === 'profitability' ? formatUgx(totalProfitUgx) : `${arCollectedPct}%`,
+            label: tab === 'profitability' ? 'Gross Contribution' : 'AR Collection Rate',
+            subtext: tab === 'profitability' ? `${avgMarginPct}% avg margin` : `${arPayments.length} receipts logged`,
+            progressPct: tab === 'profitability' ? avgMarginPct : arCollectedPct,
+          }}
+          tabs={[
+            { id: 'ar_invoices', label: 'AR Invoices', icon: Receipt, badge: arInvoices.length },
+            { id: 'ar_payments', label: 'AR Receipts', icon: ArrowDownLeft, badge: arPayments.length },
+            { id: 'ap_invoices', label: 'AP Bills', icon: FileSpreadsheet, badge: apInvoices.length },
+            { id: 'ap_payments', label: 'AP Payouts', icon: ArrowUpRight, badge: apPayments.length },
+            { id: 'expenses', label: 'Expenses', icon: Layers, badge: expenses.length },
+            { id: 'profitability', label: 'Margins', icon: TrendingUp, badge: profitRows.length },
+          ]}
+          activeTab={tab}
+          onTabChange={(id) => setTab(id as typeof tab)}
         />
 
-        {error && <AlertBanner type="error" message={error} onClose={() => setError(null)} />}
-        {success && <AlertBanner type="success" message={success} onClose={() => setSuccess(null)} />}
+        <AlertBanner type="error" message={error} onClose={() => setError(null)} />
+        <AlertBanner type="success" message={success} onClose={() => setSuccess(null)} />
 
-        {/* Financial KPIs */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          <KpiMetric
-            label="Total Invoiced (Active)"
-            value={formatMoney(totals.billed, settings.defaultCurrency)}
-            subtext={`${invoices.filter((i) => i.status !== 'CANCELLED').length} active invoices`}
-          />
-          <KpiMetric
-            label="Payments Collected"
-            value={formatMoney(totals.collected, settings.defaultCurrency)}
-            tone="success"
-            subtext={`${payments.length} recorded receipts`}
-          />
-          <KpiMetric
-            label="Outstanding Receivables"
-            value={formatMoney(totals.outstanding, settings.defaultCurrency)}
-            tone={totals.outstanding > 0 ? 'warning' : 'default'}
-            subtext="Unpaid & partially paid balances"
-          />
-          {!isTransporter && (
-            <KpiMetric
-              label="Operating & Fuel Costs"
-              value={formatMoney(totals.expTotal, settings.defaultCurrency)}
-              subtext={`${expenses.length} logged expense vouchers`}
-            />
-          )}
-        </div>
-
-        {/* Section tabs */}
-        <div className="border-b border-slate-200 flex items-center gap-6 overflow-x-auto">
-          {[
-            { key: 'invoices' as TabKey, label: `Invoices (${invoices.length})`, icon: Receipt },
-            ...(!isTransporter
-              ? [
-                  { key: 'payments' as TabKey, label: `Payments & Reconciliation (${payments.length})`, icon: CreditCard },
-                  { key: 'expenses' as TabKey, label: `Expenses & Payables (${expenses.length})`, icon: Wallet },
-                  { key: 'profitability' as TabKey, label: 'Shipment Profitability', icon: TrendingUp },
-                ]
-              : []),
-          ].map(({ key, label, icon: Icon }) => (
-            <button
-              key={key}
-              type="button"
-              onClick={() => setTab(key)}
-              className={`inline-flex items-center gap-2 pb-3 text-sm font-medium border-b-2 transition-colors whitespace-nowrap ${
-                tab === key
-                  ? 'border-[#0F2942] text-[#0F2942]'
-                  : 'border-transparent text-slate-500 hover:text-slate-800'
-              }`}
-            >
-              <Icon size={15} />
-              <span>{label}</span>
-            </button>
-          ))}
-        </div>
-
-        {/* ── TAB 1: INVOICES ── */}
-        {tab === 'invoices' && (
+        {/* TAB 1: CUSTOMER INVOICES (AR) */}
+        {tab === 'ar_invoices' && (
           <SectionCard
-            title="Customer Invoices"
-            subtitle="Sequential invoices with configurable VAT and partial payment tracking."
-            noPadding
+            title="Customer Invoices (Accounts Receivable)"
             action={
-              <div className="flex flex-wrap items-center gap-2">
-                <input
-                  type="text"
-                  value={invoiceSearch}
-                  onChange={(e) => setInvoiceSearch(e.target.value)}
-                  placeholder="Search invoice, client, tracking..."
-                  className="bcl-input !w-56 !min-h-[34px] !py-1 text-xs"
-                />
-                <select
-                  value={invoiceStatusFilter}
-                  onChange={(e) => setInvoiceStatusFilter(e.target.value)}
-                  className="bcl-input !w-40 !min-h-[34px] !py-1 text-xs"
+              canFinance && (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => {
+                    setArShipmentId(shipments[0]?.id || '');
+                    setNewArOpen(true);
+                  }}
                 >
-                  <option value="">All Statuses</option>
-                  {Object.entries(INVOICE_STATUS_META).map(([k, m]) => (
-                    <option key={k} value={k}>
-                      {m.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
+                  <Plus size={13} /> Issue Invoice
+                </Button>
+              )
             }
+            noPadding
           >
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
-                    <th className="px-4 py-3">Invoice / Date</th>
-                    <th className="px-4 py-3">Client &amp; Shipment</th>
-                    <th className="px-4 py-3 text-right">Total</th>
-                    <th className="px-4 py-3 text-right">Paid</th>
-                    <th className="px-4 py-3 text-right">Balance Due</th>
-                    <th className="px-4 py-3">Status</th>
-                    <th className="px-4 py-3 text-right">Actions</th>
+            {arInvoices.length === 0 ? (
+              <EmptyState
+                title="No customer invoices issued yet"
+                description={
+                  shipments.length === 0
+                    ? 'Book your first shipment first, then issue a VAT-compliant invoice against it.'
+                    : 'Issue your first customer invoice to track receivables, receipts, and credit notes.'
+                }
+                action={
+                  canFinance ? (
+                    shipments.length === 0 ? (
+                      <Link to="/shipments?new=1">
+                        <Button size="sm"><Plus size={13} /> Book First Cargo</Button>
+                      </Link>
+                    ) : (
+                      <Button
+                        size="sm"
+                        onClick={() => {
+                          setArShipmentId(shipments[0]?.id || '');
+                          setNewArOpen(true);
+                        }}
+                      >
+                        <Plus size={13} /> Issue First Invoice
+                      </Button>
+                    )
+                  ) : undefined
+                }
+              />
+            ) : (
+              <>
+            <div className="md:hidden divide-y divide-slate-100">
+              {arInvoices.map((inv) => {
+                const st = FINANCIAL_STATUS_META[inv.status] || { label: inv.status, tone: 'neutral' as const };
+                return (
+                  <div key={inv.id} className="p-4 space-y-2 text-xs">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <p className="font-mono font-bold text-[#0B1A2E]">{inv.invoiceNumber}</p>
+                        <p className="font-semibold text-slate-800">{inv.customerName}</p>
+                      </div>
+                      <StatusText label={st.label} tone={st.tone} />
+                    </div>
+                    <p className="font-mono text-slate-500">{inv.trackingNumber} · {inv.originCity} → {inv.destCity}</p>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-mono font-semibold text-[#0B1A2E]">
+                        Total: {formatMoney(inv.totalAmount, inv.currency)} · Due: {formatMoney(inv.balanceDue, inv.currency)}
+                      </span>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Button size="sm" variant="secondary" onClick={() => setPrintInvoice(inv)}>
+                          <Printer size={13} /> Print
+                        </Button>
+                        {canFinance && inv.balanceDue > 0 && (
+                          <>
+                            <Button size="sm" onClick={() => { setPayArTarget(inv); setPAmount(String(inv.balanceDue)); }}>
+                              <CreditCard size={13} /> Receipt
+                            </Button>
+                            <Button size="sm" variant="secondary" onClick={() => setCreditTarget(inv)}>
+                              <FileMinus size={13} /> Credit
+                            </Button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-50 text-slate-500 border-b border-slate-200">
+                  <tr>
+                    <th className="px-4 py-3 font-medium">Invoice / Date</th>
+                    <th className="px-4 py-3 font-medium">Customer &amp; Shipment</th>
+                    <th className="px-4 py-3 font-medium text-right">Net Total</th>
+                    <th className="px-4 py-3 font-medium text-right">Paid / Balance</th>
+                    <th className="px-4 py-3 font-medium">Status</th>
+                    <th className="px-4 py-3 font-medium text-right">Actions</th>
                   </tr>
                 </thead>
-                {loading ? (
-                  <SkeletonTable rows={4} cols={7} />
-                ) : filteredInvoices.length === 0 ? (
-                  <tbody>
-                    <tr>
-                      <td colSpan={7}>
-                        <EmptyState
-                          title="No invoices match your filter"
-                          description="Issue a customer invoice linked to any shipment or adjust your filter criteria."
-                        />
-                      </td>
-                    </tr>
-                  </tbody>
-                ) : (
-                  <tbody className="divide-y divide-slate-100 text-sm">
-                    {filteredInvoices.map((inv) => {
-                      const st = INVOICE_STATUS_META[inv.status] || { label: inv.status, tone: 'neutral' as const };
-                      return (
-                        <tr key={inv.id} className="hover:bg-slate-50/70">
-                          <td className="px-4 py-3 align-top">
-                            <p className="font-mono text-xs font-semibold text-slate-900">{inv.invoiceNumber}</p>
-                            <p className="text-xs text-slate-500 mt-0.5">Issued {formatDateEAT(inv.invoiceDate)}</p>
-                            {inv.dueDate && (
-                              <p className="text-[11px] text-slate-400">Due {formatDateEAT(inv.dueDate)}</p>
-                            )}
-                          </td>
-                          <td className="px-4 py-3 align-top">
-                            <p className="font-medium text-slate-900">{inv.companyName}</p>
-                            <p className="text-xs text-slate-500 mt-0.5">
-                              <Link
-                                to={`/shipments/${inv.shipmentId}`}
-                                className="font-mono text-[#0F2942] hover:underline"
-                              >
-                                {inv.trackingNumber}
-                              </Link>{' '}
-                              · {inv.originCity} → {inv.destCity}
-                            </p>
-                          </td>
-                          <td className="px-4 py-3 align-top text-right font-mono text-xs font-semibold text-slate-900">
-                            {formatMoney(inv.totalAmount, inv.currency)}
-                            {inv.vatRate > 0 && (
-                              <p className="text-[11px] font-normal text-slate-400">incl. {inv.vatRate}% VAT</p>
-                            )}
-                          </td>
-                          <td className="px-4 py-3 align-top text-right font-mono text-xs text-emerald-700">
-                            {formatMoney(inv.paidAmount, inv.currency)}
-                          </td>
-                          <td className="px-4 py-3 align-top text-right font-mono text-xs font-semibold text-slate-900">
-                            {formatMoney(inv.balanceDue, inv.currency)}
-                          </td>
-                          <td className="px-4 py-3 align-top">
-                            <StatusText label={st.label} tone={st.tone} />
-                          </td>
-                          <td className="px-4 py-3 align-top text-right">
-                            <div className="inline-flex items-center gap-1.5">
-                              <Button
-                                size="sm"
-                                variant="secondary"
-                                onClick={() => setPrintInvoice(inv)}
-                                title="View printable invoice"
-                              >
-                                <Printer size={13} />
-                                Print
-                              </Button>
-                              {canManage() && inv.balanceDue > 0 && inv.status !== 'CANCELLED' && (
-                                <Button
-                                  size="sm"
-                                  variant="primary"
-                                  onClick={() => openPaymentModalForInvoice(inv)}
-                                >
-                                  Pay
+                <tbody className="divide-y divide-slate-100">
+                  {arInvoices.map((inv) => {
+                    const st = FINANCIAL_STATUS_META[inv.status] || { label: inv.status, tone: 'neutral' as const };
+                    return (
+                      <tr key={inv.id} className="hover:bg-slate-50">
+                        <td className="px-4 py-3">
+                          <p className="font-mono font-semibold text-slate-900">{inv.invoiceNumber}</p>
+                          <p className="text-slate-500 font-mono">{formatDate(inv.invoiceDate)}</p>
+                        </td>
+                        <td className="px-4 py-3">
+                          <p className="font-semibold text-slate-900">{inv.customerName}</p>
+                          <p className="text-slate-500 font-mono">{inv.trackingNumber} · {inv.originCity} → {inv.destCity}</p>
+                        </td>
+                        <td className="px-4 py-3 text-right font-mono">
+                          <p className="font-semibold text-slate-900">{formatMoney(inv.totalAmount, inv.currency)}</p>
+                          {inv.currency !== 'UGX' && <p className="text-[11px] text-slate-500">FX {inv.exchangeRate} · {formatUgx(inv.convertedTotalUgx)}</p>}
+                          {inv.creditNotesTotal > 0 && <p className="text-[11px] text-amber-700">Credit: -{formatMoney(inv.creditNotesTotal, inv.currency)}</p>}
+                        </td>
+                        <td className="px-4 py-3 text-right font-mono">
+                          <p className="text-emerald-700">Paid: {formatMoney(inv.paidAmount, inv.currency)}</p>
+                          <p className={inv.balanceDue > 0 ? 'font-bold text-amber-700' : 'text-slate-500'}>
+                            Due: {formatMoney(inv.balanceDue, inv.currency)}
+                          </p>
+                        </td>
+                        <td className="px-4 py-3"><StatusText label={st.label} tone={st.tone} /></td>
+                        <td className="px-4 py-3 text-right">
+                          <div className="inline-flex items-center gap-1.5">
+                            <Button size="sm" variant="secondary" onClick={() => setPrintInvoice(inv)}>
+                              <Printer size={13} /> Print
+                            </Button>
+                            {canFinance && inv.balanceDue > 0 && (
+                              <>
+                                <Button size="sm" onClick={() => { setPayArTarget(inv); setPAmount(String(inv.balanceDue)); }}>
+                                  <CreditCard size={13} /> Receipt
                                 </Button>
-                              )}
-                              {canManage() && inv.status === 'ISSUED' && inv.paidAmount === 0 && (
-                                <Button
-                                  size="sm"
-                                  variant="ghost"
-                                  onClick={() => handleInvoiceStatusChange(inv.id, 'CANCELLED')}
-                                >
-                                  Cancel
+                                <Button size="sm" variant="secondary" onClick={() => setCreditTarget(inv)}>
+                                  <FileMinus size={13} /> Credit
                                 </Button>
-                              )}
-                            </div>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                )}
+                              </>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
               </table>
             </div>
+              </>
+            )}
           </SectionCard>
         )}
 
-        {/* ── TAB 2: PAYMENTS & RECONCILIATION ── */}
-        {tab === 'payments' && !isTransporter && (
-          <div className="space-y-4">
-            <AlertBanner
-              type="info"
-              message="Manual Payment Reference Ledger: Record verified Cash, Bank Transfer/EFT, Cheque, MTN Mobile Money, and Airtel Money references for reconciliation. Automatic online payment gateway processing is not enabled."
-            />
-            <SectionCard
-              title="Payment Receipts & Reconciliation"
-              subtitle="Track partial and full settlements against customer invoices."
-              noPadding
-            >
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse">
-                  <thead>
-                    <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
-                      <th className="px-4 py-3">Date &amp; Invoice</th>
-                      <th className="px-4 py-3">Client / Payer</th>
-                      <th className="px-4 py-3">Channel &amp; Reference</th>
-                      <th className="px-4 py-3 text-right">Amount</th>
-                      <th className="px-4 py-3">Reconciliation</th>
-                      {canManage() && <th className="px-4 py-3 text-right">Verify</th>}
-                    </tr>
-                  </thead>
-                  {loading ? (
-                    <SkeletonTable rows={4} cols={6} />
-                  ) : payments.length === 0 ? (
-                    <tbody>
-                      <tr>
-                        <td colSpan={6}>
-                          <EmptyState
-                            title="No payments recorded yet"
-                            description="Record a Bank, Cash, MTN Mobile Money, or Airtel Money payment against any issued invoice."
-                          />
+        {/* TAB 2: CUSTOMER PAYMENTS */}
+        {tab === 'ar_payments' && (
+          <SectionCard title="Customer Payment Receipts & Reconciliation" noPadding>
+            {arPayments.length === 0 ? (
+              <EmptyState
+                title="No customer payment receipts logged yet"
+                description="Once you issue an invoice and record a bank or mobile money receipt, reconciled receipts appear here."
+              />
+            ) : (
+              <>
+            <div className="md:hidden divide-y divide-slate-100">
+              {arPayments.map((p) => {
+                const st = FINANCIAL_STATUS_META[p.reconciliationStatus] || { label: p.reconciliationStatus, tone: 'neutral' as const };
+                return (
+                  <div key={p.id} className="p-4 space-y-1.5 text-xs">
+                    <div className="flex items-start justify-between gap-2">
+                      <span className="font-mono font-bold text-[#0B1A2E]">{p.receiptNumber} · {formatDate(p.paymentDate)}</span>
+                      <StatusText label={st.label} tone={st.tone} />
+                    </div>
+                    <p className="font-semibold text-slate-800">{p.customerName} ({p.invoiceNumber})</p>
+                    <div className="flex justify-between text-slate-600">
+                      <span>{PAYMENT_METHOD_LABELS[p.paymentMethod] || p.paymentMethod}</span>
+                      <span className="font-mono font-semibold text-emerald-700">{formatMoney(p.amount, p.currency)}</span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-50 text-slate-500 border-b border-slate-200">
+                  <tr>
+                    <th className="px-4 py-3 font-medium">Receipt / Date</th>
+                    <th className="px-4 py-3 font-medium">Customer &amp; Invoice</th>
+                    <th className="px-4 py-3 font-medium">Method &amp; Reference</th>
+                    <th className="px-4 py-3 font-medium text-right">Amount</th>
+                    <th className="px-4 py-3 font-medium">Reconciliation</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {arPayments.map((p) => {
+                    const st = FINANCIAL_STATUS_META[p.reconciliationStatus] || { label: p.reconciliationStatus, tone: 'neutral' as const };
+                    return (
+                      <tr key={p.id}>
+                        <td className="px-4 py-3 font-mono">
+                          <p className="font-semibold text-slate-900">{p.receiptNumber}</p>
+                          <p className="text-slate-500">{formatDate(p.paymentDate)}</p>
                         </td>
+                        <td className="px-4 py-3">
+                          <p className="font-semibold text-slate-900">{p.customerName}</p>
+                          <p className="font-mono text-slate-500">{p.invoiceNumber}</p>
+                        </td>
+                        <td className="px-4 py-3">
+                          <p>{PAYMENT_METHOD_LABELS[p.paymentMethod] || p.paymentMethod}</p>
+                          <p className="font-mono text-slate-500">{p.referenceNumber || '—'}</p>
+                        </td>
+                        <td className="px-4 py-3 text-right font-mono font-semibold text-emerald-700">
+                          {formatMoney(p.amount, p.currency)}
+                        </td>
+                        <td className="px-4 py-3"><StatusText label={st.label} tone={st.tone} /></td>
                       </tr>
-                    </tbody>
-                  ) : (
-                    <tbody className="divide-y divide-slate-100 text-sm">
-                      {payments.map((p) => {
-                        const rm = RECON_META[p.reconciliationStatus] || {
-                          label: p.reconciliationStatus,
-                          tone: 'neutral' as const,
-                        };
-                        return (
-                          <tr key={p.id} className="hover:bg-slate-50/70">
-                            <td className="px-4 py-3 align-top">
-                              <p className="text-xs font-medium text-slate-900">{formatDateEAT(p.paymentDate)}</p>
-                              <p className="font-mono text-xs text-slate-500 mt-0.5">{p.invoiceNumber}</p>
-                            </td>
-                            <td className="px-4 py-3 align-top">
-                              <p className="font-medium text-slate-900">{p.companyName}</p>
-                              {(p.payerName || p.payerPhone) && (
-                                <p className="text-xs text-slate-500 mt-0.5">
-                                  {[p.payerName, p.payerPhone].filter(Boolean).join(' · ')}
-                                </p>
-                              )}
-                            </td>
-                            <td className="px-4 py-3 align-top">
-                              <p className="text-xs font-medium text-slate-800">
-                                {PAYMENT_METHOD_LABELS[p.paymentMethod] || p.paymentMethod}
-                              </p>
-                              <p className="font-mono text-xs text-slate-500 mt-0.5">
-                                Ref: {p.referenceNumber || '—'}
-                              </p>
-                            </td>
-                            <td className="px-4 py-3 align-top text-right font-mono text-xs font-semibold text-emerald-700">
-                              {formatMoney(p.amount, p.currency)}
-                            </td>
-                            <td className="px-4 py-3 align-top">
-                              <StatusText label={rm.label} tone={rm.tone} />
-                            </td>
-                            {canManage() && (
-                              <td className="px-4 py-3 align-top text-right">
-                                <div className="inline-flex items-center gap-1.5">
-                                  {p.reconciliationStatus !== 'RECONCILED' && (
-                                    <Button
-                                      size="sm"
-                                      variant="secondary"
-                                      onClick={() => handleReconcile(p.id, 'RECONCILED')}
-                                    >
-                                      <CheckCircle2 size={13} />
-                                      Reconcile
-                                    </Button>
-                                  )}
-                                  {p.reconciliationStatus !== 'FLAGGED' && (
-                                    <Button
-                                      size="sm"
-                                      variant="ghost"
-                                      onClick={() => handleReconcile(p.id, 'FLAGGED')}
-                                    >
-                                      Flag
-                                    </Button>
-                                  )}
-                                </div>
-                              </td>
-                            )}
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  )}
-                </table>
-              </div>
-            </SectionCard>
-          </div>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+              </>
+            )}
+          </SectionCard>
         )}
 
-        {/* ── TAB 3: EXPENSES & TRANSPORTER PAYABLES ── */}
-        {tab === 'expenses' && !isTransporter && (
+        {/* TAB 3: TRANSPORTER BILLS (AP) */}
+        {tab === 'ap_invoices' && (
           <SectionCard
-            title="Operating Expenses & Transporter Payouts"
-            subtitle="Fuel, border & customs disbursements, driver allowances, maintenance, and subcontractor settlements."
-            noPadding
+            title="Transporter Invoices (Accounts Payable)"
+            subtitle="Approve supplier bills before issuing settlement payouts"
             action={
-              <select
-                value={expenseCategoryFilter}
-                onChange={(e) => setExpenseCategoryFilter(e.target.value)}
-                className="bcl-input !w-52 !min-h-[34px] !py-1 text-xs"
-              >
-                <option value="">All Categories</option>
-                {Object.entries(EXPENSE_CATEGORY_LABELS).map(([k, lbl]) => (
-                  <option key={k} value={k}>
-                    {lbl}
-                  </option>
-                ))}
-              </select>
+              canFinance && (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => {
+                    setApShipmentId(shipments[0]?.id || '');
+                    setApTransporterId(transporters[0]?.id || '');
+                    setNewApOpen(true);
+                  }}
+                >
+                  <Plus size={13} /> Log Bill
+                </Button>
+              )
             }
+            noPadding
           >
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
-                    <th className="px-4 py-3">Date &amp; Category</th>
-                    <th className="px-4 py-3">Description</th>
-                    <th className="px-4 py-3">Linked Shipment / Asset</th>
-                    <th className="px-4 py-3">Payment Channel</th>
-                    <th className="px-4 py-3 text-right">Amount</th>
+            {apInvoices.length === 0 ? (
+              <EmptyState
+                title="No transporter supplier bills logged yet"
+                description="Log incoming invoices from partner transporters here for approval and settlement."
+                action={
+                  canFinance && shipments.length > 0 && transporters.length > 0 ? (
+                    <Button
+                      size="sm"
+                      onClick={() => {
+                        setApShipmentId(shipments[0].id);
+                        setApTransporterId(transporters[0].id);
+                        setNewApOpen(true);
+                      }}
+                    >
+                      <Plus size={13} /> Log First Bill
+                    </Button>
+                  ) : undefined
+                }
+              />
+            ) : (
+              <>
+            <div className="md:hidden divide-y divide-slate-100">
+              {apInvoices.map((ti) => {
+                const st = FINANCIAL_STATUS_META[ti.status] || { label: ti.status, tone: 'neutral' as const };
+                return (
+                  <div key={ti.id} className="p-4 space-y-2 text-xs">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <p className="font-mono font-bold text-[#0B1A2E]">{ti.supplierInvoiceNo}</p>
+                        <p className="font-semibold text-slate-800">{ti.transporterName} ({ti.trackingNumber})</p>
+                      </div>
+                      <StatusText label={st.label} tone={st.tone} />
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-mono font-semibold text-[#0B1A2E]">
+                        Billed: {formatMoney(ti.amount, ti.currency)} · Due: {formatMoney(ti.balanceDue, ti.currency)}
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        {canFinance && ti.status === 'PENDING_APPROVAL' && (
+                          <Button size="sm" variant="secondary" onClick={() => handleApproveAp(ti.id, 'APPROVED')}>
+                            <CheckCircle2 size={13} /> Approve
+                          </Button>
+                        )}
+                        {canFinance && ['APPROVED', 'PARTIALLY_PAID'].includes(ti.status) && ti.balanceDue > 0 && (
+                          <Button size="sm" onClick={() => { setPayApTarget(ti); setTpAmount(String(ti.balanceDue)); }}>
+                            Settle
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-50 text-slate-500 border-b border-slate-200">
+                  <tr>
+                    <th className="px-4 py-3 font-medium">Supplier Bill / Date</th>
+                    <th className="px-4 py-3 font-medium">Transporter &amp; Shipment</th>
+                    <th className="px-4 py-3 font-medium text-right">Billed / Balance</th>
+                    <th className="px-4 py-3 font-medium">Status</th>
+                    <th className="px-4 py-3 font-medium text-right">Actions</th>
                   </tr>
                 </thead>
-                {loading ? (
-                  <SkeletonTable rows={4} cols={5} />
-                ) : filteredExpenses.length === 0 ? (
-                  <tbody>
-                    <tr>
-                      <td colSpan={5}>
-                        <EmptyState
-                          title="No expenses recorded"
-                          description="Log fuel vouchers, border handling disbursements, or transporter payouts to track true shipment margins."
-                        />
-                      </td>
-                    </tr>
-                  </tbody>
-                ) : (
-                  <tbody className="divide-y divide-slate-100 text-sm">
-                    {filteredExpenses.map((e) => (
-                      <tr key={e.id} className="hover:bg-slate-50/70">
-                        <td className="px-4 py-3 align-top">
-                          <p className="text-xs font-medium text-slate-900">{formatDateEAT(e.expenseDate)}</p>
-                          <p className="text-xs text-slate-500 mt-0.5">
-                            {EXPENSE_CATEGORY_LABELS[e.category] || e.category}
+                <tbody className="divide-y divide-slate-100">
+                  {apInvoices.map((ti) => {
+                    const st = FINANCIAL_STATUS_META[ti.status] || { label: ti.status, tone: 'neutral' as const };
+                    return (
+                      <tr key={ti.id}>
+                        <td className="px-4 py-3 font-mono">
+                          <p className="font-semibold text-slate-900">{ti.supplierInvoiceNo}</p>
+                          <p className="text-slate-500">{formatDate(ti.invoiceDate)}</p>
+                        </td>
+                        <td className="px-4 py-3">
+                          <p className="font-semibold text-slate-900">{ti.transporterName}</p>
+                          <p className="font-mono text-slate-500">{ti.trackingNumber}</p>
+                        </td>
+                        <td className="px-4 py-3 text-right font-mono">
+                          <p className="font-semibold text-slate-900">{formatMoney(ti.amount, ti.currency)}</p>
+                          <p className={ti.balanceDue > 0 ? 'text-red-700 font-semibold' : 'text-emerald-700'}>
+                            Due: {formatMoney(ti.balanceDue, ti.currency)}
                           </p>
                         </td>
-                        <td className="px-4 py-3 align-top">
-                          <p className="text-sm text-slate-900">{e.description}</p>
-                          {e.transporterName && (
-                            <p className="text-xs text-slate-500 mt-0.5">Payee: {e.transporterName}</p>
-                          )}
-                        </td>
-                        <td className="px-4 py-3 align-top text-xs text-slate-600">
-                          {e.trackingNumber && (
-                            <Link
-                              to={`/shipments/${e.shipmentId}`}
-                              className="font-mono text-[#0F2942] hover:underline block"
-                            >
-                              {e.trackingNumber}
-                            </Link>
-                          )}
-                          {e.vehicleReg && <span className="font-mono text-slate-500">{e.vehicleReg}</span>}
-                          {!e.trackingNumber && !e.vehicleReg && 'General Overhead'}
-                        </td>
-                        <td className="px-4 py-3 align-top text-xs text-slate-600">
-                          <p>{PAYMENT_METHOD_LABELS[e.paymentMethod] || e.paymentMethod}</p>
-                          {e.referenceNumber && <p className="font-mono text-slate-500">Ref: {e.referenceNumber}</p>}
-                        </td>
-                        <td className="px-4 py-3 align-top text-right font-mono text-xs font-semibold text-slate-900">
-                          {formatMoney(e.amount, e.currency)}
+                        <td className="px-4 py-3"><StatusText label={st.label} tone={st.tone} /></td>
+                        <td className="px-4 py-3 text-right">
+                          <div className="inline-flex items-center gap-1.5">
+                            {canFinance && ti.status === 'PENDING_APPROVAL' && (
+                              <Button size="sm" variant="secondary" onClick={() => handleApproveAp(ti.id, 'APPROVED')}>
+                                <CheckCircle2 size={13} /> Approve
+                              </Button>
+                            )}
+                            {canFinance && ['APPROVED', 'PARTIALLY_PAID'].includes(ti.status) && ti.balanceDue > 0 && (
+                              <Button size="sm" onClick={() => { setPayApTarget(ti); setTpAmount(String(ti.balanceDue)); }}>
+                                Settle
+                              </Button>
+                            )}
+                          </div>
                         </td>
                       </tr>
-                    ))}
-                  </tbody>
-                )}
+                    );
+                  })}
+                </tbody>
               </table>
             </div>
+              </>
+            )}
           </SectionCard>
         )}
 
-        {/* ── TAB 4: SHIPMENT PROFITABILITY ── */}
-        {tab === 'profitability' && !isTransporter && (
-          <SectionCard
-            title="Shipment Profitability Analysis"
-            subtitle="Direct freight revenue minus fuel, transporter payouts, and corridor operating costs."
-            noPadding
-          >
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
-                    <th className="px-4 py-3">Shipment &amp; Corridor</th>
-                    <th className="px-4 py-3 text-right">Freight Revenue</th>
-                    <th className="px-4 py-3 text-right">Fuel</th>
-                    <th className="px-4 py-3 text-right">Transporter</th>
-                    <th className="px-4 py-3 text-right">Other Costs</th>
-                    <th className="px-4 py-3 text-right">Net Margin</th>
-                    <th className="px-4 py-3 text-right">Margin %</th>
+        {/* TAB 4: TRANSPORTER SETTLEMENTS */}
+        {tab === 'ap_payments' && (
+          <SectionCard title="Transporter Settlement Vouchers" noPadding>
+            {apPayments.length === 0 ? (
+              <EmptyState
+                title="No transporter payouts issued yet"
+                description="Approved transporter supplier bills settled via Bank or Mobile Money generate payment vouchers here."
+              />
+            ) : (
+              <>
+            <div className="md:hidden divide-y divide-slate-100">
+              {apPayments.map((tp) => (
+                <div key={tp.id} className="p-4 space-y-1.5 text-xs">
+                  <div className="flex justify-between gap-2">
+                    <span className="font-mono font-bold text-[#0B1A2E]">{tp.voucherNumber} · {formatDate(tp.paymentDate)}</span>
+                    <span className="font-mono font-semibold text-[#0B1A2E]">{formatMoney(tp.amount, tp.currency)}</span>
+                  </div>
+                  <p className="font-semibold text-slate-800">{tp.transporterName}</p>
+                  <p className="font-mono text-slate-500">{tp.supplierInvoiceNo} · {tp.trackingNumber}</p>
+                </div>
+              ))}
+            </div>
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-50 text-slate-500 border-b border-slate-200">
+                  <tr>
+                    <th className="px-4 py-3 font-medium">Voucher / Date</th>
+                    <th className="px-4 py-3 font-medium">Transporter &amp; Bill</th>
+                    <th className="px-4 py-3 font-medium">Method &amp; Ref</th>
+                    <th className="px-4 py-3 font-medium text-right">Amount Paid</th>
                   </tr>
                 </thead>
-                {loading ? (
-                  <SkeletonTable rows={5} cols={7} />
-                ) : profitability.length === 0 ? (
-                  <tbody>
-                    <tr>
-                      <td colSpan={7}>
-                        <EmptyState
-                          title="No shipment profitability data yet"
-                          description="Book shipments and attach trip expenses to see per-shipment profitability."
-                        />
+                <tbody className="divide-y divide-slate-100">
+                  {apPayments.map((tp) => (
+                    <tr key={tp.id}>
+                      <td className="px-4 py-3 font-mono">
+                        <p className="font-semibold text-slate-900">{tp.voucherNumber}</p>
+                        <p className="text-slate-500">{formatDate(tp.paymentDate)}</p>
+                      </td>
+                      <td className="px-4 py-3">
+                        <p className="font-semibold text-slate-900">{tp.transporterName}</p>
+                        <p className="font-mono text-slate-500">{tp.supplierInvoiceNo} · {tp.trackingNumber}</p>
+                      </td>
+                      <td className="px-4 py-3">
+                        <p>{PAYMENT_METHOD_LABELS[tp.paymentMethod] || tp.paymentMethod}</p>
+                        <p className="font-mono text-slate-500">{tp.referenceNumber || '—'}</p>
+                      </td>
+                      <td className="px-4 py-3 text-right font-mono font-semibold text-slate-900">
+                        {formatMoney(tp.amount, tp.currency)}
                       </td>
                     </tr>
-                  </tbody>
-                ) : (
-                  <tbody className="divide-y divide-slate-100 text-sm">
-                    {profitability.map((row) => (
-                      <tr key={row.id} className="hover:bg-slate-50/70">
-                        <td className="px-4 py-3 align-top">
-                          <Link
-                            to={`/shipments/${row.id}`}
-                            className="font-mono text-xs font-semibold text-[#0F2942] hover:underline"
-                          >
-                            {row.trackingNumber}
-                          </Link>
-                          <p className="text-xs text-slate-700 mt-0.5">
-                            {row.originCity} → {row.destCity}
-                          </p>
-                          <p className="text-[11px] text-slate-500">{row.shipperName}</p>
-                        </td>
-                        <td className="px-4 py-3 align-top text-right font-mono text-xs font-medium text-slate-900">
-                          {formatMoney(row.freightRevenue, settings.defaultCurrency)}
-                        </td>
-                        <td className="px-4 py-3 align-top text-right font-mono text-xs text-slate-600">
-                          {formatMoney(row.fuelCost, settings.defaultCurrency)}
-                        </td>
-                        <td className="px-4 py-3 align-top text-right font-mono text-xs text-slate-600">
-                          {formatMoney(row.transporterCost, settings.defaultCurrency)}
-                        </td>
-                        <td className="px-4 py-3 align-top text-right font-mono text-xs text-slate-600">
-                          {formatMoney(row.otherExpenses, settings.defaultCurrency)}
-                        </td>
-                        <td
-                          className={`px-4 py-3 align-top text-right font-mono text-xs font-semibold ${
-                            row.netProfit >= 0 ? 'text-emerald-700' : 'text-red-700'
-                          }`}
-                        >
-                          {formatMoney(row.netProfit, settings.defaultCurrency)}
-                        </td>
-                        <td
-                          className={`px-4 py-3 align-top text-right font-mono text-xs font-semibold ${
-                            row.marginPct >= 20
-                              ? 'text-emerald-700'
-                              : row.marginPct >= 0
-                                ? 'text-amber-700'
-                                : 'text-red-700'
-                          }`}
-                        >
-                          {row.marginPct.toFixed(1)}%
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                )}
+                  ))}
+                </tbody>
               </table>
             </div>
+              </>
+            )}
+          </SectionCard>
+        )}
+
+        {/* TAB 5: DIRECT SHIPMENT EXPENSES */}
+        {tab === 'expenses' && (
+          <SectionCard
+            title="Clearing, Duties, Handling & Direct Shipment Expenses"
+            action={
+              canFinance && (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => {
+                    setExShipmentId(shipments[0]?.id || '');
+                    setNewExpOpen(true);
+                  }}
+                >
+                  <Plus size={13} /> Add Expense
+                </Button>
+              )
+            }
+            noPadding
+          >
+            {expenses.length === 0 ? (
+              <EmptyState
+                title="No direct shipment expenses logged yet"
+                description="Track border duties, clearing fees, port handling, and permits per shipment to measure true gross margin."
+                action={
+                  canFinance && shipments.length > 0 ? (
+                    <Button
+                      size="sm"
+                      onClick={() => {
+                        setExShipmentId(shipments[0].id);
+                        setNewExpOpen(true);
+                      }}
+                    >
+                      <Plus size={13} /> Log First Expense
+                    </Button>
+                  ) : undefined
+                }
+              />
+            ) : (
+              <>
+            <div className="md:hidden divide-y divide-slate-100">
+              {expenses.map((ex) => {
+                const st = FINANCIAL_STATUS_META[ex.paymentStatus] || { label: ex.paymentStatus, tone: 'neutral' as const };
+                return (
+                  <div key={ex.id} className="p-4 space-y-2 text-xs">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <p className="font-mono font-bold text-[#0B1A2E]">{ex.trackingNumber} · {formatDate(ex.expenseDate)}</p>
+                        <p className="font-semibold text-slate-800">{EXPENSE_CATEGORY_LABELS[ex.category] || ex.category}</p>
+                      </div>
+                      <StatusText label={st.label} tone={st.tone} />
+                    </div>
+                    <p className="text-slate-600">{ex.description}</p>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono font-semibold text-[#0B1A2E]">{formatUgx(ex.convertedAmountUgx)}</span>
+                      {canFinance && ex.paymentStatus !== 'PAID' && (
+                        <Button size="sm" variant="secondary" onClick={() => handleSettleExpense(ex)}>
+                          Mark Settled
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-50 text-slate-500 border-b border-slate-200">
+                  <tr>
+                    <th className="px-4 py-3 font-medium">Date &amp; Shipment</th>
+                    <th className="px-4 py-3 font-medium">Category &amp; Description</th>
+                    <th className="px-4 py-3 font-medium text-right">Accrued (UGX)</th>
+                    <th className="px-4 py-3 font-medium">Payment Status</th>
+                    <th className="px-4 py-3 font-medium text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {expenses.map((ex) => {
+                    const st = FINANCIAL_STATUS_META[ex.paymentStatus] || { label: ex.paymentStatus, tone: 'neutral' as const };
+                    return (
+                      <tr key={ex.id}>
+                        <td className="px-4 py-3 font-mono">
+                          <p className="font-semibold text-slate-900">{ex.trackingNumber}</p>
+                          <p className="text-slate-500">{formatDate(ex.expenseDate)}</p>
+                        </td>
+                        <td className="px-4 py-3">
+                          <p className="font-semibold text-slate-900">{EXPENSE_CATEGORY_LABELS[ex.category] || ex.category}</p>
+                          <p className="text-slate-600">{ex.description}</p>
+                        </td>
+                        <td className="px-4 py-3 text-right font-mono font-semibold text-slate-900">{formatUgx(ex.convertedAmountUgx)}</td>
+                        <td className="px-4 py-3"><StatusText label={st.label} tone={st.tone} /></td>
+                        <td className="px-4 py-3 text-right">
+                          {canFinance && ex.paymentStatus !== 'PAID' && (
+                            <Button size="sm" variant="secondary" onClick={() => handleSettleExpense(ex)}>
+                              Mark Settled
+                            </Button>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+              </>
+            )}
+          </SectionCard>
+        )}
+
+        {/* TAB 6: SHIPMENT PROFITABILITY */}
+        {tab === 'profitability' && (
+          <SectionCard
+            title="Shipment Gross Contribution (Accrued vs. Cash)"
+            subtitle="Revenue minus outsourced transporter bills, clearing agent fees, customs duties, handling, and direct shipment costs"
+            noPadding
+          >
+            {profitRows.length === 0 ? (
+              <EmptyState
+                title="No shipment profitability data yet"
+                description="Book a shipment and log its customer invoice and partner expenses to see real-time gross margin."
+              />
+            ) : (
+              <>
+            <div className="md:hidden divide-y divide-slate-100">
+              {profitRows.map((r) => (
+                <div key={r.id} className="p-4 space-y-1.5 text-xs">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <p className="font-mono font-bold text-[#0B1A2E]">{r.trackingNumber}</p>
+                      <p className="text-slate-600">{r.customerName} · {r.originCity} → {r.destCity}</p>
+                    </div>
+                    <span className={`font-mono font-bold ${r.grossContributionUgx >= 0 ? 'text-emerald-700' : 'text-red-700'}`}>
+                      {formatUgx(r.grossContributionUgx)} ({r.grossMarginPct}%)
+                    </span>
+                  </div>
+                  <p className="font-mono text-slate-500">
+                    Rev {formatUgx(r.revenueBasisUgx)} · Costs {formatUgx(r.totalAccruedCostsUgx)}
+                  </p>
+                </div>
+              ))}
+            </div>
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-50 text-slate-500 border-b border-slate-200">
+                  <tr>
+                    <th className="px-4 py-3 font-medium">Shipment &amp; Customer</th>
+                    <th className="px-4 py-3 font-medium text-right">Revenue (UGX)</th>
+                    <th className="px-4 py-3 font-medium text-right">Transporter</th>
+                    <th className="px-4 py-3 font-medium text-right">Clearing &amp; Direct</th>
+                    <th className="px-4 py-3 font-medium text-right">Gross Contribution</th>
+                    <th className="px-4 py-3 font-medium text-right">Cash Position</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {profitRows.map((r) => (
+                    <tr key={r.id}>
+                      <td className="px-4 py-3">
+                        <p className="font-mono font-semibold text-slate-900">{r.trackingNumber}</p>
+                        <p className="text-slate-600">{r.customerName} · {r.originCity} → {r.destCity}</p>
+                      </td>
+                      <td className="px-4 py-3 text-right font-mono font-semibold text-slate-900">{formatUgx(r.revenueBasisUgx)}</td>
+                      <td className="px-4 py-3 text-right font-mono text-slate-700">{formatUgx(r.transporterBilledUgx)}</td>
+                      <td className="px-4 py-3 text-right font-mono text-slate-700">
+                        {formatUgx(r.clearingCostUgx + r.handlingCostUgx + r.otherCostUgx)}
+                      </td>
+                      <td className={`px-4 py-3 text-right font-mono font-bold ${r.grossContributionUgx >= 0 ? 'text-emerald-700' : 'text-red-700'}`}>
+                        {formatUgx(r.grossContributionUgx)} ({r.grossMarginPct}%)
+                      </td>
+                      <td className={`px-4 py-3 text-right font-mono ${r.cashContributionUgx >= 0 ? 'text-slate-800' : 'text-amber-700'}`}>
+                        {formatUgx(r.cashContributionUgx)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+              </>
+            )}
           </SectionCard>
         )}
       </div>
 
-      {/* ── MODAL: ISSUE INVOICE ── */}
+      {/* Corporate Print Invoice Modal (Safe @media print — zero window.open/document.write) */}
       <Modal
-        open={showCreateInvoice}
-        onClose={() => setShowCreateInvoice(false)}
-        title="Issue Customer Invoice"
-        subtitle="Sequential invoice number is generated automatically from Company Settings."
+        open={Boolean(printInvoice)}
+        onClose={() => setPrintInvoice(null)}
+        title={`Invoice ${printInvoice?.invoiceNumber || ''}`}
+        wide
       >
-        <form onSubmit={handleCreateInvoice} className="space-y-4">
-          <FormField label="Shipment" required>
-            <select
-              required
-              value={invForm.shipmentId}
-              onChange={(e) => handleShipmentSelectForInvoice(e.target.value)}
-              className="bcl-input"
-            >
-              <option value="">Select shipment...</option>
-              {shipments.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.trackingNumber} — {s.originCity} → {s.destCity} ({s.shipperName})
-                </option>
-              ))}
-            </select>
-          </FormField>
+        {printInvoice && (
+          <div className="space-y-5 print-surface">
+            <div className="flex items-start justify-between border-b border-slate-200 pb-4 gap-4">
+              <div className="flex items-start gap-3">
+                <BrandMark logoUrl={branding.logoUrl} companyName={branding.companyName} size="lg" />
+                <div>
+                  <h2 className="font-display text-xl font-bold text-[#0B1A2E]">{branding.companyName}</h2>
+                  {companyMeta.address && <p className="text-xs text-slate-600 mt-1">{companyMeta.address}</p>}
+                  <p className="text-xs text-slate-500 mt-0.5 font-mono">
+                    {[companyMeta.phone, companyMeta.email, companyMeta.tin ? `TIN: ${companyMeta.tin}` : null].filter(Boolean).join(' · ') || 'Configure legal details in Settings'}
+                  </p>
+                </div>
+              </div>
+              <div className="text-right text-xs font-mono">
+                <p className="font-bold text-base text-slate-900">{printInvoice.invoiceNumber}</p>
+                <p className="text-slate-500">Issued: {formatDate(printInvoice.invoiceDate)}</p>
+                {printInvoice.dueDate && <p className="text-slate-500">Due: {formatDate(printInvoice.dueDate)}</p>}
+              </div>
+            </div>
 
-          <FormField label="Bill To Client" required>
-            <select
-              required
-              value={invForm.companyId}
-              onChange={(e) => setInvForm({ ...invForm, companyId: e.target.value })}
-              className="bcl-input"
-            >
-              <option value="">Select customer...</option>
-              {companies.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                </option>
-              ))}
-            </select>
-          </FormField>
+            <div className="grid grid-cols-2 gap-4 text-xs">
+              <div>
+                <p className="text-slate-500 uppercase font-semibold">Bill To</p>
+                <p className="font-bold text-slate-900 mt-1">{printInvoice.customerName}</p>
+                {printInvoice.customerAddress && <p className="text-slate-600">{printInvoice.customerAddress}</p>}
+                {printInvoice.customerTin && <p className="font-mono text-slate-600">TIN: {printInvoice.customerTin}</p>}
+              </div>
+              <div className="text-right">
+                <p className="text-slate-500 uppercase font-semibold">Shipment Reference</p>
+                <p className="font-mono font-bold text-slate-900 mt-1">{printInvoice.trackingNumber}</p>
+                <p className="text-slate-600">{printInvoice.originCity} → {printInvoice.destCity}</p>
+              </div>
+            </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            <FormField label="Freight Amount" required>
-              <input
-                type="number"
-                required
-                min="0"
-                step="any"
-                value={invForm.freightAmount}
-                onChange={(e) => setInvForm({ ...invForm, freightAmount: e.target.value })}
-                className="bcl-input font-mono"
-              />
-            </FormField>
-            <FormField label="Other / Handling Charges">
-              <input
-                type="number"
-                min="0"
-                step="any"
-                value={invForm.otherCharges}
-                onChange={(e) => setInvForm({ ...invForm, otherCharges: e.target.value })}
-                className="bcl-input font-mono"
-              />
-            </FormField>
-            <FormField label="VAT Rate (%)">
-              <input
-                type="number"
-                min="0"
-                max="50"
-                step="0.5"
-                value={invForm.vatRate}
-                onChange={(e) => setInvForm({ ...invForm, vatRate: e.target.value })}
-                className="bcl-input font-mono"
-              />
-            </FormField>
+            <table className="w-full text-left text-xs border border-slate-200">
+              <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
+                <tr>
+                  <th className="px-3 py-2">Description</th>
+                  <th className="px-3 py-2 text-right">Qty</th>
+                  <th className="px-3 py-2 text-right">Unit Price</th>
+                  <th className="px-3 py-2 text-right">Line Total</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {printInvoice.items.map((it) => (
+                  <tr key={it.id}>
+                    <td className="px-3 py-2">{it.description}</td>
+                    <td className="px-3 py-2 text-right font-mono">{it.quantity}</td>
+                    <td className="px-3 py-2 text-right font-mono">{formatMoney(it.unitPrice, printInvoice.currency)}</td>
+                    <td className="px-3 py-2 text-right font-mono font-semibold">{formatMoney(it.lineTotal, printInvoice.currency)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+
+            <div className="flex justify-end">
+              <dl className="w-64 space-y-1.5 text-xs font-mono">
+                <div className="flex justify-between"><dt className="text-slate-500">Subtotal</dt><dd>{formatMoney(printInvoice.subtotal, printInvoice.currency)}</dd></div>
+                {printInvoice.vatAmount > 0 && (
+                  <div className="flex justify-between"><dt className="text-slate-500">VAT ({printInvoice.vatRate}%)</dt><dd>{formatMoney(printInvoice.vatAmount, printInvoice.currency)}</dd></div>
+                )}
+                {printInvoice.creditNotesTotal > 0 && (
+                  <div className="flex justify-between text-amber-700"><dt>Credit Notes</dt><dd>-{formatMoney(printInvoice.creditNotesTotal, printInvoice.currency)}</dd></div>
+                )}
+                <div className="flex justify-between border-t border-slate-200 pt-1.5 font-bold text-slate-900">
+                  <dt>Total</dt><dd>{formatMoney(printInvoice.totalAmount, printInvoice.currency)}</dd>
+                </div>
+                <div className="flex justify-between text-emerald-700"><dt>Paid</dt><dd>{formatMoney(printInvoice.paidAmount, printInvoice.currency)}</dd></div>
+                <div className="flex justify-between font-bold text-amber-800"><dt>Balance Due</dt><dd>{formatMoney(printInvoice.balanceDue, printInvoice.currency)}</dd></div>
+              </dl>
+            </div>
+
+            {companyMeta.paymentInstructions && (
+              <div className="text-xs text-slate-600 border-t border-slate-200 pt-3">
+                <p className="font-semibold text-slate-800">Payment Instructions</p>
+                <p className="mt-0.5 whitespace-pre-wrap">{companyMeta.paymentInstructions}</p>
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 no-print pt-2">
+              <Button variant="secondary" onClick={() => setPrintInvoice(null)}>Close</Button>
+              <Button onClick={() => window.print()}><Printer size={14} /> Print / Save PDF</Button>
+            </div>
           </div>
+        )}
+      </Modal>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            <FormField label="Currency">
-              <select
-                value={invForm.currency}
-                onChange={(e) => setInvForm({ ...invForm, currency: e.target.value })}
-                className="bcl-input"
-              >
-                <option value="UGX">UGX</option>
-                <option value="USD">USD</option>
-                <option value="KES">KES</option>
-                <option value="TZS">TZS</option>
-                <option value="RWF">RWF</option>
+      {/* New Customer Invoice Modal */}
+      <Modal open={newArOpen} onClose={() => setNewArOpen(false)} title="Issue Customer Invoice (AR)" wide>
+        <form onSubmit={handleCreateArInvoice} className="space-y-4">
+          <FormField label="Shipment" required>
+            {shipments.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 px-3 py-2.5 text-xs text-slate-600 flex items-center justify-between gap-2">
+                <span>No shipments booked yet.</span>
+                <Link to="/shipments?new=1" onClick={() => setNewArOpen(false)} className="font-semibold text-[#0B1A2E] underline">
+                  Book your first cargo →
+                </Link>
+              </div>
+            ) : (
+              <select className="bcl-input" value={arShipmentId} onChange={(e) => setArShipmentId(e.target.value)} required>
+                <option value="">Select shipment...</option>
+                {shipments.map((s) => (
+                  <option key={s.id} value={s.id}>{s.trackingNumber} — {s.customerName} ({s.originCity} → {s.destCity})</option>
+                ))}
               </select>
+            )}
+          </FormField>
+          <div className="grid sm:grid-cols-5 gap-3">
+            <FormField label="Currency">
+              <select className="bcl-input" value={arCurrency} onChange={(e) => setArCurrency(e.target.value)}>
+                {CURRENCIES.map((c) => <option key={c} value={c}>{c}</option>)}
+              </select>
+            </FormField>
+            <FormField label="FX to UGX">
+              <input type="number" step="0.01" className="bcl-input font-mono" disabled={arCurrency === 'UGX'} value={arCurrency === 'UGX' ? '1' : arFx} onChange={(e) => setArFx(e.target.value)} />
+            </FormField>
+            <FormField label="VAT %">
+              <input type="number" step="0.1" className="bcl-input font-mono" value={arVat} onChange={(e) => setArVat(e.target.value)} />
             </FormField>
             <FormField label="Invoice Date" required>
-              <input
-                type="date"
-                required
-                value={invForm.invoiceDate}
-                onChange={(e) => setInvForm({ ...invForm, invoiceDate: e.target.value })}
-                className="bcl-input"
-              />
+              <input type="date" className="bcl-input font-mono" value={arDate} onChange={(e) => setArDate(e.target.value)} required />
             </FormField>
             <FormField label="Due Date">
-              <input
-                type="date"
-                value={invForm.dueDate}
-                onChange={(e) => setInvForm({ ...invForm, dueDate: e.target.value })}
-                className="bcl-input"
-              />
+              <input type="date" className="bcl-input font-mono" value={arDue} onChange={(e) => setArDue(e.target.value)} />
             </FormField>
           </div>
-
-          <div className="bg-slate-50 border border-slate-200 rounded-md p-3.5 text-xs space-y-1">
-            <div className="flex justify-between text-slate-600">
-              <span>Subtotal</span>
-              <span className="font-mono">{formatMoney(invSubtotal, invForm.currency)}</span>
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-slate-800">Line Items</span>
+              <Button type="button" size="sm" variant="secondary" onClick={() => setArItems([...arItems, { description: '', quantity: '1', unitPrice: '0' }])}>
+                <Plus size={12} /> Add Line
+              </Button>
             </div>
-            <div className="flex justify-between text-slate-600">
-              <span>VAT ({invForm.vatRate || 0}%)</span>
-              <span className="font-mono">{formatMoney(invVatAmt, invForm.currency)}</span>
-            </div>
-            <div className="flex justify-between font-semibold text-slate-900 pt-1.5 border-t border-slate-200 text-sm">
-              <span>Invoice Total</span>
-              <span className="font-mono">{formatMoney(invTotal, invForm.currency)}</span>
-            </div>
+            {arItems.map((it, idx) => (
+              <div key={idx} className="grid sm:grid-cols-12 gap-2 items-center">
+                <input
+                  className="bcl-input text-xs sm:col-span-7"
+                  placeholder="Charge description"
+                  value={it.description}
+                  onChange={(e) => { const next = [...arItems]; next[idx] = { ...it, description: e.target.value }; setArItems(next); }}
+                  required
+                />
+                <input
+                  type="number"
+                  className="bcl-input text-xs font-mono sm:col-span-2"
+                  value={it.quantity}
+                  onChange={(e) => { const next = [...arItems]; next[idx] = { ...it, quantity: e.target.value }; setArItems(next); }}
+                  required
+                />
+                <input
+                  type="number"
+                  step="0.01"
+                  className="bcl-input text-xs font-mono sm:col-span-2"
+                  value={it.unitPrice}
+                  onChange={(e) => { const next = [...arItems]; next[idx] = { ...it, unitPrice: e.target.value }; setArItems(next); }}
+                  required
+                />
+                <button
+                  type="button"
+                  onClick={() => arItems.length > 1 && setArItems(arItems.filter((_, i) => i !== idx))}
+                  className="text-red-600 hover:text-red-800 p-2 sm:col-span-1"
+                >
+                  <Trash2 size={14} />
+                </button>
+              </div>
+            ))}
           </div>
-
-          <FormField label="Invoice Notes">
-            <textarea
-              rows={2}
-              value={invForm.notes}
-              onChange={(e) => setInvForm({ ...invForm, notes: e.target.value })}
-              placeholder="Optional cargo reference, border clearance breakdown, or PO number"
-              className="bcl-input"
-            />
-          </FormField>
-
-          <div className="flex justify-end gap-2 pt-2">
-            <Button type="button" variant="secondary" onClick={() => setShowCreateInvoice(false)}>
-              Cancel
-            </Button>
-            <Button type="submit" disabled={submitting}>
-              {submitting ? 'Issuing...' : 'Issue Invoice'}
-            </Button>
+          <div className="flex justify-end gap-2">
+            <Button type="button" variant="secondary" onClick={() => setNewArOpen(false)}>Cancel</Button>
+            <Button type="submit">Issue Customer Invoice</Button>
           </div>
         </form>
       </Modal>
 
-      {/* ── MODAL: RECORD PAYMENT ── */}
-      <Modal
-        open={showRecordPayment}
-        onClose={() => setShowRecordPayment(false)}
-        title="Record Customer Payment"
-        subtitle="Supports partial or full settlements via Cash, Bank Transfer, Cheque, MTN Mobile Money, or Airtel Money."
-      >
-        <form onSubmit={handleRecordPayment} className="space-y-4">
-          <FormField label="Invoice" required>
-            <select
-              required
-              value={payForm.invoiceId}
-              onChange={(e) => {
-                const inv = invoices.find((i) => i.id === e.target.value);
-                setPayForm((prev) => ({
-                  ...prev,
-                  invoiceId: e.target.value,
-                  amount: inv ? String(inv.balanceDue) : prev.amount,
-                  currency: inv?.currency || prev.currency,
-                  payerName: inv?.companyName || prev.payerName,
-                }));
-              }}
-              className="bcl-input"
-            >
-              <option value="">Select open invoice...</option>
-              {invoices
-                .filter((i) => i.status !== 'CANCELLED' && i.balanceDue > 0)
-                .map((i) => (
-                  <option key={i.id} value={i.id}>
-                    {i.invoiceNumber} — {i.companyName} (Bal: {formatMoney(i.balanceDue, i.currency)})
-                  </option>
-                ))}
-            </select>
-          </FormField>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <FormField label="Amount Received" required>
-              <input
-                type="number"
-                required
-                min="1"
-                step="any"
-                value={payForm.amount}
-                onChange={(e) => setPayForm({ ...payForm, amount: e.target.value })}
-                className="bcl-input font-mono"
-              />
+      {/* Customer Receipt Modal */}
+      <Modal open={Boolean(payArTarget)} onClose={() => setPayArTarget(null)} title={`Record Customer Receipt · ${payArTarget?.invoiceNumber || ''}`}>
+        <form onSubmit={handleRecordArPayment} className="space-y-4">
+          <div className="grid sm:grid-cols-2 gap-3">
+            <FormField label={`Amount Received (${payArTarget?.currency || 'UGX'})`} required>
+              <input type="number" step="0.01" className="bcl-input font-mono" value={pAmount} onChange={(e) => setPAmount(e.target.value)} required />
+            </FormField>
+            <FormField label="Payment Method" required>
+              <select className="bcl-input" value={pMethod} onChange={(e) => setPMethod(e.target.value)}>
+                {PAYMENT_METHODS.map((m) => <option key={m} value={m}>{PAYMENT_METHOD_LABELS[m] || m}</option>)}
+              </select>
+            </FormField>
+          </div>
+          <div className="grid sm:grid-cols-2 gap-3">
+            <FormField label="Bank / MoMo Transaction Ref">
+              <input className="bcl-input font-mono" value={pRef} onChange={(e) => setPRef(e.target.value)} placeholder="Prevents duplicate entries" />
             </FormField>
             <FormField label="Payment Date" required>
-              <input
-                type="date"
-                required
-                value={payForm.paymentDate}
-                onChange={(e) => setPayForm({ ...payForm, paymentDate: e.target.value })}
-                className="bcl-input"
-              />
+              <input type="date" className="bcl-input font-mono" value={pDate} onChange={(e) => setPDate(e.target.value)} required />
             </FormField>
           </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <FormField label="Payment Channel" required>
-              <select
-                value={payForm.paymentMethod}
-                onChange={(e) => setPayForm({ ...payForm, paymentMethod: e.target.value })}
-                className="bcl-input"
-              >
-                {Object.entries(PAYMENT_METHOD_LABELS).map(([k, lbl]) => (
-                  <option key={k} value={k}>
-                    {lbl}
-                  </option>
-                ))}
-              </select>
-            </FormField>
-            <FormField label="Transaction / Receipt Reference" hint="Bank EFT ref, MTN MoMo ID, Airtel ID, or Cash voucher">
-              <input
-                type="text"
-                value={payForm.referenceNumber}
-                onChange={(e) => setPayForm({ ...payForm, referenceNumber: e.target.value })}
-                placeholder="e.g. MOMO-260320-88412"
-                className="bcl-input font-mono"
-              />
-            </FormField>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <FormField label="Payer Name">
-              <input
-                type="text"
-                value={payForm.payerName}
-                onChange={(e) => setPayForm({ ...payForm, payerName: e.target.value })}
-                className="bcl-input"
-              />
-            </FormField>
-            <FormField label="Payer Phone (+256)">
-              <input
-                type="text"
-                value={payForm.payerPhone}
-                onChange={(e) => setPayForm({ ...payForm, payerPhone: e.target.value })}
-                placeholder="+256 7XX XXX XXX"
-                className="bcl-input"
-              />
-            </FormField>
-          </div>
-
-          <FormField label="Reconciliation Notes">
-            <textarea
-              rows={2}
-              value={payForm.notes}
-              onChange={(e) => setPayForm({ ...payForm, notes: e.target.value })}
-              className="bcl-input"
-            />
-          </FormField>
-
-          <div className="flex justify-end gap-2 pt-2">
-            <Button type="button" variant="secondary" onClick={() => setShowRecordPayment(false)}>
-              Cancel
-            </Button>
-            <Button type="submit" disabled={submitting}>
-              {submitting ? 'Saving...' : 'Save Payment'}
-            </Button>
+          <div className="flex justify-end gap-2">
+            <Button type="button" variant="secondary" onClick={() => setPayArTarget(null)}>Cancel</Button>
+            <Button type="submit">Record &amp; Reconcile Receipt</Button>
           </div>
         </form>
       </Modal>
 
-      {/* ── MODAL: RECORD EXPENSE ── */}
-      <Modal
-        open={showCreateExpense}
-        onClose={() => setShowCreateExpense(false)}
-        title="Record Operating Expense"
-        subtitle="Link costs to a shipment, vehicle, or transporter to compute true net margins."
-      >
-        <form onSubmit={handleCreateExpense} className="space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <FormField label="Expense Category" required>
-              <select
-                value={expForm.category}
-                onChange={(e) => setExpForm({ ...expForm, category: e.target.value })}
-                className="bcl-input"
-              >
-                {Object.entries(EXPENSE_CATEGORY_LABELS).map(([k, lbl]) => (
-                  <option key={k} value={k}>
-                    {lbl}
-                  </option>
-                ))}
+      {/* Issue Credit Note Modal */}
+      <Modal open={Boolean(creditTarget)} onClose={() => setCreditTarget(null)} title={`Issue Credit Note · ${creditTarget?.invoiceNumber || ''}`}>
+        <form onSubmit={handleIssueCreditNote} className="space-y-4">
+          <FormField label={`Credit Amount (${creditTarget?.currency || 'UGX'})`} required>
+            <input type="number" step="0.01" className="bcl-input font-mono" value={cnAmount} onChange={(e) => setCnAmount(e.target.value)} required />
+          </FormField>
+          <FormField label="Reason for Credit Note" required>
+            <textarea className="bcl-input min-h-[80px]" value={cnReason} onChange={(e) => setCnReason(e.target.value)} required />
+          </FormField>
+          <div className="flex justify-end gap-2">
+            <Button type="button" variant="secondary" onClick={() => setCreditTarget(null)}>Cancel</Button>
+            <Button type="submit">Issue Credit Note</Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Log Transporter Bill Modal */}
+      <Modal open={newApOpen} onClose={() => setNewApOpen(false)} title="Log Transporter Supplier Invoice (AP)">
+        <form onSubmit={handleCreateApInvoice} className="space-y-4">
+          <FormField label="Supplier Invoice Number" required>
+            <input className="bcl-input font-mono" value={apNo} onChange={(e) => setApNo(e.target.value)} placeholder="e.g. EAH-2026-091" required />
+          </FormField>
+          <div className="grid sm:grid-cols-2 gap-3">
+            <FormField label="Transporter" required>
+              <select className="bcl-input" value={apTransporterId} onChange={(e) => setApTransporterId(e.target.value)} required>
+                {transporters.map((t) => <option key={t.id} value={t.id}>{t.businessName}</option>)}
               </select>
             </FormField>
-            <FormField label="Expense Date" required>
-              <input
-                type="date"
-                required
-                value={expForm.expenseDate}
-                onChange={(e) => setExpForm({ ...expForm, expenseDate: e.target.value })}
-                className="bcl-input"
-              />
+            <FormField label="Shipment" required>
+              <select className="bcl-input" value={apShipmentId} onChange={(e) => setApShipmentId(e.target.value)} required>
+                {shipments.map((s) => <option key={s.id} value={s.id}>{s.trackingNumber} — {s.originCity} → {s.destCity}</option>)}
+              </select>
             </FormField>
           </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div className="grid sm:grid-cols-4 gap-3">
             <FormField label="Amount" required>
-              <input
-                type="number"
-                required
-                min="1"
-                step="any"
-                value={expForm.amount}
-                onChange={(e) => setExpForm({ ...expForm, amount: e.target.value })}
-                className="bcl-input font-mono"
-              />
+              <input type="number" step="0.01" className="bcl-input font-mono" value={apAmount} onChange={(e) => setApAmount(e.target.value)} required />
             </FormField>
             <FormField label="Currency">
-              <select
-                value={expForm.currency}
-                onChange={(e) => setExpForm({ ...expForm, currency: e.target.value })}
-                className="bcl-input"
-              >
-                <option value="UGX">UGX</option>
-                <option value="USD">USD</option>
-                <option value="KES">KES</option>
-                <option value="TZS">TZS</option>
-                <option value="RWF">RWF</option>
+              <select className="bcl-input" value={apCurrency} onChange={(e) => setApCurrency(e.target.value)}>
+                {CURRENCIES.map((c) => <option key={c} value={c}>{c}</option>)}
               </select>
             </FormField>
-            <FormField label="Payment Method">
-              <select
-                value={expForm.paymentMethod}
-                onChange={(e) => setExpForm({ ...expForm, paymentMethod: e.target.value })}
-                className="bcl-input"
-              >
-                {Object.entries(PAYMENT_METHOD_LABELS).map(([k, lbl]) => (
-                  <option key={k} value={k}>
-                    {lbl}
-                  </option>
-                ))}
-              </select>
+            <FormField label="FX to UGX">
+              <input type="number" step="0.01" className="bcl-input font-mono" disabled={apCurrency === 'UGX'} value={apCurrency === 'UGX' ? '1' : apFx} onChange={(e) => setApFx(e.target.value)} />
+            </FormField>
+            <FormField label="Invoice Date" required>
+              <input type="date" className="bcl-input font-mono" value={apDate} onChange={(e) => setApDate(e.target.value)} required />
             </FormField>
           </div>
-
-          <FormField label="Description" required>
-            <input
-              type="text"
-              required
-              value={expForm.description}
-              onChange={(e) => setExpForm({ ...expForm, description: e.target.value })}
-              placeholder="e.g. Diesel refill at Jinja depot (420L) or Malaba border handling fee"
-              className="bcl-input"
-            />
-          </FormField>
-
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            <FormField label="Linked Shipment (Optional)">
-              <select
-                value={expForm.shipmentId}
-                onChange={(e) => setExpForm({ ...expForm, shipmentId: e.target.value })}
-                className="bcl-input"
-              >
-                <option value="">None</option>
-                {shipments.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.trackingNumber} ({s.originCity}→{s.destCity})
-                  </option>
-                ))}
-              </select>
-            </FormField>
-            <FormField label="Linked Vehicle (Optional)">
-              <select
-                value={expForm.vehicleId}
-                onChange={(e) => setExpForm({ ...expForm, vehicleId: e.target.value })}
-                className="bcl-input"
-              >
-                <option value="">None</option>
-                {vehicles.map((v) => (
-                  <option key={v.id} value={v.id}>
-                    {v.registrationNo}
-                  </option>
-                ))}
-              </select>
-            </FormField>
-            <FormField label="Transporter Payee (Optional)">
-              <select
-                value={expForm.transporterCompanyId}
-                onChange={(e) => setExpForm({ ...expForm, transporterCompanyId: e.target.value })}
-                className="bcl-input"
-              >
-                <option value="">None</option>
-                {companies
-                  .filter((c) => ['TRANSPORTER', 'BOTH', 'BROKER'].includes(c.type))
-                  .map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name}
-                    </option>
-                  ))}
-              </select>
-            </FormField>
-          </div>
-
-          <FormField label="Receipt / Mobile Money / Voucher Reference">
-            <input
-              type="text"
-              value={expForm.referenceNumber}
-              onChange={(e) => setExpForm({ ...expForm, referenceNumber: e.target.value })}
-              placeholder="Voucher or transaction ID"
-              className="bcl-input font-mono"
-            />
-          </FormField>
-
-          <div className="flex justify-end gap-2 pt-2">
-            <Button type="button" variant="secondary" onClick={() => setShowCreateExpense(false)}>
-              Cancel
-            </Button>
-            <Button type="submit" disabled={submitting}>
-              {submitting ? 'Saving...' : 'Save Expense'}
-            </Button>
+          <div className="flex justify-end gap-2">
+            <Button type="button" variant="secondary" onClick={() => setNewApOpen(false)}>Cancel</Button>
+            <Button type="submit">Log Supplier Invoice</Button>
           </div>
         </form>
       </Modal>
 
-      {/* ── SAFE REACT PRINTABLE INVOICE VIEW (Zero window.open / document.write) ── */}
-      {printInvoice && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 overflow-y-auto p-4 sm:p-8 print:static print:bg-white print:p-0">
-          <div className="max-w-3xl mx-auto bg-white rounded-lg border border-slate-200 shadow-2xl print-surface">
-            {/* Non-printable action bar */}
-            <div className="no-print flex items-center justify-between px-6 py-3.5 border-b border-slate-200 bg-slate-50 rounded-t-lg">
-              <div className="flex items-center gap-2 text-sm font-medium text-slate-700">
-                <FileText size={16} />
-                <span>Invoice Preview — {printInvoice.invoiceNumber}</span>
-              </div>
-              <div className="flex items-center gap-2">
-                <Button size="sm" onClick={() => window.print()}>
-                  <Printer size={14} />
-                  Print / Save PDF
-                </Button>
-                <Button size="sm" variant="secondary" onClick={() => setPrintInvoice(null)}>
-                  Close
-                </Button>
-              </div>
-            </div>
-
-            {/* Printable corporate invoice layout */}
-            <div className="p-8 space-y-6 text-slate-900">
-              <div className="flex items-start justify-between gap-6 border-b-2 border-[#0F2942] pb-6">
-                <div className="flex items-start gap-4">
-                  {settings.logoUrl ? (
-                    <img
-                      src={settings.logoUrl}
-                      alt={settings.companyName}
-                      referrerPolicy="no-referrer"
-                      className="w-16 h-16 object-contain border border-slate-200 rounded p-1"
-                    />
-                  ) : (
-                    <div className="w-14 h-14 rounded bg-[#0F2942] text-white font-display font-bold text-lg flex items-center justify-center shrink-0">
-                      BC
-                    </div>
-                  )}
-                  <div>
-                    <h2 className="font-display text-xl font-bold text-[#0F2942]">{settings.companyName}</h2>
-                    <div className="text-xs text-slate-600 space-y-0.5 mt-1">
-                      {settings.address && <p>{settings.address}</p>}
-                      {(settings.phone || settings.secondaryPhone) && (
-                        <p>Tel: {[settings.phone, settings.secondaryPhone].filter(Boolean).join(' / ')}</p>
-                      )}
-                      {(settings.email || settings.website) && (
-                        <p>{[settings.email, settings.website].filter(Boolean).join(' · ')}</p>
-                      )}
-                      {settings.registrationNo && <p>Reg. No: {settings.registrationNo}</p>}
-                      {settings.tin && <p>TIN: {settings.tin}</p>}
-                    </div>
-                  </div>
-                </div>
-                <div className="text-right">
-                  <p className="font-display text-2xl font-bold tracking-tight text-slate-900">INVOICE</p>
-                  <p className="font-mono text-sm font-semibold text-[#0F2942] mt-1">{printInvoice.invoiceNumber}</p>
-                  <div className="text-xs text-slate-600 mt-2 space-y-0.5">
-                    <p>Date: {formatDateEAT(printInvoice.invoiceDate)}</p>
-                    {printInvoice.dueDate && <p>Due Date: {formatDateEAT(printInvoice.dueDate)}</p>}
-                    <p>Status: {INVOICE_STATUS_META[printInvoice.status]?.label || printInvoice.status}</p>
-                  </div>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-6 text-xs">
-                <div className="space-y-1">
-                  <p className="font-semibold text-slate-500 uppercase tracking-wider">Bill To</p>
-                  <p className="text-sm font-semibold text-slate-900">{printInvoice.companyName}</p>
-                  {printInvoice.companyAddress && <p className="text-slate-600">{printInvoice.companyAddress}</p>}
-                  {printInvoice.companyPhone && <p className="text-slate-600">Tel: {printInvoice.companyPhone}</p>}
-                  {printInvoice.companyEmail && <p className="text-slate-600">{printInvoice.companyEmail}</p>}
-                  {printInvoice.companyTin && <p className="text-slate-600">TIN: {printInvoice.companyTin}</p>}
-                </div>
-                <div className="space-y-1 sm:text-right">
-                  <p className="font-semibold text-slate-500 uppercase tracking-wider">Shipment Reference</p>
-                  <p className="font-mono text-sm font-semibold text-slate-900">{printInvoice.trackingNumber}</p>
-                  <p className="text-slate-700">
-                    {printInvoice.originCity}, {printInvoice.originCountry} → {printInvoice.destCity},{' '}
-                    {printInvoice.destCountry}
-                  </p>
-                  <p className="text-slate-600">Shipment Ref: {printInvoice.shipmentNumber}</p>
-                  {printInvoice.waybillNo && <p className="text-slate-600">Waybill / B/L: {printInvoice.waybillNo}</p>}
-                </div>
-              </div>
-
-              {/* Line items table */}
-              <table className="w-full text-left border-collapse border border-slate-200 text-sm">
-                <thead>
-                  <tr className="bg-slate-100 text-xs font-semibold text-slate-700 border-b border-slate-200">
-                    <th className="px-4 py-2.5">Description</th>
-                    <th className="px-4 py-2.5 text-right">Amount ({printInvoice.currency})</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-200">
-                  <tr>
-                    <td className="px-4 py-3">
-                      <p className="font-medium text-slate-900">
-                        Freight &amp; Haulage Services ({printInvoice.originCity} → {printInvoice.destCity})
-                      </p>
-                      <p className="text-xs text-slate-500">Tracking: {printInvoice.trackingNumber}</p>
-                    </td>
-                    <td className="px-4 py-3 text-right font-mono">
-                      {formatMoney(printInvoice.freightAmount, printInvoice.currency)}
-                    </td>
-                  </tr>
-                  {Number(printInvoice.otherCharges) > 0 && (
-                    <tr>
-                      <td className="px-4 py-3 text-slate-800">Handling, Documentation &amp; Ancillary Charges</td>
-                      <td className="px-4 py-3 text-right font-mono">
-                        {formatMoney(printInvoice.otherCharges, printInvoice.currency)}
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
-
-              {/* Totals block */}
-              <div className="flex justify-end">
-                <div className="w-full sm:w-80 space-y-1.5 text-sm">
-                  <div className="flex justify-between text-slate-600">
-                    <span>Subtotal</span>
-                    <span className="font-mono">
-                      {formatMoney(
-                        Number(printInvoice.freightAmount) + Number(printInvoice.otherCharges),
-                        printInvoice.currency
-                      )}
-                    </span>
-                  </div>
-                  <div className="flex justify-between text-slate-600">
-                    <span>VAT ({printInvoice.vatRate}%)</span>
-                    <span className="font-mono">{formatMoney(printInvoice.vatAmount, printInvoice.currency)}</span>
-                  </div>
-                  <div className="flex justify-between font-bold text-slate-900 text-base pt-2 border-t border-slate-300">
-                    <span>Total Amount</span>
-                    <span className="font-mono">{formatMoney(printInvoice.totalAmount, printInvoice.currency)}</span>
-                  </div>
-                  <div className="flex justify-between text-emerald-700 text-xs">
-                    <span>Amount Paid</span>
-                    <span className="font-mono">{formatMoney(printInvoice.paidAmount, printInvoice.currency)}</span>
-                  </div>
-                  <div className="flex justify-between font-semibold text-slate-900 text-sm pt-1 border-t border-slate-200">
-                    <span>Balance Due</span>
-                    <span className="font-mono">{formatMoney(printInvoice.balanceDue, printInvoice.currency)}</span>
-                  </div>
-                </div>
-              </div>
-
-              {/* Payment history if any */}
-              {invoicePayments.length > 0 && (
-                <div className="pt-4 border-t border-slate-200">
-                  <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider mb-2">
-                    Recorded Settlements
-                  </p>
-                  <div className="space-y-1 text-xs">
-                    {invoicePayments.map((p) => (
-                      <div key={p.id} className="flex justify-between text-slate-700">
-                        <span>
-                          {formatDateEAT(p.paymentDate)} · {PAYMENT_METHOD_LABELS[p.paymentMethod] || p.paymentMethod}
-                          {p.referenceNumber ? ` (Ref: ${p.referenceNumber})` : ''}
-                        </span>
-                        <span className="font-mono font-medium">{formatMoney(p.amount, p.currency)}</span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {/* Payment instructions & terms from CompanySettings */}
-              {(settings.paymentInstructions || settings.invoiceTerms || printInvoice.notes) && (
-                <div className="pt-4 border-t border-slate-200 grid grid-cols-1 sm:grid-cols-2 gap-6 text-xs text-slate-600">
-                  {settings.paymentInstructions && (
-                    <div>
-                      <p className="font-semibold text-slate-800 mb-1">Payment Instructions</p>
-                      <p className="whitespace-pre-line">{settings.paymentInstructions}</p>
-                    </div>
-                  )}
-                  {(settings.invoiceTerms || printInvoice.notes) && (
-                    <div>
-                      <p className="font-semibold text-slate-800 mb-1">Terms &amp; Notes</p>
-                      {settings.invoiceTerms && <p className="whitespace-pre-line">{settings.invoiceTerms}</p>}
-                      {printInvoice.notes && <p className="mt-1 text-slate-700">{printInvoice.notes}</p>}
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
+      {/* Settle Transporter Invoice Modal */}
+      <Modal open={Boolean(payApTarget)} onClose={() => setPayApTarget(null)} title={`Settle Transporter Bill · ${payApTarget?.supplierInvoiceNo || ''}`}>
+        <form onSubmit={handleRecordApPayment} className="space-y-4">
+          <div className="grid sm:grid-cols-2 gap-3">
+            <FormField label={`Settlement Amount (${payApTarget?.currency || 'UGX'})`} required>
+              <input type="number" step="0.01" className="bcl-input font-mono" value={tpAmount} onChange={(e) => setTpAmount(e.target.value)} required />
+            </FormField>
+            <FormField label="Payment Method">
+              <select className="bcl-input" value={tpMethod} onChange={(e) => setTpMethod(e.target.value)}>
+                {PAYMENT_METHODS.map((m) => <option key={m} value={m}>{PAYMENT_METHOD_LABELS[m] || m}</option>)}
+              </select>
+            </FormField>
           </div>
-        </div>
-      )}
+          <div className="grid sm:grid-cols-2 gap-3">
+            <FormField label="Bank / MoMo Reference">
+              <input className="bcl-input font-mono" value={tpRef} onChange={(e) => setTpRef(e.target.value)} />
+            </FormField>
+            <FormField label="Payout Date" required>
+              <input type="date" className="bcl-input font-mono" value={tpDate} onChange={(e) => setTpDate(e.target.value)} required />
+            </FormField>
+          </div>
+          <div className="flex justify-end gap-2">
+            <Button type="button" variant="secondary" onClick={() => setPayApTarget(null)}>Cancel</Button>
+            <Button type="submit">Issue Settlement Voucher</Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Log Direct Expense Modal */}
+      <Modal open={newExpOpen} onClose={() => setNewExpOpen(false)} title="Log Direct Shipment Expense">
+        <form onSubmit={handleCreateExpense} className="space-y-4">
+          <div className="grid sm:grid-cols-2 gap-3">
+            <FormField label="Shipment" required>
+              {shipments.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 px-3 py-2.5 text-xs text-slate-600 flex items-center justify-between gap-2">
+                  <span>No shipments booked yet.</span>
+                  <Link to="/shipments?new=1" onClick={() => setNewExpOpen(false)} className="font-semibold text-[#0B1A2E] underline">
+                    Book cargo →
+                  </Link>
+                </div>
+              ) : (
+                <select className="bcl-input" value={exShipmentId} onChange={(e) => setExShipmentId(e.target.value)} required>
+                  <option value="">Select shipment...</option>
+                  {shipments.map((s) => <option key={s.id} value={s.id}>{s.trackingNumber} — {s.originCity} → {s.destCity}</option>)}
+                </select>
+              )}
+            </FormField>
+            <FormField label="Expense Category">
+              <select className="bcl-input" value={exCategory} onChange={(e) => setExCategory(e.target.value)}>
+                {Object.entries(EXPENSE_CATEGORY_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+              </select>
+            </FormField>
+          </div>
+          <div className="grid sm:grid-cols-2 gap-3">
+            <FormField label="Service Provider / Vendor">
+              <input className="bcl-input" value={exVendor} onChange={(e) => setExVendor(e.target.value)} placeholder="Clearing agent / Port / Warehouse" />
+            </FormField>
+            <FormField label="Date" required>
+              <input type="date" className="bcl-input font-mono" value={exDate} onChange={(e) => setExDate(e.target.value)} required />
+            </FormField>
+          </div>
+          <FormField label="Description" required>
+            <input className="bcl-input" value={exDesc} onChange={(e) => setExDesc(e.target.value)} required />
+          </FormField>
+          <div className="grid sm:grid-cols-4 gap-3">
+            <FormField label="Total Cost" required>
+              <input type="number" step="0.01" className="bcl-input font-mono" value={exAmount} onChange={(e) => setExAmount(e.target.value)} required />
+            </FormField>
+            <FormField label="Already Paid">
+              <input type="number" step="0.01" className="bcl-input font-mono" value={exPaid} onChange={(e) => setExPaid(e.target.value)} />
+            </FormField>
+            <FormField label="Currency">
+              <select className="bcl-input" value={exCurrency} onChange={(e) => setExCurrency(e.target.value)}>
+                {CURRENCIES.map((c) => <option key={c} value={c}>{c}</option>)}
+              </select>
+            </FormField>
+            <FormField label="FX to UGX">
+              <input type="number" step="0.01" className="bcl-input font-mono" disabled={exCurrency === 'UGX'} value={exCurrency === 'UGX' ? '1' : exFx} onChange={(e) => setExFx(e.target.value)} />
+            </FormField>
+          </div>
+          <div className="flex justify-end gap-2">
+            <Button type="button" variant="secondary" onClick={() => setNewExpOpen(false)}>Cancel</Button>
+            <Button type="submit">Record Expense</Button>
+          </div>
+        </form>
+      </Modal>
     </div>
   );
 }

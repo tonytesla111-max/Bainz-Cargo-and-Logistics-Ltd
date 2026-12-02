@@ -1,78 +1,238 @@
+import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
-import Layout from './components/Layout';
-import { AuthProvider, useAuth } from './context/AuthContext';
-import CompaniesRoutesPage from './pages/CompaniesRoutesPage';
-import DashboardPage from './pages/DashboardPage';
-import FinancePage from './pages/FinancePage';
-import FleetDriversPage from './pages/FleetDriversPage';
-import LoginPage from './pages/LoginPage';
-import PublicTrackingPage from './pages/PublicTrackingPage';
-import QuotationsPage from './pages/QuotationsPage';
-import ReportsAuditPage from './pages/ReportsAuditPage';
-import RfqPage from './pages/RfqPage';
-import SettingsUsersPage from './pages/SettingsUsersPage';
-import ShipmentDetailPage from './pages/ShipmentDetailPage';
-import ShipmentsPage from './pages/ShipmentsPage';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { Layout } from './components/Layout';
+import { ProductionAuthGate } from './components/ProductionAuthGate';
+import { OfflineIndicator } from './components/PwaControls';
+import { AuthProvider, useAuth, type UserRole } from './context/AuthContext';
 
-function RequireAuth({ children }: { children: React.ReactNode }) {
-  const { user, initializing } = useAuth();
-  if (initializing) {
-    return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center">
-        <div className="text-center space-y-2">
-          <div className="w-8 h-8 border-2 border-[#0F2942] border-t-transparent rounded-full animate-spin mx-auto" />
-          <p className="text-xs font-medium text-slate-500">Loading Bainz Cargo &amp; Logistics...</p>
-        </div>
-      </div>
-    );
-  }
-  if (!user) {
-    return <Navigate to="/login" replace />;
-  }
-  return <>{children}</>;
-}
+const ClearingAgencyPortalPage = lazy(() =>
+  import('./pages/ClearingAgencyPortalPage').then((m) => ({ default: m.ClearingAgencyPortalPage }))
+);
+const CustomerPortalPage = lazy(() =>
+  import('./pages/CustomerPortalPage').then((m) => ({ default: m.CustomerPortalPage }))
+);
+const CustomersQuotationsPage = lazy(() =>
+  import('./pages/CustomersQuotationsPage').then((m) => ({ default: m.CustomersQuotationsPage }))
+);
+const CustomsDocsPage = lazy(() => import('./pages/CustomsDocsPage').then((m) => ({ default: m.CustomsDocsPage })));
+const DashboardPage = lazy(() => import('./pages/DashboardPage').then((m) => ({ default: m.DashboardPage })));
+const DriverPortalPage = lazy(() => import('./pages/DriverPortalPage').then((m) => ({ default: m.DriverPortalPage })));
+const FinancePage = lazy(() => import('./pages/FinancePage').then((m) => ({ default: m.FinancePage })));
+const PublicTrackingPage = lazy(() =>
+  import('./pages/PublicTrackingPage').then((m) => ({ default: m.PublicTrackingPage }))
+);
+const ReportsAuditPage = lazy(() => import('./pages/ReportsAuditPage').then((m) => ({ default: m.ReportsAuditPage })));
+const SettingsUsersPage = lazy(() =>
+  import('./pages/SettingsUsersPage').then((m) => ({ default: m.SettingsUsersPage }))
+);
+const ShipmentDetailPage = lazy(() =>
+  import('./pages/ShipmentDetailPage').then((m) => ({ default: m.ShipmentDetailPage }))
+);
+const ShipmentsPage = lazy(() => import('./pages/ShipmentsPage').then((m) => ({ default: m.ShipmentsPage })));
+const TransporterPortalPage = lazy(() =>
+  import('./pages/TransporterPortalPage').then((m) => ({ default: m.TransporterPortalPage }))
+);
+const TransportersProcurementPage = lazy(() =>
+  import('./pages/TransportersProcurementPage').then((m) => ({ default: m.TransportersProcurementPage }))
+);
 
-function AppRoutes() {
+function RouteLoadingFallback() {
   return (
-    <Routes>
-      {/* Public unauthenticated customer tracking portal */}
-      <Route path="/track" element={<PublicTrackingPage />} />
-      <Route path="/track/:trackingNumber" element={<PublicTrackingPage />} />
-
-      {/* Hardened Login & First-Run Super Admin Setup */}
-      <Route path="/login" element={<LoginPage />} />
-
-      {/* Authenticated Operations Platform */}
-      <Route
-        element={
-          <RequireAuth>
-            <Layout />
-          </RequireAuth>
-        }
-      >
-        <Route path="/" element={<DashboardPage />} />
-        <Route path="/shipments" element={<ShipmentsPage />} />
-        <Route path="/shipments/:id" element={<ShipmentDetailPage />} />
-        <Route path="/quotations" element={<QuotationsPage />} />
-        <Route path="/rfq" element={<RfqPage />} />
-        <Route path="/fleet" element={<FleetDriversPage />} />
-        <Route path="/network" element={<CompaniesRoutesPage />} />
-        <Route path="/finance" element={<FinancePage />} />
-        <Route path="/reports" element={<ReportsAuditPage />} />
-        <Route path="/settings" element={<SettingsUsersPage />} />
-      </Route>
-
-      <Route path="*" element={<Navigate to="/" replace />} />
-    </Routes>
+    <div className="min-h-screen flex items-center justify-center bg-[#F3F6FA] text-sm text-slate-500">
+      Loading Bainz Cargo &amp; Logistics Platform...
+    </div>
   );
 }
 
+function RoleGuard({ roles, children, useInternalShell = true }: { roles: UserRole[]; children: ReactNode; useInternalShell?: boolean }) {
+  const { user, loading, allowDemoWorkspaces, refreshSession, getHomePath } = useAuth();
+  useEffect(() => {
+    if (!loading && !user && allowDemoWorkspaces) {
+      void refreshSession();
+    }
+  }, [loading, user, allowDemoWorkspaces, refreshSession]);
+
+  if (loading || (!user && allowDemoWorkspaces)) {
+    return <RouteLoadingFallback />;
+  }
+  if (!user) {
+    return <ProductionAuthGate />;
+  }
+  if (!roles.includes(user.role)) return <Navigate to={getHomePath(user.role)} replace />;
+  return useInternalShell ? <Layout>{children}</Layout> : <>{children}</>;
+}
+
+function CatchAllRedirect() {
+  const { user, loading, allowDemoWorkspaces, refreshSession, getHomePath } = useAuth();
+  useEffect(() => {
+    if (!loading && !user && allowDemoWorkspaces) {
+      void refreshSession();
+    }
+  }, [loading, user, allowDemoWorkspaces, refreshSession]);
+
+  if (loading || (!user && allowDemoWorkspaces)) return <RouteLoadingFallback />;
+  if (!user) return <ProductionAuthGate />;
+  return <Navigate to={getHomePath(user.role)} replace />;
+}
+
 export default function App() {
+  const [quotaExceeded, setQuotaExceeded] = useState(false);
+
+  useEffect(() => {
+    const onQuotaExceeded = () => setQuotaExceeded(true);
+    window.addEventListener('gmp-quota-exceeded', onQuotaExceeded);
+    return () => window.removeEventListener('gmp-quota-exceeded', onQuotaExceeded);
+  }, []);
+
   return (
-    <BrowserRouter>
+    <ErrorBoundary>
       <AuthProvider>
-        <AppRoutes />
+        <BrowserRouter>
+          {quotaExceeded && (
+            <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm">
+              <span>
+                Google Maps Platform quota reached. If you are the app owner, visit{' '}
+                <a
+                  href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="underline font-semibold text-amber-950 hover:text-amber-800"
+                >
+                  maps developer site
+                </a>{' '}
+                for instructions to update your account.
+              </span>
+            </div>
+          )}
+          <OfflineIndicator />
+          <Suspense fallback={<RouteLoadingFallback />}>
+            <Routes>
+              {/* Public Cargo Tracking */}
+              <Route path="/track" element={<PublicTrackingPage />} />
+              <Route path="/login" element={<CatchAllRedirect />} />
+
+              {/* Dedicated Simplified Partner & Customer Portals */}
+              <Route
+                path="/customer/*"
+                element={
+                  <RoleGuard roles={['CUSTOMER']} useInternalShell={false}>
+                    <CustomerPortalPage />
+                  </RoleGuard>
+                }
+              />
+              <Route
+                path="/transporter/*"
+                element={
+                  <RoleGuard roles={['TRANSPORTER_ADMIN']} useInternalShell={false}>
+                    <TransporterPortalPage />
+                  </RoleGuard>
+                }
+              />
+              <Route
+                path="/agency/*"
+                element={
+                  <RoleGuard roles={['CLEARING_AGENT']} useInternalShell={false}>
+                    <ClearingAgencyPortalPage />
+                  </RoleGuard>
+                }
+              />
+              <Route
+                path="/driver/*"
+                element={
+                  <RoleGuard roles={['DRIVER']} useInternalShell={false}>
+                    <DriverPortalPage />
+                  </RoleGuard>
+                }
+              />
+
+              {/* Internal Operations Control & Management Routes */}
+              <Route
+                path="/"
+                element={
+                  <RoleGuard roles={['SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE']}>
+                    <DashboardPage />
+                  </RoleGuard>
+                }
+              />
+              <Route
+                path="/shipments"
+                element={
+                  <RoleGuard roles={['SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE', 'CLEARING_AGENT']}>
+                    <ShipmentsPage />
+                  </RoleGuard>
+                }
+              />
+              <Route
+                path="/shipments/:id"
+                element={
+                  <RoleGuard roles={['SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE', 'CLEARING_AGENT']}>
+                    <ShipmentDetailPage />
+                  </RoleGuard>
+                }
+              />
+              <Route
+                path="/procurement"
+                element={
+                  <RoleGuard roles={['SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE']}>
+                    <TransportersProcurementPage />
+                  </RoleGuard>
+                }
+              />
+              <Route
+                path="/customs"
+                element={
+                  <RoleGuard roles={['SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE', 'CLEARING_AGENT']}>
+                    <CustomsDocsPage />
+                  </RoleGuard>
+                }
+              />
+              <Route
+                path="/finance"
+                element={
+                  <RoleGuard roles={['SUPER_ADMIN', 'MANAGEMENT', 'FINANCE', 'OPERATIONS']}>
+                    <FinancePage />
+                  </RoleGuard>
+                }
+              />
+              <Route
+                path="/customers"
+                element={
+                  <RoleGuard roles={['SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE']}>
+                    <CustomersQuotationsPage />
+                  </RoleGuard>
+                }
+              />
+              <Route
+                path="/reports"
+                element={
+                  <RoleGuard roles={['SUPER_ADMIN', 'MANAGEMENT', 'FINANCE']}>
+                    <ReportsAuditPage />
+                  </RoleGuard>
+                }
+              />
+              <Route
+                path="/settings"
+                element={
+                  <RoleGuard roles={['SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE', 'CLEARING_AGENT']}>
+                    <SettingsUsersPage />
+                  </RoleGuard>
+                }
+              />
+              <Route
+                path="/profile"
+                element={
+                  <RoleGuard roles={['SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE', 'CLEARING_AGENT']}>
+                    <SettingsUsersPage />
+                  </RoleGuard>
+                }
+              />
+
+              <Route path="*" element={<CatchAllRedirect />} />
+            </Routes>
+          </Suspense>
+        </BrowserRouter>
       </AuthProvider>
-    </BrowserRouter>
+    </ErrorBoundary>
   );
 }
