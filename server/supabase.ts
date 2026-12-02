@@ -531,6 +531,57 @@ const SYNC_TABLE_ORDER = [
   'audit_logs',
 ] as const;
 
+export async function hydrateSqliteFromSupabase(sqliteDb: Database.Database): Promise<{
+  ok: boolean;
+  restoredTables: number;
+  restoredRows: number;
+  errors: Array<{ table: string; error: string }>;
+}> {
+  const admin = getSupabaseAdminClient();
+  if (!admin) {
+    return { ok: false, restoredTables: 0, restoredRows: 0, errors: [{ table: 'system', error: 'SUPABASE_SERVICE_ROLE_KEY is not configured.' }] };
+  }
+
+  let restoredTables = 0;
+  let restoredRows = 0;
+  const errors: Array<{ table: string; error: string }> = [];
+
+  for (const table of SYNC_TABLE_ORDER) {
+    try {
+      let offset = 0;
+      let tableRows = 0;
+      while (true) {
+        const { data, error } = await admin.from(table).select('*').range(offset, offset + 499);
+        if (error) throw error;
+        const rows = (data || []) as Array<Record<string, unknown>>;
+        if (rows.length === 0) break;
+
+        for (const row of rows) {
+          const columns = Object.keys(row);
+          if (columns.length === 0) continue;
+          const columnSql = columns.map((column) => `"${column.replace(/"/g, '""')}"`).join(', ');
+          const placeholders = columns.map(() => '?').join(', ');
+          const values = columns.map((column) => {
+            const value = row[column];
+            return value !== null && typeof value === 'object' ? JSON.stringify(value) : value;
+          });
+          sqliteDb.prepare(`INSERT OR REPLACE INTO ${table} (${columnSql}) VALUES (${placeholders})`).run(...values);
+          tableRows++;
+        }
+
+        offset += rows.length;
+        if (rows.length < 500) break;
+      }
+      restoredTables++;
+      restoredRows += tableRows;
+    } catch (error) {
+      errors.push({ table, error: error instanceof Error ? error.message : 'Supabase restore failed' });
+    }
+  }
+
+  return { ok: errors.length === 0, restoredTables, restoredRows, errors };
+}
+
 export async function syncAllSqliteToSupabase(sqliteDb: Database.Database): Promise<{
   ok: boolean;
   syncedTables: number;
