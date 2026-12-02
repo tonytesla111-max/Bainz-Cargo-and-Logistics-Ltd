@@ -42,8 +42,9 @@ const TransportersProcurementPage = lazy(() =>
 
 function RouteLoadingFallback() {
   return (
-    <div className="min-h-screen flex items-center justify-center bg-[#F3F6FA] text-sm text-slate-500">
-      Loading Bainz Cargo &amp; Logistics Platform...
+    <div role="status" aria-live="polite" className="min-h-screen flex flex-col items-center justify-center gap-3 bg-[#F3F6FA] text-sm text-slate-500">
+      <span className="h-8 w-8 rounded-full border-[3px] border-slate-200 border-t-[#FF6B00] animate-spin" />
+      <span className="font-medium">Loading Bainz Cargo...</span>
     </div>
   );
 }
