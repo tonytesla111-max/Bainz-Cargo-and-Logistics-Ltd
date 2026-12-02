@@ -1,0 +1,15 @@
+
+# Bainz Cargo & Logistics Ltd
+
+User-agent: *
+Allow: /
+
+Disallow: /admin/
+Disallow: /dashboard/
+Disallow: /api/
+Disallow: /account/
+Disallow: /private/
+Disallow: /login/
+Disallow: /signup/
+
+Sitemap: https://bainzcargo.vercel.app/sitemap.xml
