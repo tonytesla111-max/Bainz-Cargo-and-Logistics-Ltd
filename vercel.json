@@ -2,6 +2,7 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "routes": [
     { "handle": "rewrite" },
+    { "src": "^/api/procurement/quotations$", "dest": "/api/auth/dispatcher?__target=/api/procurement/quotations" },
     { "src": "^/api/procurement/(.*)$", "dest": "/api/auth/dispatcher?__target=/api/procurement/$1" },
     { "src": "^/api/finance/(.*)$", "dest": "/api/auth/dispatcher?__target=/api/finance/$1" },
     { "src": "^/api/customs/(.*)$", "dest": "/api/auth/dispatcher?__target=/api/customs/$1" },
