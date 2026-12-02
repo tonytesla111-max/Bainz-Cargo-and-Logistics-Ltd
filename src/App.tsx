@@ -34,6 +34,20 @@ const TransportersProcurementPage = lazy(() =>
   import('./pages/TransportersProcurementPage').then((m) => ({ default: m.TransportersProcurementPage }))
 );
 
+function StartupScreen() {
+  return (
+    <main className="min-h-screen bg-[#F3F6FA] flex items-center justify-center p-6" role="status" aria-live="polite">
+      <div className="flex flex-col items-center gap-4 text-center">
+        <div className="h-10 w-10 rounded-full border-[3px] border-[#D7DFE9] border-t-[#FF6B00] animate-spin" />
+        <div>
+          <p className="text-sm font-semibold text-[#0B1A2E]">Bainz Cargo &amp; Logistics</p>
+          <p className="mt-1 text-xs text-slate-500">Preparing your workspace…</p>
+        </div>
+      </div>
+    </main>
+  );
+}
+
 function RoleGuard({ roles, children, useInternalShell = true }: { roles: UserRole[]; children: ReactNode; useInternalShell?: boolean }) {
   const { user, loading, allowDemoWorkspaces, refreshSession, getHomePath } = useAuth();
   useEffect(() => {
@@ -42,7 +56,7 @@ function RoleGuard({ roles, children, useInternalShell = true }: { roles: UserRo
     }
   }, [loading, user, allowDemoWorkspaces, refreshSession]);
 
-  if (loading || (!user && allowDemoWorkspaces)) return null;
+  if (loading || (!user && allowDemoWorkspaces)) return <StartupScreen />;
   if (!user) return <ProductionAuthGate />;
   if (!roles.includes(user.role)) return <Navigate to={getHomePath(user.role)} replace />;
   return useInternalShell ? <Layout>{children}</Layout> : <>{children}</>;
@@ -56,7 +70,7 @@ function CatchAllRedirect() {
     }
   }, [loading, user, allowDemoWorkspaces, refreshSession]);
 
-  if (loading || (!user && allowDemoWorkspaces)) return null;
+  if (loading || (!user && allowDemoWorkspaces)) return <StartupScreen />;
   if (!user) return <ProductionAuthGate />;
   return <Navigate to={getHomePath(user.role)} replace />;
 }
@@ -91,7 +105,7 @@ export default function App() {
             </div>
           )}
           <OfflineIndicator />
-          <Suspense fallback={null}>
+          <Suspense fallback={<StartupScreen />}>
             <Routes>
               {/* Public Cargo Tracking & Supabase OAuth Callback */}
               <Route path="/track" element={<PublicTrackingPage />} />
