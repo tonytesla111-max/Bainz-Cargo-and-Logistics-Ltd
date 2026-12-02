@@ -9,7 +9,7 @@ import { Server as SocketIOServer } from 'socket.io';
 import { fileURLToPath } from 'url';
 import { config } from './server/config.ts';
 import { db, initializeDatabase } from './server/db.ts';
-import { ensureSupabaseBuckets, getSupabasePublicConfig } from './server/supabase.ts';
+import { ensureSupabaseBuckets, getSupabasePublicConfig, hydrateSqliteFromSupabase, syncAllSqliteToSupabase } from './server/supabase.ts';
 import { apiLimiter, canUserAccessShipment, type AuthenticatedUser } from './server/middleware/auth.ts';
 import authRoutes from './server/routes/auth.ts';
 import customsRoutes from './server/routes/customs.ts';
@@ -36,6 +36,10 @@ function extractCookieToken(cookieHeader: string | undefined): string | undefine
 
 export async function createApp(options: { attachVite?: boolean } = {}) {
   initializeDatabase();
+  const hydration = await hydrateSqliteFromSupabase(db);
+  if (!hydration.ok) {
+    console.error('[supabase] Startup restore was incomplete:', hydration.errors);
+  }
   if (config.providers.supabaseStorageConfigured) {
     void ensureSupabaseBuckets();
   }
@@ -114,6 +118,35 @@ export async function createApp(options: { attachVite?: boolean } = {}) {
   app.use(express.json({ limit: '4mb' }));
   app.use(express.urlencoded({ extended: true, limit: '4mb' }));
   app.use('/api', apiLimiter);
+
+  // Persist successful API mutations to Supabase before returning the response.
+  // This prevents Vercel's ephemeral /tmp SQLite database from being the only copy.
+  app.use('/api', (req: Request, res: Response, next: NextFunction) => {
+    if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) {
+      next();
+      return;
+    }
+    const sendJson = res.json.bind(res);
+    let persisted = false;
+    res.json = ((body: unknown) => {
+      if (persisted || res.statusCode >= 400) {
+        return sendJson(body);
+      }
+      persisted = true;
+      void syncAllSqliteToSupabase(db)
+        .then((report) => {
+          if (!report.ok) {
+            console.error('[supabase] Mutation persistence incomplete:', report.errors);
+          }
+        })
+        .catch((error) => {
+          console.error('[supabase] Mutation persistence failed:', error);
+        })
+        .finally(() => sendJson(body));
+      return res;
+    }) as Response['json'];
+    next();
+  });
 
   // Health endpoint
   app.get('/api/health', (_req: Request, res: Response) => {
