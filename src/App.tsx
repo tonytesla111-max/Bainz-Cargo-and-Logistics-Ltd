@@ -15,9 +15,7 @@ const ClearingAgencyPortalPage = lazy(() =>
 const CustomerPortalPage = lazy(() =>
   import('./pages/CustomerPortalPage').then((m) => ({ default: m.CustomerPortalPage }))
 );
-const CustomersQuotationsPage = lazy(() =>
-  import('./pages/CustomersQuotationsPage').then((m) => ({ default: m.CustomersQuotationsPage }))
-);
+const CustomersQuotationsPage = lazy(() => import('./pages/CustomersQuotationsPage').then((m) => ({ default: m.CustomersQuotationsPage })));
 const CustomsDocsPage = lazy(() => import('./pages/CustomsDocsPage').then((m) => ({ default: m.CustomsDocsPage })));
 const DashboardPage = lazy(() => import('./pages/DashboardPage').then((m) => ({ default: m.DashboardPage })));
 const DriverPortalPage = lazy(() => import('./pages/DriverPortalPage').then((m) => ({ default: m.DriverPortalPage })));
@@ -26,12 +24,8 @@ const PublicTrackingPage = lazy(() =>
   import('./pages/PublicTrackingPage').then((m) => ({ default: m.PublicTrackingPage }))
 );
 const ReportsAuditPage = lazy(() => import('./pages/ReportsAuditPage').then((m) => ({ default: m.ReportsAuditPage })));
-const SettingsUsersPage = lazy(() =>
-  import('./pages/SettingsUsersPage').then((m) => ({ default: m.SettingsUsersPage }))
-);
-const ShipmentDetailPage = lazy(() =>
-  import('./pages/ShipmentDetailPage').then((m) => ({ default: m.ShipmentDetailPage }))
-);
+const SettingsUsersPage = lazy(() => import('./pages/SettingsUsersPage').then((m) => ({ default: m.SettingsUsersPage })));
+const ShipmentDetailPage = lazy(() => import('./pages/ShipmentDetailPage').then((m) => ({ default: m.ShipmentDetailPage })));
 const ShipmentsPage = lazy(() => import('./pages/ShipmentsPage').then((m) => ({ default: m.ShipmentsPage })));
 const TransporterPortalPage = lazy(() =>
   import('./pages/TransporterPortalPage').then((m) => ({ default: m.TransporterPortalPage }))
@@ -39,15 +33,6 @@ const TransporterPortalPage = lazy(() =>
 const TransportersProcurementPage = lazy(() =>
   import('./pages/TransportersProcurementPage').then((m) => ({ default: m.TransportersProcurementPage }))
 );
-
-function RouteLoadingFallback() {
-  return (
-    <div role="status" aria-live="polite" className="min-h-screen flex flex-col items-center justify-center gap-3 bg-[#F3F6FA] text-sm text-slate-500">
-      <span className="h-8 w-8 rounded-full border-[3px] border-slate-200 border-t-[#FF6B00] animate-spin" />
-      <span className="font-medium">Loading Bainz Cargo...</span>
-    </div>
-  );
-}
 
 function RoleGuard({ roles, children, useInternalShell = true }: { roles: UserRole[]; children: ReactNode; useInternalShell?: boolean }) {
   const { user, loading, allowDemoWorkspaces, refreshSession, getHomePath } = useAuth();
@@ -57,12 +42,8 @@ function RoleGuard({ roles, children, useInternalShell = true }: { roles: UserRo
     }
   }, [loading, user, allowDemoWorkspaces, refreshSession]);
 
-  if (loading || (!user && allowDemoWorkspaces)) {
-    return <RouteLoadingFallback />;
-  }
-  if (!user) {
-    return <ProductionAuthGate />;
-  }
+  if (loading || (!user && allowDemoWorkspaces)) return null;
+  if (!user) return <ProductionAuthGate />;
   if (!roles.includes(user.role)) return <Navigate to={getHomePath(user.role)} replace />;
   return useInternalShell ? <Layout>{children}</Layout> : <>{children}</>;
 }
@@ -75,7 +56,7 @@ function CatchAllRedirect() {
     }
   }, [loading, user, allowDemoWorkspaces, refreshSession]);
 
-  if (loading || (!user && allowDemoWorkspaces)) return <RouteLoadingFallback />;
+  if (loading || (!user && allowDemoWorkspaces)) return null;
   if (!user) return <ProductionAuthGate />;
   return <Navigate to={getHomePath(user.role)} replace />;
 }
@@ -110,7 +91,7 @@ export default function App() {
             </div>
           )}
           <OfflineIndicator />
-          <Suspense fallback={<RouteLoadingFallback />}>
+          <Suspense fallback={null}>
             <Routes>
               {/* Public Cargo Tracking & Supabase OAuth Callback */}
               <Route path="/track" element={<PublicTrackingPage />} />
