@@ -233,13 +233,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const refreshSession = useCallback(async () => {
     try {
-      const status = await api.get<{
-        needsSetup?: boolean;
-        allowDemoWorkspaces?: boolean;
-        branding?: BrandingInfo;
-        providers?: ProviderStatus;
-        supabase?: SupabaseClientConfig;
-      }>('/auth/status');
+      // Fetch public runtime configuration and the current cookie session together.
+      // Previously the session check waited for configuration and demo workspace queries.
+      const [status, session] = await Promise.all([
+        api.get<{
+          needsSetup?: boolean;
+          allowDemoWorkspaces?: boolean;
+          branding?: BrandingInfo;
+          providers?: ProviderStatus;
+          supabase?: SupabaseClientConfig;
+        }>('/auth/status'),
+        api.get<AuthUser>('/auth/me').then((value) => ({ value, error: false as const }))
+          .catch(() => ({ value: null, error: true as const })),
+      ]);
 
       if (status.branding) setBranding(status.branding);
       if (status.providers) setProviders(status.providers);
@@ -249,17 +255,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setAllowDemoWorkspaces(demoAllowed);
       setNeedsSetup(setupRequired);
 
+      // A valid existing session can enter immediately. Workspace choices load
+      // in the background so they never delay the first screen.
+      if (!session.error && session.value) {
+        setUser(session.value);
+        if (demoAllowed) void loadWorkspaces();
+        else setWorkspaces([]);
+        return;
+      }
+      setStoredToken(null);
       const wsList = demoAllowed ? await loadWorkspaces() : [];
       if (!demoAllowed) setWorkspaces([]);
-
-      // 1. Check existing HttpOnly cookie session or in-memory bearer token
-      try {
-        const me = await api.get<AuthUser>('/auth/me');
-        setUser(me);
-        return;
-      } catch {
-        setStoredToken(null);
-      }
 
       // 2. If a Supabase browser session is active, exchange its access token for a verified Bainz RBAC session
       if (status.supabase?.configured) {
