@@ -13,6 +13,13 @@ import {
 } from '../config.ts';
 import { db, newId } from '../db.ts';
 import { authenticate, authorize, uploadLimiter, type AuthedRequest } from '../middleware/auth.ts';
+import {
+  SUPABASE_BUCKETS,
+  createSupabaseAuthUserIfConfigured,
+  downloadFromSupabaseBucket,
+  mirrorRowToSupabase,
+  uploadToSupabaseBucket,
+} from '../supabase.ts';
 import { dispatchNotification } from '../utils/notifications.ts';
 import {
   getClientIp,
@@ -97,8 +104,10 @@ router.post('/customers', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT', '
     d.registrationNo || null, d.address || null, d.city || null, d.country, d.billingCurrency,
     d.paymentTermsDays, d.notes || null
   );
+  const created = db.prepare('SELECT * FROM customers WHERE id = ?').get(id) as Record<string, unknown>;
+  void mirrorRowToSupabase('customers', created);
   logAudit({ userId: req.user!.id, action: 'CREATE_CUSTOMER', entity: 'Customer', entityId: id, ipAddress: getClientIp(req), metadata: { companyName: d.companyName } });
-  res.status(201).json(db.prepare('SELECT * FROM customers WHERE id = ?').get(id));
+  res.status(201).json(created);
 });
 
 router.put('/customers/:id', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS'), (req: AuthedRequest, res: Response) => {
@@ -119,8 +128,10 @@ router.put('/customers/:id', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT'
       req.params.id
     );
   }
+  const updated = db.prepare('SELECT * FROM customers WHERE id = ?').get(req.params.id) as Record<string, unknown>;
+  void mirrorRowToSupabase('customers', updated);
   logAudit({ userId: req.user!.id, action: 'UPDATE_CUSTOMER', entity: 'Customer', entityId: req.params.id, ipAddress: getClientIp(req) });
-  res.json(db.prepare('SELECT * FROM customers WHERE id = ?').get(req.params.id));
+  res.json(updated);
 });
 
 // ── INDEPENDENT TRANSPORTERS & COMPLIANCE VERIFICATION GATE ──────────────────
@@ -204,8 +215,10 @@ router.post('/transporters', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT'
     d.pricingNotes || null, d.bankName || null, d.bankAccountName || null, d.bankAccountNo || null,
     d.mobileMoneyNumber || null, d.mobileMoneyProvider || null, d.tin || null, d.registrationNo || null
   );
+  const createdTrn = db.prepare('SELECT * FROM transporters WHERE id = ?').get(id) as Record<string, unknown>;
+  void mirrorRowToSupabase('transporters', createdTrn);
   logAudit({ userId: req.user!.id, action: 'CREATE_TRANSPORTER', entity: 'Transporter', entityId: id, ipAddress: getClientIp(req), metadata: { businessName: d.businessName } });
-  res.status(201).json(db.prepare('SELECT * FROM transporters WHERE id = ?').get(id));
+  res.status(201).json(createdTrn);
 });
 
 router.put('/transporters/:id', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'TRANSPORTER_ADMIN'), (req: AuthedRequest, res: Response) => {
@@ -230,8 +243,10 @@ router.put('/transporters/:id', authenticate, authorize('SUPER_ADMIN', 'MANAGEME
       req.params.id
     );
   }
+  const updatedTrn = db.prepare('SELECT * FROM transporters WHERE id = ?').get(req.params.id) as Record<string, unknown>;
+  void mirrorRowToSupabase('transporters', updatedTrn);
   logAudit({ userId: req.user!.id, action: 'UPDATE_TRANSPORTER', entity: 'Transporter', entityId: req.params.id, ipAddress: getClientIp(req) });
-  res.json(db.prepare('SELECT * FROM transporters WHERE id = ?').get(req.params.id));
+  res.json(updatedTrn);
 });
 
 // PATCH /api/transporters/:id/verify — Management/Super Admin Compliance Verification Gate
@@ -257,6 +272,9 @@ router.patch('/transporters/:id/verify', authenticate, authorize('SUPER_ADMIN', 
     WHERE id = ?
   `).run(parsed.data.verificationStatus, parsed.data.verificationNotes || null, req.user!.id, verifiedAt, req.params.id);
 
+  const verifiedTrn = db.prepare('SELECT * FROM transporters WHERE id = ?').get(req.params.id) as Record<string, unknown>;
+  void mirrorRowToSupabase('transporters', verifiedTrn);
+
   logAudit({ userId: req.user!.id, action: 'VERIFY_TRANSPORTER', entity: 'Transporter', entityId: req.params.id, ipAddress: getClientIp(req), metadata: parsed.data });
   dispatchNotification({
     eventType: 'TRANSPORTER_ASSIGNMENT',
@@ -267,7 +285,7 @@ router.patch('/transporters/:id/verify', authenticate, authorize('SUPER_ADMIN', 
     transporterId: req.params.id,
   });
 
-  res.json(db.prepare('SELECT * FROM transporters WHERE id = ?').get(req.params.id));
+  res.json(verifiedTrn);
 });
 
 // Transporter Compliance Documents
@@ -292,7 +310,7 @@ router.post(
   authorize('SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'TRANSPORTER_ADMIN'),
   uploadLimiter,
   uploadTrnDoc.single('file'),
-  (req: AuthedRequest, res: Response) => {
+  async (req: AuthedRequest, res: Response) => {
     if (req.user!.role === 'TRANSPORTER_ADMIN' && req.user!.transporterId !== req.params.id) {
       if (req.file) fs.unlink(req.file.path, () => {});
       res.status(403).json({ message: 'Access denied' });
@@ -326,40 +344,59 @@ router.post(
       return;
     }
     const id = newId();
+    const detectedMime = magic.detectedMime || req.file.mimetype;
+    const storagePath = `transporters/${req.params.id}/${req.file.filename}`;
+    const uploadRes = await uploadToSupabaseBucket({
+      bucket: SUPABASE_BUCKETS.transporterDocuments,
+      storagePath,
+      localFilePath: req.file.path,
+      contentType: detectedMime,
+    });
+
     db.prepare(`
-      INSERT INTO transporter_documents (id, transporterId, docType, title, documentNumber, fileName, originalName, mimeType, sizeBytes, expiryDate, notes, uploadedById)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO transporter_documents (id, transporterId, docType, title, documentNumber, fileName, originalName, mimeType, sizeBytes, storageBucket, storagePath, expiryDate, notes, uploadedById)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       id, req.params.id, parsed.data.docType, parsed.data.title, parsed.data.documentNumber || null,
-      req.file.filename, req.file.originalname, magic.detectedMime || req.file.mimetype,
-      req.file.size, parsed.data.expiryDate || null, parsed.data.notes || null, req.user!.id
+      req.file.filename, req.file.originalname, detectedMime,
+      req.file.size, SUPABASE_BUCKETS.transporterDocuments, uploadRes.uploaded ? storagePath : null,
+      parsed.data.expiryDate || null, parsed.data.notes || null, req.user!.id
     );
+    const savedDoc = db.prepare('SELECT * FROM transporter_documents WHERE id = ?').get(id) as Record<string, unknown>;
+    void mirrorRowToSupabase('transporter_documents', savedDoc);
     logAudit({ userId: req.user!.id, action: 'UPLOAD_TRANSPORTER_DOC', entity: 'TransporterDocument', entityId: id, ipAddress: getClientIp(req) });
-    res.status(201).json(db.prepare('SELECT * FROM transporter_documents WHERE id = ?').get(id));
+    res.status(201).json(savedDoc);
   }
 );
 
-router.get('/transporters/:id/documents/:docId/file', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'TRANSPORTER_ADMIN'), (req: AuthedRequest, res: Response) => {
+router.get('/transporters/:id/documents/:docId/file', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'TRANSPORTER_ADMIN'), async (req: AuthedRequest, res: Response) => {
   if (req.user!.role === 'TRANSPORTER_ADMIN' && req.user!.transporterId !== req.params.id) {
     res.status(403).json({ message: 'Access denied' });
     return;
   }
   const doc = db
     .prepare('SELECT * FROM transporter_documents WHERE id = ? AND transporterId = ?')
-    .get(req.params.docId, req.params.id) as { fileName: string; mimeType: string; originalName: string } | undefined;
+    .get(req.params.docId, req.params.id) as { fileName: string; mimeType: string; originalName: string; storageBucket?: string | null; storagePath?: string | null } | undefined;
   if (!doc) {
     res.status(404).json({ message: 'Document not found' });
-    return;
-  }
-  const fullPath = path.resolve(TRANSPORTER_DOCS_DIR, path.basename(doc.fileName));
-  if (!fs.existsSync(fullPath)) {
-    res.status(404).json({ message: 'Document file missing on disk' });
     return;
   }
   res.setHeader('Content-Type', doc.mimeType);
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Content-Disposition', `inline; filename="${doc.originalName.replace(/[^a-zA-Z0-9._-]/g, '_')}"`);
-  res.sendFile(fullPath);
+  const fullPath = path.resolve(TRANSPORTER_DOCS_DIR, path.basename(doc.fileName));
+  if (fs.existsSync(fullPath)) {
+    res.sendFile(fullPath);
+    return;
+  }
+  if (doc.storageBucket && doc.storagePath) {
+    const cloudBuf = await downloadFromSupabaseBucket(doc.storageBucket, doc.storagePath);
+    if (cloudBuf) {
+      res.send(cloudBuf);
+      return;
+    }
+  }
+  res.status(404).json({ message: 'Document file missing on disk and cloud storage' });
 });
 
 // ── CLEARING AGENTS ──────────────────────────────────────────────────────────
@@ -412,8 +449,10 @@ router.post('/clearing-agents', authenticate, authorize('SUPER_ADMIN', 'MANAGEME
     d.borderPosts || null, d.portsAirports || null, d.licenceNumber || null, d.licenceExpiry || null,
     d.bankPaymentDetails || null
   );
+  const createdAgent = db.prepare('SELECT * FROM clearing_agents WHERE id = ?').get(id) as Record<string, unknown>;
+  void mirrorRowToSupabase('clearing_agents', createdAgent);
   logAudit({ userId: req.user!.id, action: 'CREATE_CLEARING_AGENT', entity: 'ClearingAgent', entityId: id, ipAddress: getClientIp(req) });
-  res.status(201).json(db.prepare('SELECT * FROM clearing_agents WHERE id = ?').get(id));
+  res.status(201).json(createdAgent);
 });
 
 // ── TRANSPORTER-OWNED VEHICLES (Strictly owned by independent transporters) ──
@@ -486,8 +525,10 @@ router.post('/vehicles', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT', 'O
       d.make || null, d.model || null, d.year || null, d.insuranceExpiry || null, d.fitnessExpiry || null,
       d.comesaPermitExpiry || null, d.status
     );
+    const createdVehicle = db.prepare('SELECT * FROM vehicles WHERE id = ?').get(id) as Record<string, unknown>;
+    void mirrorRowToSupabase('vehicles', createdVehicle);
     logAudit({ userId: req.user!.id, action: 'CREATE_VEHICLE', entity: 'Vehicle', entityId: id, ipAddress: getClientIp(req), metadata: { registrationNo: d.registrationNo, transporterId: d.transporterId } });
-    res.status(201).json(db.prepare('SELECT * FROM vehicles WHERE id = ?').get(id));
+    res.status(201).json(createdVehicle);
   } catch {
     res.status(409).json({ message: 'A vehicle with this registration number is already registered.' });
   }
@@ -561,8 +602,10 @@ router.post('/drivers', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT', 'OP
       id, d.transporterId, d.name, d.phone, d.licenseNo, d.licenseClass || null, d.licenseExpiry || null,
       d.nationalIdOrPassport || null, d.country, d.emergencyContact || null, d.status
     );
+    const createdDriver = db.prepare('SELECT * FROM drivers WHERE id = ?').get(id) as Record<string, unknown>;
+    void mirrorRowToSupabase('drivers', createdDriver);
     logAudit({ userId: req.user!.id, action: 'CREATE_DRIVER', entity: 'Driver', entityId: id, ipAddress: getClientIp(req), metadata: { name: d.name, transporterId: d.transporterId } });
-    res.status(201).json(db.prepare('SELECT * FROM drivers WHERE id = ?').get(id));
+    res.status(201).json(createdDriver);
   } catch {
     res.status(409).json({ message: 'A driver with this phone or driving permit number already exists.' });
   }
@@ -603,7 +646,9 @@ router.post('/routes', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT', 'OPE
     d.borderPosts || null, d.destCity, d.destCountry, d.destPortAirport || null, d.defaultMode,
     d.distanceKm ?? null, d.estimatedDays ?? null, isCrossBorder
   );
-  res.status(201).json(db.prepare('SELECT * FROM routes WHERE id = ?').get(id));
+  const createdRoute = db.prepare('SELECT * FROM routes WHERE id = ?').get(id) as Record<string, unknown>;
+  void mirrorRowToSupabase('routes', createdRoute);
+  res.status(201).json(createdRoute);
 });
 
 router.get('/goods', authenticate, (_req: AuthedRequest, res: Response) => {
@@ -647,7 +692,9 @@ router.post('/rates', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT', 'OPER
     INSERT INTO freight_rates (id, routeId, transportMode, vehicleType, pricingModel, rateAmount, currency, notes)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
   `).run(id, d.routeId, d.transportMode, d.vehicleType || null, d.pricingModel, d.rateAmount, d.currency, d.notes || null);
-  res.status(201).json(db.prepare('SELECT * FROM freight_rates WHERE id = ?').get(id));
+  const createdRate = db.prepare('SELECT * FROM freight_rates WHERE id = ?').get(id) as Record<string, unknown>;
+  void mirrorRowToSupabase('freight_rates', createdRate);
+  res.status(201).json(createdRate);
 });
 
 // ── USERS & 8-ROLE RBAC DIRECTORY ────────────────────────────────────────────
@@ -746,17 +793,25 @@ router.post('/users', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT'), asyn
 
   const id = newId();
   const hashed = await hashPassword(d.password);
+  const supabaseUserId = await createSupabaseAuthUserIfConfigured({
+    email: d.email,
+    password: d.password,
+    name: d.name,
+    phone: d.phone || null,
+    role: d.role,
+  });
   try {
     db.prepare(`
-      INSERT INTO users (id, name, email, password, role, phone, customerId, transporterId, driverId, clearingAgentId, isActive, mustChangePassword, tokenVersion)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, 0)
+      INSERT INTO users (id, supabaseUserId, name, email, password, role, phone, customerId, transporterId, driverId, clearingAgentId, isActive, mustChangePassword, tokenVersion)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, 0)
     `).run(
-      id, d.name, d.email, hashed, d.role, d.phone || null,
+      id, supabaseUserId, d.name, d.email, hashed, d.role, d.phone || null,
       d.customerId || null, resolvedTransporterId, d.driverId || null, d.clearingAgentId || null,
       d.mustChangePassword ? 1 : 0
     );
+    void mirrorRowToSupabase('users', db.prepare('SELECT * FROM users WHERE id = ?').get(id) as Record<string, unknown>);
     logAudit({ userId: req.user!.id, action: 'CREATE_USER', entity: 'User', entityId: id, ipAddress: getClientIp(req), metadata: { email: d.email, role: d.role } });
-    res.status(201).json(db.prepare('SELECT id, name, email, role, phone, customerId, transporterId, driverId, clearingAgentId, isActive, createdAt FROM users WHERE id = ?').get(id));
+    res.status(201).json(db.prepare('SELECT id, supabaseUserId, name, email, role, phone, customerId, transporterId, driverId, clearingAgentId, isActive, createdAt FROM users WHERE id = ?').get(id));
   } catch {
     res.status(409).json({ message: 'A user with this email already exists.' });
   }
@@ -796,8 +851,9 @@ router.put('/users/:id', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT'), (
       req.params.id
     );
   }
+  void mirrorRowToSupabase('users', db.prepare('SELECT * FROM users WHERE id = ?').get(req.params.id) as Record<string, unknown>);
   logAudit({ userId: req.user!.id, action: 'UPDATE_USER', entity: 'User', entityId: req.params.id, ipAddress: getClientIp(req), metadata: parsed.data });
-  res.json(db.prepare('SELECT id, name, email, role, phone, isActive, createdAt FROM users WHERE id = ?').get(req.params.id));
+  res.json(db.prepare('SELECT id, supabaseUserId, name, email, role, phone, isActive, createdAt FROM users WHERE id = ?').get(req.params.id));
 });
 
 export default router;

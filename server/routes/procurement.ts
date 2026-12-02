@@ -2,6 +2,7 @@ import { Router, type Response } from 'express';
 import { z } from 'zod';
 import { CARGO_SCOPES, CURRENCIES, SHIPMENT_MODES, VEHICLE_TYPES } from '../config.ts';
 import { db, newId } from '../db.ts';
+import { mirrorRowToSupabase, mirrorRowsToSupabase } from '../supabase.ts';
 import { authenticate, authorize, type AuthedRequest } from '../middleware/auth.ts';
 import { dispatchNotification } from '../utils/notifications.ts';
 import {
@@ -120,8 +121,11 @@ router.post('/quotations', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT', 
     requestedExternalChannels: ['EMAIL'],
   });
 
+  const createdQuote = db.prepare('SELECT * FROM customer_quotations WHERE id = ?').get(id) as Record<string, unknown>;
+  void mirrorRowToSupabase('customer_quotations', createdQuote);
+
   logAudit({ userId: req.user!.id, action: 'CREATE_QUOTATION', entity: 'CustomerQuotation', entityId: id, ipAddress: getClientIp(req), metadata: { quoteNumber, status } });
-  res.status(201).json(db.prepare('SELECT * FROM customer_quotations WHERE id = ?').get(id));
+  res.status(201).json(createdQuote);
 });
 
 // Price / Update Quotation (Operations/Finance/Management) or Accept (Customer)
@@ -142,7 +146,9 @@ router.patch('/quotations/:id', authenticate, authorize('SUPER_ADMIN', 'MANAGEME
       return;
     }
     db.prepare(`UPDATE customer_quotations SET status = ?, updatedAt = datetime('now') WHERE id = ?`).run(status, req.params.id);
-    res.json(db.prepare('SELECT * FROM customer_quotations WHERE id = ?').get(req.params.id));
+    const updatedCustomerQuote = db.prepare('SELECT * FROM customer_quotations WHERE id = ?').get(req.params.id) as Record<string, unknown>;
+    void mirrorRowToSupabase('customer_quotations', updatedCustomerQuote);
+    res.json(updatedCustomerQuote);
     return;
   }
 
@@ -199,7 +205,9 @@ router.patch('/quotations/:id', authenticate, authorize('SUPER_ADMIN', 'MANAGEME
     });
   }
 
-  res.json(db.prepare('SELECT * FROM customer_quotations WHERE id = ?').get(req.params.id));
+  const updatedQuote = db.prepare('SELECT * FROM customer_quotations WHERE id = ?').get(req.params.id) as Record<string, unknown>;
+  void mirrorRowToSupabase('customer_quotations', updatedQuote);
+  res.json(updatedQuote);
 });
 
 router.post('/quotations/:id/convert', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS'), (req: AuthedRequest, res: Response) => {
@@ -246,8 +254,17 @@ router.post('/quotations/:id/convert', authenticate, authorize('SUPER_ADMIN', 'M
   });
   tx();
 
+  const createdShipment = db.prepare('SELECT * FROM shipments WHERE id = ?').get(shipmentId) as Record<string, unknown>;
+  const createdLegs = db.prepare('SELECT * FROM shipment_legs WHERE shipmentId = ?').all(shipmentId) as Array<Record<string, unknown>>;
+  const createdEvents = db.prepare('SELECT * FROM tracking_events WHERE shipmentId = ?').all(shipmentId) as Array<Record<string, unknown>>;
+  const convertedQuote = db.prepare('SELECT * FROM customer_quotations WHERE id = ?').get(qt.id) as Record<string, unknown>;
+  void mirrorRowToSupabase('shipments', createdShipment);
+  void mirrorRowToSupabase('customer_quotations', convertedQuote);
+  if (createdLegs.length > 0) void mirrorRowsToSupabase('shipment_legs', createdLegs);
+  if (createdEvents.length > 0) void mirrorRowsToSupabase('tracking_events', createdEvents);
+
   logAudit({ userId: req.user!.id, action: 'CONVERT_QUOTATION', entity: 'Shipment', entityId: shipmentId, ipAddress: getClientIp(req), metadata: { quoteNumber: qt.quoteNumber } });
-  res.status(201).json(db.prepare('SELECT * FROM shipments WHERE id = ?').get(shipmentId));
+  res.status(201).json(createdShipment);
 });
 
 // ── OUTSOURCED TRANSPORTER RFQs, INVITATIONS, COMPETING BIDS & MANAGEMENT APPROVAL ──
@@ -405,8 +422,13 @@ router.post('/rfqs', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT', 'OPERA
     });
   }
 
+  const createdRfq = db.prepare('SELECT * FROM rfqs WHERE id = ?').get(rfqId) as Record<string, unknown>;
+  const createdInvitations = db.prepare('SELECT * FROM rfq_invitations WHERE rfqId = ?').all(rfqId) as Array<Record<string, unknown>>;
+  void mirrorRowToSupabase('rfqs', createdRfq);
+  if (createdInvitations.length > 0) void mirrorRowsToSupabase('rfq_invitations', createdInvitations);
+
   logAudit({ userId: req.user!.id, action: 'CREATE_RFQ', entity: 'RFQ', entityId: rfqId, ipAddress: getClientIp(req), metadata: { rfqNumber, invitedCount: d.invitedTransporterIds.length } });
-  res.status(201).json(db.prepare('SELECT * FROM rfqs WHERE id = ?').get(rfqId));
+  res.status(201).json(createdRfq);
 });
 
 // Submit Competing Transporter Bid (Open to both OPEN and QUOTED RFQs — never single-quote lockout!)
@@ -487,8 +509,15 @@ router.post('/rfqs/:id/bids', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT
     recipientRoles: ['SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS'],
   });
 
+  const createdBid = db.prepare('SELECT * FROM transporter_bids WHERE id = ?').get(bidId) as Record<string, unknown>;
+  const updatedRfq = db.prepare('SELECT * FROM rfqs WHERE id = ?').get(rfq.id) as Record<string, unknown>;
+  const updatedInvitations = db.prepare('SELECT * FROM rfq_invitations WHERE rfqId = ? AND transporterId = ?').all(rfq.id, transporterId) as Array<Record<string, unknown>>;
+  void mirrorRowToSupabase('rfqs', updatedRfq);
+  void mirrorRowToSupabase('transporter_bids', createdBid);
+  if (updatedInvitations.length > 0) void mirrorRowsToSupabase('rfq_invitations', updatedInvitations);
+
   logAudit({ userId: req.user!.id, action: 'SUBMIT_TRANSPORTER_BID', entity: 'TransporterBid', entityId: bidId, ipAddress: getClientIp(req), metadata: { rfqId: rfq.id, amount: d.quotedAmount } });
-  res.status(201).json(db.prepare('SELECT * FROM transporter_bids WHERE id = ?').get(bidId));
+  res.status(201).json(createdBid);
 });
 
 // Operations recommends a bid for Management approval
@@ -512,7 +541,9 @@ router.post('/rfqs/:id/recommend/:bidId', authenticate, authorize('SUPER_ADMIN',
     entityId: req.params.id,
     recipientRoles: ['SUPER_ADMIN', 'MANAGEMENT'],
   });
-  res.json(db.prepare('SELECT * FROM rfqs WHERE id = ?').get(req.params.id));
+  const recommendedRfq = db.prepare('SELECT * FROM rfqs WHERE id = ?').get(req.params.id) as Record<string, unknown>;
+  void mirrorRowToSupabase('rfqs', recommendedRfq);
+  res.json(recommendedRfq);
 });
 
 // MANAGEMENT APPROVAL & AWARD (Strictly MANAGEMENT or SUPER_ADMIN — never auto-selected solely on cheapest price!)
@@ -622,6 +653,18 @@ router.post('/rfqs/:id/approve/:bidId', authenticate, authorize('SUPER_ADMIN', '
     requestedExternalChannels: ['EMAIL', 'SMS'],
   });
 
+  const awardedRfq = db.prepare('SELECT * FROM rfqs WHERE id = ?').get(rfq.id) as Record<string, unknown>;
+  const allBids = db.prepare('SELECT * FROM transporter_bids WHERE rfqId = ?').all(rfq.id) as Array<Record<string, unknown>>;
+  const createdAssignment = db.prepare('SELECT * FROM transporter_assignments WHERE id = ?').get(result.assignmentId) as Record<string, unknown> | undefined;
+  void mirrorRowToSupabase('rfqs', awardedRfq);
+  if (allBids.length > 0) void mirrorRowsToSupabase('transporter_bids', allBids);
+  if (result.targetShipmentId) {
+    void mirrorRowToSupabase('shipments', db.prepare('SELECT * FROM shipments WHERE id = ?').get(result.targetShipmentId) as Record<string, unknown>);
+    const legs = db.prepare('SELECT * FROM shipment_legs WHERE shipmentId = ?').all(result.targetShipmentId) as Array<Record<string, unknown>>;
+    if (legs.length > 0) void mirrorRowsToSupabase('shipment_legs', legs);
+  }
+  if (createdAssignment) void mirrorRowToSupabase('transporter_assignments', createdAssignment);
+
   logAudit({
     userId: req.user!.id,
     action: 'APPROVE_AND_AWARD_RFQ',
@@ -633,7 +676,7 @@ router.post('/rfqs/:id/approve/:bidId', authenticate, authorize('SUPER_ADMIN', '
 
   res.json({
     message: 'Transporter approved and contract assignment created.',
-    assignment: db.prepare('SELECT * FROM transporter_assignments WHERE id = ?').get(result.assignmentId),
+    assignment: createdAssignment,
   });
 });
 
@@ -741,8 +784,14 @@ router.post('/assignments/manual', authenticate, authorize('SUPER_ADMIN', 'MANAG
     transporterId: d.transporterId,
   });
 
+  const createdAssignment = db.prepare('SELECT * FROM transporter_assignments WHERE id = ?').get(id) as Record<string, unknown>;
+  void mirrorRowToSupabase('transporter_assignments', createdAssignment);
+  if (d.shipmentLegId) {
+    void mirrorRowToSupabase('shipment_legs', db.prepare('SELECT * FROM shipment_legs WHERE id = ?').get(d.shipmentLegId) as Record<string, unknown>);
+  }
+
   logAudit({ userId: req.user!.id, action: 'MANUAL_TRANSPORTER_ASSIGNMENT', entity: 'TransporterAssignment', entityId: id, ipAddress: getClientIp(req), metadata: { rationale: d.approvalRationale } });
-  res.status(201).json(db.prepare('SELECT * FROM transporter_assignments WHERE id = ?').get(id));
+  res.status(201).json(createdAssignment);
 });
 
 // Assign Transporter's Vehicle & Driver to Awarded Assignment + Leg
@@ -806,8 +855,14 @@ router.patch('/assignments/:id/dispatch', authenticate, authorize('SUPER_ADMIN',
     recipientRoles: ['OPERATIONS'],
   });
 
+  const updatedAssignment = db.prepare('SELECT * FROM transporter_assignments WHERE id = ?').get(assignment.id) as Record<string, unknown>;
+  void mirrorRowToSupabase('transporter_assignments', updatedAssignment);
+  if (assignment.shipmentLegId) {
+    void mirrorRowToSupabase('shipment_legs', db.prepare('SELECT * FROM shipment_legs WHERE id = ?').get(assignment.shipmentLegId) as Record<string, unknown>);
+  }
+
   logAudit({ userId: req.user!.id, action: 'ASSIGN_VEHICLE_DRIVER', entity: 'TransporterAssignment', entityId: assignment.id, ipAddress: getClientIp(req), metadata: { vehicleReg: veh.registrationNo, driverName: drv.name } });
-  res.json(db.prepare('SELECT * FROM transporter_assignments WHERE id = ?').get(assignment.id));
+  res.json(updatedAssignment);
 });
 
 // Rate Transporter Performance (updates live transporter scorecard)
@@ -846,7 +901,10 @@ router.patch('/assignments/:id/rate', authenticate, authorize('SUPER_ADMIN', 'MA
   });
   tx();
 
-  res.json(db.prepare('SELECT * FROM transporter_assignments WHERE id = ?').get(asg.id));
+  const ratedAssignment = db.prepare('SELECT * FROM transporter_assignments WHERE id = ?').get(asg.id) as Record<string, unknown>;
+  void mirrorRowToSupabase('transporter_assignments', ratedAssignment);
+  void mirrorRowToSupabase('transporters', db.prepare('SELECT * FROM transporters WHERE id = ?').get(asg.transporterId) as Record<string, unknown>);
+  res.json(ratedAssignment);
 });
 
 export default router;

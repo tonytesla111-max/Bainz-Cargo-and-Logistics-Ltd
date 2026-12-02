@@ -777,21 +777,21 @@ describe('Bainz Cargo & Logistics Ltd — API & Security Integration Suite', () 
     assert.ok(dash.data.startupProgress.routesCount >= 7);
   });
 
-  it('exposes safe non-secret Appwrite config/status and blocks JWT exchange when Appwrite is unconfigured', async () => {
-    const pubCfg = await api('/api/public/appwrite-config');
+  it('exposes safe non-secret Supabase config/status and blocks JWT exchange when Supabase is unconfigured', async () => {
+    const pubCfg = await api('/api/public/supabase-config');
     assert.equal(pubCfg.status, 200);
     assert.equal(typeof pubCfg.data.configured, 'boolean');
-    assert.equal(typeof pubCfg.data.endpoint, 'string');
-    assert.equal(pubCfg.data.apiKey, undefined);
+    assert.equal(typeof pubCfg.data.url, 'string');
+    assert.equal(pubCfg.data.serviceRoleKey, undefined);
 
-    const awStatus = await api('/api/auth/appwrite-status');
-    assert.equal(awStatus.status, 200);
-    assert.equal(awStatus.data.reachable, false);
-    assert.equal(awStatus.data.apiKey, undefined);
+    const sbStatus = await api('/api/auth/supabase-status');
+    assert.equal(sbStatus.status, 200);
+    assert.equal(sbStatus.data.authReachable, false);
+    assert.equal(sbStatus.data.serviceRoleKey, undefined);
 
-    const exchange = await api('/api/auth/appwrite-exchange', {
+    const exchange = await api('/api/auth/supabase-exchange', {
       method: 'POST',
-      body: { jwt: 'invalid.jwt.payload.token' },
+      body: { accessToken: 'invalid.jwt.payload.token' },
     });
     assert.equal(exchange.status, 503);
   });

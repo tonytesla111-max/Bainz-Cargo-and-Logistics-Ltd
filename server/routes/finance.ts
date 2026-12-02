@@ -2,6 +2,7 @@ import { Router, type Response } from 'express';
 import { z } from 'zod';
 import { CURRENCIES, EXPENSE_CATEGORIES, PAYMENT_METHODS } from '../config.ts';
 import { db, newId } from '../db.ts';
+import { mirrorRowToSupabase, mirrorRowsToSupabase } from '../supabase.ts';
 import { authenticate, authorize, type AuthedRequest } from '../middleware/auth.ts';
 import { dispatchNotification } from '../utils/notifications.ts';
 import {
@@ -140,8 +141,13 @@ router.post('/customer-invoices', authenticate, authorize('SUPER_ADMIN', 'MANAGE
     requestedExternalChannels: ['EMAIL'],
   });
 
+  const createdInvoice = db.prepare('SELECT * FROM customer_invoices WHERE id = ?').get(id) as Record<string, unknown>;
+  const createdItems = db.prepare('SELECT * FROM customer_invoice_items WHERE invoiceId = ?').all(id) as Array<Record<string, unknown>>;
+  void mirrorRowToSupabase('customer_invoices', createdInvoice);
+  if (createdItems.length > 0) void mirrorRowsToSupabase('customer_invoice_items', createdItems);
+
   logAudit({ userId: req.user!.id, action: 'CREATE_CUSTOMER_INVOICE', entity: 'CustomerInvoice', entityId: id, ipAddress: getClientIp(req), metadata: { invoiceNumber, totalAmount, currency: fx.currency, exchangeRate: fx.exchangeRate } });
-  res.status(201).json(db.prepare('SELECT * FROM customer_invoices WHERE id = ?').get(id));
+  res.status(201).json(createdInvoice);
 });
 
 // Issue Credit Note against Customer Invoice
@@ -190,8 +196,12 @@ router.post('/customer-invoices/:id/credit-note', authenticate, authorize('SUPER
   });
   tx();
 
+  const createdCn = db.prepare('SELECT * FROM credit_notes WHERE id = ?').get(cnId) as Record<string, unknown>;
+  void mirrorRowToSupabase('credit_notes', createdCn);
+  void mirrorRowToSupabase('customer_invoices', db.prepare('SELECT * FROM customer_invoices WHERE id = ?').get(inv.id) as Record<string, unknown>);
+
   logAudit({ userId: req.user!.id, action: 'ISSUE_CREDIT_NOTE', entity: 'CreditNote', entityId: cnId, ipAddress: getClientIp(req), metadata: { invoiceId: inv.id, amount: parsed.data.amount } });
-  res.status(201).json(db.prepare('SELECT * FROM credit_notes WHERE id = ?').get(cnId));
+  res.status(201).json(createdCn);
 });
 
 // Customer Payments (Manual Reconciliation — never blindly marks paid without reconciling full balance!)
@@ -308,8 +318,12 @@ router.post('/customer-payments', authenticate, authorize('SUPER_ADMIN', 'MANAGE
     requestedExternalChannels: ['EMAIL'],
   });
 
+  const createdPayment = db.prepare('SELECT * FROM customer_payments WHERE id = ?').get(paymentId) as Record<string, unknown>;
+  void mirrorRowToSupabase('customer_payments', createdPayment);
+  void mirrorRowToSupabase('customer_invoices', db.prepare('SELECT * FROM customer_invoices WHERE id = ?').get(inv.id) as Record<string, unknown>);
+
   logAudit({ userId: req.user!.id, action: 'RECORD_CUSTOMER_PAYMENT', entity: 'CustomerPayment', entityId: paymentId, ipAddress: getClientIp(req), metadata: { receiptNumber, amount: d.amount, method: d.paymentMethod, ref: d.referenceNumber } });
-  res.status(201).json(db.prepare('SELECT * FROM customer_payments WHERE id = ?').get(paymentId));
+  res.status(201).json(createdPayment);
 });
 
 router.patch('/customer-payments/:id/reconcile', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT', 'FINANCE'), (req: AuthedRequest, res: Response) => {
@@ -323,8 +337,10 @@ router.patch('/customer-payments/:id/reconcile', authenticate, authorize('SUPER_
     return;
   }
   db.prepare('UPDATE customer_payments SET reconciliationStatus = ? WHERE id = ?').run(parsed.data.reconciliationStatus, req.params.id);
+  const reconciledPayment = db.prepare('SELECT * FROM customer_payments WHERE id = ?').get(req.params.id) as Record<string, unknown>;
+  void mirrorRowToSupabase('customer_payments', reconciledPayment);
   logAudit({ userId: req.user!.id, action: 'RECONCILE_CUSTOMER_PAYMENT', entity: 'CustomerPayment', entityId: req.params.id, ipAddress: getClientIp(req), metadata: parsed.data });
-  res.json(db.prepare('SELECT * FROM customer_payments WHERE id = ?').get(req.params.id));
+  res.json(reconciledPayment);
 });
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -421,8 +437,10 @@ router.post('/transporter-invoices', authenticate, authorize('SUPER_ADMIN', 'MAN
     return;
   }
 
+  const createdTinv = db.prepare('SELECT * FROM transporter_invoices WHERE id = ?').get(id) as Record<string, unknown>;
+  void mirrorRowToSupabase('transporter_invoices', createdTinv);
   logAudit({ userId: req.user!.id, action: 'CREATE_TRANSPORTER_INVOICE', entity: 'TransporterInvoice', entityId: id, ipAddress: getClientIp(req), metadata: { supplierInvoiceNo: d.supplierInvoiceNo, amount: d.amount } });
-  res.status(201).json(db.prepare('SELECT * FROM transporter_invoices WHERE id = ?').get(id));
+  res.status(201).json(createdTinv);
 });
 
 router.patch('/transporter-invoices/:id/approve', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT', 'FINANCE'), (req: AuthedRequest, res: Response) => {
@@ -440,8 +458,10 @@ router.patch('/transporter-invoices/:id/approve', authenticate, authorize('SUPER
     SET status = ?, approvedById = ?, approvedAt = datetime('now'), updatedAt = datetime('now')
     WHERE id = ?
   `).run(parsed.data.status, req.user!.id, req.params.id);
+  const approvedTinv = db.prepare('SELECT * FROM transporter_invoices WHERE id = ?').get(req.params.id) as Record<string, unknown>;
+  void mirrorRowToSupabase('transporter_invoices', approvedTinv);
   logAudit({ userId: req.user!.id, action: 'APPROVE_TRANSPORTER_INVOICE', entity: 'TransporterInvoice', entityId: req.params.id, ipAddress: getClientIp(req), metadata: parsed.data });
-  res.json(db.prepare('SELECT * FROM transporter_invoices WHERE id = ?').get(req.params.id));
+  res.json(approvedTinv);
 });
 
 router.get('/transporter-payments', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT', 'FINANCE', 'TRANSPORTER_ADMIN'), (req: AuthedRequest, res: Response) => {
@@ -557,8 +577,12 @@ router.post('/transporter-payments', authenticate, authorize('SUPER_ADMIN', 'MAN
     transporterId: tinv.transporterId,
   });
 
+  const createdPayout = db.prepare('SELECT * FROM transporter_payments WHERE id = ?').get(payId) as Record<string, unknown>;
+  void mirrorRowToSupabase('transporter_payments', createdPayout);
+  void mirrorRowToSupabase('transporter_invoices', db.prepare('SELECT * FROM transporter_invoices WHERE id = ?').get(tinv.id) as Record<string, unknown>);
+
   logAudit({ userId: req.user!.id, action: 'RECORD_TRANSPORTER_PAYMENT', entity: 'TransporterPayment', entityId: payId, ipAddress: getClientIp(req), metadata: { voucherNumber, amount: d.amount } });
-  res.status(201).json(db.prepare('SELECT * FROM transporter_payments WHERE id = ?').get(payId));
+  res.status(201).json(createdPayout);
 });
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -642,8 +666,10 @@ router.post('/expenses', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT', 'F
     d.paymentMethod || null, d.referenceNumber || null, d.expenseDate, req.user!.id
   );
 
+  const createdExpense = db.prepare('SELECT * FROM shipment_expenses WHERE id = ?').get(id) as Record<string, unknown>;
+  void mirrorRowToSupabase('shipment_expenses', createdExpense);
   logAudit({ userId: req.user!.id, action: 'CREATE_SHIPMENT_EXPENSE', entity: 'ShipmentExpense', entityId: id, ipAddress: getClientIp(req), metadata: { category: d.category, amount: d.amount } });
-  res.status(201).json(db.prepare('SELECT * FROM shipment_expenses WHERE id = ?').get(id));
+  res.status(201).json(createdExpense);
 });
 
 router.patch('/expenses/:id/pay', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT', 'FINANCE'), (req: AuthedRequest, res: Response) => {
@@ -667,8 +693,10 @@ router.patch('/expenses/:id/pay', authenticate, authorize('SUPER_ADMIN', 'MANAGE
     UPDATE shipment_expenses SET paidAmount = ?, paymentStatus = ?, paymentMethod = ?, referenceNumber = COALESCE(?, referenceNumber), updatedAt = datetime('now')
     WHERE id = ?
   `).run(newPaid, status, parsed.data.paymentMethod, parsed.data.referenceNumber || null, req.params.id);
+  const settledExpense = db.prepare('SELECT * FROM shipment_expenses WHERE id = ?').get(req.params.id) as Record<string, unknown>;
+  void mirrorRowToSupabase('shipment_expenses', settledExpense);
   logAudit({ userId: req.user!.id, action: 'SETTLE_SHIPMENT_EXPENSE', entity: 'ShipmentExpense', entityId: req.params.id, ipAddress: getClientIp(req), metadata: parsed.data });
-  res.json(db.prepare('SELECT * FROM shipment_expenses WHERE id = ?').get(req.params.id));
+  res.json(settledExpense);
 });
 
 // ══════════════════════════════════════════════════════════════════════════════

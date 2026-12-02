@@ -1,10 +1,18 @@
 import { Router, type Request, type Response } from 'express';
 import crypto from 'crypto';
 import { z } from 'zod';
-import { checkAppwriteBackendHealth, getAppwritePublicConfig, verifyAppwriteJwt } from '../appwrite.ts';
+import {
+  checkSupabaseBackendHealth,
+  createSupabaseAuthUserIfConfigured,
+  ensureSupabaseBuckets,
+  getSupabasePublicConfig,
+  mirrorRowToSupabase,
+  syncAllSqliteToSupabase,
+  verifySupabaseJwt,
+} from '../supabase.ts';
 import { config, type UserRole } from '../config.ts';
 import { db, newId } from '../db.ts';
-import { authenticate, authLimiter, type AuthedRequest } from '../middleware/auth.ts';
+import { authenticate, authLimiter, authorize, type AuthedRequest } from '../middleware/auth.ts';
 import { dispatchNotification } from '../utils/notifications.ts';
 import {
   getClientIp,
@@ -58,7 +66,7 @@ function setAuthCookie(res: Response, token: string): void {
 function queryUserProfile(userId: string) {
   return db
     .prepare(
-      `SELECT u.id, u.name, u.email, u.role, u.phone, u.isActive, u.tokenVersion, u.mustChangePassword,
+      `SELECT u.id, u.supabaseUserId, u.name, u.email, u.role, u.phone, u.avatarUrl, u.isActive, u.tokenVersion, u.mustChangePassword,
               u.customerId, u.transporterId, u.driverId, u.clearingAgentId,
               c.companyName as customerName,
               t.businessName as transporterName, t.verificationStatus as transporterVerificationStatus,
@@ -74,10 +82,12 @@ function queryUserProfile(userId: string) {
     .get(userId) as
     | {
         id: string;
+        supabaseUserId: string | null;
         name: string;
         email: string;
         role: UserRole;
         phone: string | null;
+        avatarUrl: string | null;
         isActive: number;
         tokenVersion: number;
         mustChangePassword: number;
@@ -95,7 +105,7 @@ function queryUserProfile(userId: string) {
 }
 
 // GET /api/auth/status
-router.get('/status', (_req: Request, res: Response) => {
+router.get('/status', async (_req: Request, res: Response) => {
   const branding = db
     .prepare('SELECT companyName, logoUrl, defaultCurrency, timezone, dateFormat FROM company_settings WHERE id = ?')
     .get('default');
@@ -107,29 +117,48 @@ router.get('/status', (_req: Request, res: Response) => {
     allowDemoWorkspaces: config.allowDemoWorkspaces,
     branding,
     providers: config.providers,
-    appwrite: getAppwritePublicConfig(),
+    supabase: await getSupabasePublicConfig(),
   });
 });
 
-// GET /api/auth/appwrite-status — Live check of Appwrite auth & database integration
-router.get('/appwrite-status', async (_req: Request, res: Response) => {
-  const status = await checkAppwriteBackendHealth();
+// GET /api/auth/supabase-status — Live check of Supabase Auth, PostgreSQL & Storage buckets
+router.get('/supabase-status', async (_req: Request, res: Response) => {
+  const status = await checkSupabaseBackendHealth();
   res.json(status);
 });
 
-// POST /api/auth/appwrite-exchange — Verify an Appwrite user JWT and issue a scoped Bainz session
-router.post('/appwrite-exchange', authLimiter, async (req: Request, res: Response) => {
-  const appwritePub = getAppwritePublicConfig();
-  if (!appwritePub.configured) {
+// POST /api/auth/supabase-buckets/ensure — Verify/create all 4 private/public Storage buckets
+router.post('/supabase-buckets/ensure', authenticate, authorize('SUPER_ADMIN'), async (_req: AuthedRequest, res: Response) => {
+  const result = await ensureSupabaseBuckets();
+  res.status(result.ok ? 200 : 503).json(result);
+});
+
+// POST /api/auth/supabase-sync — Full SQLite -> Supabase PostgreSQL reconciliation sync
+router.post('/supabase-sync', authenticate, authorize('SUPER_ADMIN'), async (req: AuthedRequest, res: Response) => {
+  const result = await syncAllSqliteToSupabase(db);
+  logAudit({
+    userId: req.user!.id,
+    action: 'SUPABASE_DATABASE_SYNC',
+    entity: 'System',
+    ipAddress: getClientIp(req),
+    metadata: { ok: result.ok, syncedTables: result.syncedTables, totalRows: result.totalRows },
+  });
+  res.status(result.ok ? 200 : 207).json(result);
+});
+
+// POST /api/auth/supabase-exchange — Verify Supabase Auth access JWT (Email / Google OAuth / Magic Link) & issue scoped Bainz session
+router.post('/supabase-exchange', authLimiter, async (req: Request, res: Response) => {
+  const supabasePub = await getSupabasePublicConfig();
+  if (!supabasePub.configured && !supabasePub.backendConfigured) {
     res.status(503).json({
-      message: 'Appwrite authentication is not configured yet. Set APPWRITE_PROJECT_ID and APPWRITE_ENDPOINT in environment variables.',
+      message: 'Supabase authentication is not configured yet. Set SUPABASE_URL and SUPABASE_ANON_KEY in environment secrets.',
     });
     return;
   }
 
   const parsed = z
     .object({
-      jwt: z.string().trim().min(16),
+      accessToken: z.string().trim().min(20),
       companyName: z.string().trim().min(2).max(160).optional(),
       phone: z.string().trim().min(7).max(30).optional(),
       city: z.string().trim().max(100).optional(),
@@ -138,57 +167,101 @@ router.post('/appwrite-exchange', authLimiter, async (req: Request, res: Respons
     .safeParse(req.body || {});
 
   if (!parsed.success) {
-    res.status(401).json({ message: 'Valid Appwrite session JWT is required.' });
+    res.status(401).json({ message: 'Valid Supabase access token is required.' });
     return;
   }
 
-  let awUser;
+  let sbUser;
   try {
-    awUser = await verifyAppwriteJwt(parsed.data.jwt);
+    sbUser = await verifySupabaseJwt(parsed.data.accessToken);
   } catch {
-    res.status(401).json({ message: 'Invalid or expired Appwrite session token.' });
+    res.status(401).json({ message: 'Invalid or expired Supabase session token.' });
     return;
   }
 
-  // Look up existing user by verified Appwrite email
-  const existing = db.prepare('SELECT id FROM users WHERE email = ?').get(awUser.email) as { id: string } | undefined;
+  // Look up existing user by verified Supabase UUID or verified email
+  const existing = db
+    .prepare('SELECT id, supabaseUserId FROM users WHERE supabaseUserId = ? OR email = ?')
+    .get(sbUser.id, sbUser.email) as { id: string; supabaseUserId: string | null } | undefined;
+
   let targetUserId = existing?.id;
+
+  if (existing && (!existing.supabaseUserId || existing.supabaseUserId !== sbUser.id)) {
+    db.prepare(`UPDATE users SET supabaseUserId = ?, avatarUrl = COALESCE(?, avatarUrl), updatedAt = datetime('now') WHERE id = ?`).run(
+      sbUser.id,
+      sbUser.avatarUrl || null,
+      existing.id
+    );
+    void mirrorRowToSupabase(
+      'users',
+      db.prepare('SELECT * FROM users WHERE id = ?').get(existing.id) as Record<string, unknown>
+    );
+  }
 
   if (!targetUserId) {
     const adminEmails = new Set(
-      (process.env.APPWRITE_ADMIN_EMAILS || '')
+      (process.env.SUPABASE_ADMIN_EMAILS || '')
         .split(',')
         .map((e) => e.trim().toLowerCase())
         .filter(Boolean)
     );
     const hasRealUsers =
       (db.prepare(`SELECT COUNT(*) as c FROM users WHERE password NOT LIKE '!workspace-%'`).get() as { c: number }).c > 0;
-    const assignAdmin = adminEmails.has(awUser.email) || !hasRealUsers;
+    const assignAdmin = adminEmails.has(sbUser.email) || !hasRealUsers;
 
     targetUserId = newId();
-    const internalHash = `!appwrite-${awUser.id}-${crypto.randomBytes(12).toString('hex')}`;
+    const internalHash = `!supabase-${sbUser.provider}-${crypto.randomBytes(12).toString('hex')}`;
 
     if (assignAdmin) {
       db.prepare(`
-        INSERT INTO users (id, name, email, password, role, phone, isActive, mustChangePassword, tokenVersion)
-        VALUES (?, ?, ?, ?, 'SUPER_ADMIN', ?, 1, 0, 0)
-      `).run(targetUserId, awUser.name, awUser.email, internalHash, parsed.data.phone || awUser.phone || null);
+        INSERT INTO users (id, supabaseUserId, name, email, password, role, phone, avatarUrl, isActive, mustChangePassword, tokenVersion)
+        VALUES (?, ?, ?, ?, ?, 'SUPER_ADMIN', ?, ?, 1, 0, 0)
+      `).run(
+        targetUserId,
+        sbUser.id,
+        sbUser.name,
+        sbUser.email,
+        internalHash,
+        parsed.data.phone || sbUser.phone || null,
+        sbUser.avatarUrl || null
+      );
+      void mirrorRowToSupabase(
+        'users',
+        db.prepare('SELECT * FROM users WHERE id = ?').get(targetUserId) as Record<string, unknown>
+      );
     } else {
       const customerId = newId();
-      const orgName = parsed.data.companyName || `${awUser.name} Logistics`;
-      const phone = parsed.data.phone || awUser.phone || '+256';
+      const orgName = parsed.data.companyName || `${sbUser.name} Logistics`;
+      const phone = parsed.data.phone || sbUser.phone || '+256';
       const tx = db.transaction(() => {
         db.prepare(`
           INSERT INTO customers (id, companyName, contactPerson, phone, email, city, country, billingCurrency)
           VALUES (?, ?, ?, ?, ?, ?, ?, 'UGX')
-        `).run(customerId, orgName, awUser.name, phone, awUser.email, parsed.data.city || null, parsed.data.country || 'Uganda');
+        `).run(customerId, orgName, sbUser.name, phone, sbUser.email, parsed.data.city || null, parsed.data.country || 'Uganda');
 
         db.prepare(`
-          INSERT INTO users (id, name, email, password, role, phone, customerId, isActive, mustChangePassword, tokenVersion)
-          VALUES (?, ?, ?, ?, 'CUSTOMER', ?, ?, 1, 0, 0)
-        `).run(targetUserId, awUser.name, awUser.email, internalHash, phone, customerId);
+          INSERT INTO users (id, supabaseUserId, name, email, password, role, phone, avatarUrl, customerId, isActive, mustChangePassword, tokenVersion)
+          VALUES (?, ?, ?, ?, ?, 'CUSTOMER', ?, ?, ?, 1, 0, 0)
+        `).run(
+          targetUserId,
+          sbUser.id,
+          sbUser.name,
+          sbUser.email,
+          internalHash,
+          phone,
+          sbUser.avatarUrl || null,
+          customerId
+        );
       });
       tx();
+      void mirrorRowToSupabase(
+        'customers',
+        db.prepare('SELECT * FROM customers WHERE id = ?').get(customerId) as Record<string, unknown>
+      );
+      void mirrorRowToSupabase(
+        'users',
+        db.prepare('SELECT * FROM users WHERE id = ?').get(targetUserId) as Record<string, unknown>
+      );
     }
   }
 
@@ -212,22 +285,24 @@ router.post('/appwrite-exchange', authLimiter, async (req: Request, res: Respons
 
   logAudit({
     userId: user.id,
-    action: 'APPWRITE_LOGIN_SUCCESS',
+    action: 'SUPABASE_LOGIN_SUCCESS',
     entity: 'User',
     entityId: user.id,
     ipAddress: getClientIp(req),
-    metadata: { appwriteUserId: awUser.id, role: user.role },
+    metadata: { supabaseUserId: sbUser.id, provider: sbUser.provider, role: user.role },
   });
 
   res.json({
     token,
-    appwriteUser: awUser,
+    supabaseUser: sbUser,
     user: {
       id: user.id,
+      supabaseUserId: user.supabaseUserId,
       name: user.name,
       email: user.email,
       role: user.role,
       phone: user.phone,
+      avatarUrl: user.avatarUrl,
       customerId: user.customerId,
       customerName: user.customerName,
       transporterId: user.transporterId,
@@ -581,10 +656,20 @@ router.post('/setup', authLimiter, async (req: Request, res: Response) => {
 
   const id = newId();
   const hashed = await hashPassword(parsed.data.password);
+  const supabaseUserId = await createSupabaseAuthUserIfConfigured({
+    email: parsed.data.email,
+    password: parsed.data.password,
+    name: parsed.data.name,
+    phone: parsed.data.phone || null,
+    role: 'SUPER_ADMIN',
+  });
+
   db.prepare(`
-    INSERT INTO users (id, name, email, password, role, phone, isActive, mustChangePassword, tokenVersion)
-    VALUES (?, ?, ?, ?, 'SUPER_ADMIN', ?, 1, 0, 0)
-  `).run(id, parsed.data.name, parsed.data.email, hashed, parsed.data.phone || null);
+    INSERT INTO users (id, supabaseUserId, name, email, password, role, phone, isActive, mustChangePassword, tokenVersion)
+    VALUES (?, ?, ?, ?, ?, 'SUPER_ADMIN', ?, 1, 0, 0)
+  `).run(id, supabaseUserId, parsed.data.name, parsed.data.email, hashed, parsed.data.phone || null);
+
+  void mirrorRowToSupabase('users', db.prepare('SELECT * FROM users WHERE id = ?').get(id) as Record<string, unknown>);
 
   logAudit({
     userId: id,
@@ -600,7 +685,7 @@ router.post('/setup', authLimiter, async (req: Request, res: Response) => {
 
   res.status(201).json({
     token,
-    user: { id, name: parsed.data.name, email: parsed.data.email, role: 'SUPER_ADMIN', phone: parsed.data.phone || null },
+    user: { id, supabaseUserId, name: parsed.data.name, email: parsed.data.email, role: 'SUPER_ADMIN', phone: parsed.data.phone || null },
   });
 });
 
@@ -627,6 +712,14 @@ router.post('/register-customer', authLimiter, async (req: Request, res: Respons
   const customerId = newId();
   const userId = newId();
   const hashed = await hashPassword(d.password);
+  const supabaseUserId = await createSupabaseAuthUserIfConfigured({
+    email: d.email,
+    password: d.password,
+    name: d.name,
+    phone: d.phone,
+    role: 'CUSTOMER',
+    companyName: d.companyName,
+  });
 
   const tx = db.transaction(() => {
     db.prepare(`
@@ -635,11 +728,14 @@ router.post('/register-customer', authLimiter, async (req: Request, res: Respons
     `).run(customerId, d.companyName, d.name, d.phone, d.email, d.address || null, d.city || null, d.country || 'Uganda');
 
     db.prepare(`
-      INSERT INTO users (id, name, email, password, role, phone, customerId, isActive, mustChangePassword, tokenVersion)
-      VALUES (?, ?, ?, ?, 'CUSTOMER', ?, ?, 1, 0, 0)
-    `).run(userId, d.name, d.email, hashed, d.phone, customerId);
+      INSERT INTO users (id, supabaseUserId, name, email, password, role, phone, customerId, isActive, mustChangePassword, tokenVersion)
+      VALUES (?, ?, ?, ?, ?, 'CUSTOMER', ?, ?, 1, 0, 0)
+    `).run(userId, supabaseUserId, d.name, d.email, hashed, d.phone, customerId);
   });
   tx();
+
+  void mirrorRowToSupabase('customers', db.prepare('SELECT * FROM customers WHERE id = ?').get(customerId) as Record<string, unknown>);
+  void mirrorRowToSupabase('users', db.prepare('SELECT * FROM users WHERE id = ?').get(userId) as Record<string, unknown>);
 
   logAudit({
     userId,
@@ -672,6 +768,7 @@ router.post('/register-customer', authLimiter, async (req: Request, res: Respons
     token,
     user: {
       id: userId,
+      supabaseUserId,
       name: d.name,
       email: d.email,
       role: 'CUSTOMER',
@@ -806,7 +903,7 @@ router.post('/logout', authenticate, (req: AuthedRequest, res: Response) => {
 router.get('/me', authenticate, (req: AuthedRequest, res: Response) => {
   const row = db
     .prepare(
-      `SELECT u.id, u.name, u.email, u.role, u.phone, u.customerId, u.transporterId, u.driverId, u.clearingAgentId, u.mustChangePassword,
+      `SELECT u.id, u.supabaseUserId, u.name, u.email, u.role, u.phone, u.avatarUrl, u.customerId, u.transporterId, u.driverId, u.clearingAgentId, u.mustChangePassword,
               c.companyName as customerName, t.businessName as transporterName, t.verificationStatus as transporterVerificationStatus,
               ca.companyName as clearingAgentName, d.name as driverProfileName
        FROM users u

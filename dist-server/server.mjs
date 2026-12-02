@@ -1,123 +1,13 @@
 // server.ts
 import "dotenv/config";
 import express from "express";
-import fs7 from "fs";
+import fs8 from "fs";
 import helmet from "helmet";
 import http from "http";
 import multer4 from "multer";
 import path5 from "path";
 import { Server as SocketIOServer } from "socket.io";
 import { fileURLToPath } from "url";
-
-// server/appwrite.ts
-import { Account, Client, Databases, ID, Query } from "node-appwrite";
-function readEnv() {
-  const endpoint = (process.env.APPWRITE_ENDPOINT || process.env.VITE_APPWRITE_ENDPOINT || "https://cloud.appwrite.io/v1").trim();
-  const projectId = (process.env.APPWRITE_PROJECT_ID || process.env.VITE_APPWRITE_PROJECT_ID || "").trim();
-  const apiKey = (process.env.APPWRITE_API_KEY || "").trim();
-  const databaseId = (process.env.APPWRITE_DATABASE_ID || process.env.VITE_APPWRITE_DATABASE_ID || "").trim();
-  const shipmentsCollectionId = (process.env.APPWRITE_SHIPMENTS_COLLECTION_ID || "shipments").trim();
-  return { endpoint, projectId, apiKey, databaseId, shipmentsCollectionId };
-}
-function getAppwritePublicConfig() {
-  const env = readEnv();
-  return {
-    configured: Boolean(env.projectId && env.endpoint),
-    backendConfigured: Boolean(env.projectId && env.apiKey && env.databaseId),
-    endpoint: env.endpoint,
-    projectId: env.projectId,
-    databaseId: env.databaseId
-  };
-}
-function getServerAdminClient() {
-  const env = readEnv();
-  if (!env.endpoint || !env.projectId || !env.apiKey) return null;
-  return new Client().setEndpoint(env.endpoint).setProject(env.projectId).setKey(env.apiKey);
-}
-async function verifyAppwriteJwt(jwt2) {
-  const env = readEnv();
-  if (!env.projectId || !env.endpoint) {
-    throw new Error("APPWRITE_NOT_CONFIGURED");
-  }
-  const cleanJwt = jwt2.trim();
-  if (!cleanJwt || cleanJwt.length < 16) {
-    throw new Error("APPWRITE_INVALID_JWT");
-  }
-  const userClient = new Client().setEndpoint(env.endpoint).setProject(env.projectId).setJWT(cleanJwt);
-  const account = new Account(userClient);
-  const profile = await account.get();
-  if (!profile || !profile.email) {
-    throw new Error("APPWRITE_PROFILE_INCOMPLETE");
-  }
-  return {
-    id: profile.$id,
-    name: profile.name || profile.email.split("@")[0],
-    email: profile.email.toLowerCase(),
-    phone: profile.phone || void 0,
-    emailVerification: Boolean(profile.emailVerification)
-  };
-}
-async function checkAppwriteBackendHealth() {
-  const pub = getAppwritePublicConfig();
-  if (!pub.configured) {
-    return {
-      ...pub,
-      reachable: false,
-      message: "Set APPWRITE_PROJECT_ID and APPWRITE_ENDPOINT to enable Appwrite authentication."
-    };
-  }
-  const client = getServerAdminClient();
-  if (!client) {
-    return {
-      ...pub,
-      reachable: false,
-      message: "Appwrite Auth configured; add APPWRITE_API_KEY and APPWRITE_DATABASE_ID for database mirroring."
-    };
-  }
-  try {
-    const env = readEnv();
-    const databases = new Databases(client);
-    await databases.listDocuments(env.databaseId, env.shipmentsCollectionId, [Query.limit(1)]);
-    return {
-      ...pub,
-      reachable: true,
-      message: "Appwrite Auth & Databases connected and reachable."
-    };
-  } catch (err) {
-    return {
-      ...pub,
-      reachable: false,
-      message: err instanceof Error ? err.message : "Appwrite database check failed."
-    };
-  }
-}
-async function syncShipmentToAppwrite(payload) {
-  const client = getServerAdminClient();
-  const env = readEnv();
-  if (!client || !env.databaseId) return;
-  try {
-    const databases = new Databases(client);
-    const docId = payload.id.replace(/[^a-zA-Z0-9._-]/g, "").slice(0, 36) || ID.unique();
-    await databases.createDocument(env.databaseId, env.shipmentsCollectionId, docId, {
-      shipmentId: payload.id,
-      shipmentNumber: payload.shipmentNumber,
-      trackingNumber: payload.trackingNumber,
-      customerId: payload.customerId,
-      shipmentMode: payload.shipmentMode,
-      cargoScope: payload.cargoScope,
-      cargoDescription: payload.cargoDescription,
-      originCity: payload.originCity,
-      originCountry: payload.originCountry,
-      destCity: payload.destCity,
-      destCountry: payload.destCountry,
-      status: payload.status,
-      agreedCustomerRevenue: payload.agreedCustomerRevenue,
-      currency: payload.currency
-    });
-  } catch (err) {
-    console.warn("[appwrite] Non-blocking shipment sync skipped:", err instanceof Error ? err.message : err);
-  }
-}
 
 // server/config.ts
 import crypto from "crypto";
@@ -193,12 +83,15 @@ var config = {
     emailConfigured: Boolean(process.env.SMTP_HOST && process.env.SMTP_USER),
     smsConfigured: Boolean(process.env.SMS_API_KEY && process.env.SMS_SENDER_ID),
     whatsappConfigured: Boolean(process.env.WHATSAPP_API_TOKEN && process.env.WHATSAPP_PHONE_ID),
-    supabaseStorageConfigured: Boolean(process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY),
-    appwriteConfigured: Boolean(
-      (process.env.APPWRITE_PROJECT_ID || process.env.VITE_APPWRITE_PROJECT_ID || "").trim()
+    supabaseUrlConfigured: Boolean((process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || "").trim()),
+    supabaseAuthConfigured: Boolean(
+      (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || "").trim() && (process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY || "").trim()
     ),
-    appwriteBackendConfigured: Boolean(
-      (process.env.APPWRITE_PROJECT_ID || process.env.VITE_APPWRITE_PROJECT_ID || "").trim() && (process.env.APPWRITE_API_KEY || "").trim() && (process.env.APPWRITE_DATABASE_ID || process.env.VITE_APPWRITE_DATABASE_ID || "").trim()
+    supabaseDatabaseConfigured: Boolean(
+      (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || "").trim() && (process.env.SUPABASE_SERVICE_ROLE_KEY || "").trim()
+    ),
+    supabaseStorageConfigured: Boolean(
+      (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || "").trim() && (process.env.SUPABASE_SERVICE_ROLE_KEY || "").trim()
     )
   }
 };
@@ -453,6 +346,8 @@ function initializeDatabase() {
       originalName TEXT NOT NULL,
       mimeType TEXT NOT NULL,
       sizeBytes INTEGER NOT NULL,
+      storageBucket TEXT DEFAULT 'transporter-documents',
+      storagePath TEXT,
       expiryDate TEXT,
       verificationStatus TEXT NOT NULL DEFAULT 'PENDING',
       verifiedById TEXT,
@@ -520,11 +415,13 @@ function initializeDatabase() {
     -- 8. Users (Staff, Management, Clearing Agents, Transporter Admins, Drivers, Customers)
     CREATE TABLE IF NOT EXISTS users (
       id TEXT PRIMARY KEY,
+      supabaseUserId TEXT UNIQUE,
       name TEXT NOT NULL,
       email TEXT NOT NULL UNIQUE,
       password TEXT NOT NULL,
       role TEXT NOT NULL REFERENCES roles(code),
       phone TEXT,
+      avatarUrl TEXT,
       isActive INTEGER NOT NULL DEFAULT 1,
       mustChangePassword INTEGER NOT NULL DEFAULT 0,
       tokenVersion INTEGER NOT NULL DEFAULT 0,
@@ -843,6 +740,8 @@ function initializeDatabase() {
       originalName TEXT NOT NULL,
       mimeType TEXT NOT NULL,
       sizeBytes INTEGER NOT NULL,
+      storageBucket TEXT DEFAULT 'shipment-documents',
+      storagePath TEXT,
       expiryDate TEXT,
       isCustomerVisible INTEGER NOT NULL DEFAULT 1,
       notes TEXT,
@@ -895,6 +794,7 @@ function initializeDatabase() {
       recipientPhone TEXT,
       recipientIdNumber TEXT,
       signatureDataUrl TEXT,
+      signatureStoragePath TEXT,
       photoDocumentId TEXT REFERENCES shipment_documents(id) ON DELETE SET NULL,
       conditionNotes TEXT,
       latitude REAL,
@@ -1105,6 +1005,20 @@ function initializeDatabase() {
     CREATE UNIQUE INDEX IF NOT EXISTS idx_cpay_ref_unique ON customer_payments(invoiceId, paymentMethod, referenceNumber) WHERE referenceNumber IS NOT NULL;
     CREATE UNIQUE INDEX IF NOT EXISTS idx_tpay_ref_unique ON transporter_payments(transporterInvoiceId, paymentMethod, referenceNumber) WHERE referenceNumber IS NOT NULL;
   `);
+  const ensureColumn = (table, column, definition) => {
+    const cols = db.prepare(`PRAGMA table_info(${table})`).all();
+    if (!cols.some((c) => c.name === column)) {
+      db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+    }
+  };
+  ensureColumn("users", "supabaseUserId", "TEXT");
+  ensureColumn("users", "avatarUrl", "TEXT");
+  db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_users_supabase_uid ON users(supabaseUserId) WHERE supabaseUserId IS NOT NULL`);
+  ensureColumn("transporter_documents", "storageBucket", `TEXT DEFAULT 'transporter-documents'`);
+  ensureColumn("transporter_documents", "storagePath", "TEXT");
+  ensureColumn("shipment_documents", "storageBucket", `TEXT DEFAULT 'shipment-documents'`);
+  ensureColumn("shipment_documents", "storagePath", "TEXT");
+  ensureColumn("delivery_confirmations", "signatureStoragePath", "TEXT");
   db.prepare(`INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('version', ?)`).run(TARGET_SCHEMA_VERSION);
   const hasSettings = db.prepare("SELECT id FROM company_settings WHERE id = ?").get("default");
   if (!hasSettings) {
@@ -1173,13 +1087,529 @@ function seedReferenceCatalogs() {
   }
 }
 
+// server/supabase.ts
+import { createClient } from "@supabase/supabase-js";
+import fs3 from "fs";
+var SUPABASE_BUCKETS = {
+  shipmentDocuments: "shipment-documents",
+  transporterDocuments: "transporter-documents",
+  podDeliveries: "pod-deliveries",
+  companyLogos: "company-logos"
+};
+var authSettingsCache = null;
+var adminClientCache = null;
+function readEnv() {
+  const url = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || "").trim().replace(/\/+$/, "");
+  const anonKey = (process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY || "").trim();
+  const serviceRoleKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || "").trim();
+  return { url, anonKey, serviceRoleKey };
+}
+function getSupabaseAdminClient() {
+  const { url, serviceRoleKey } = readEnv();
+  if (!url || !serviceRoleKey) return null;
+  const cacheKey = `${url}::${serviceRoleKey.slice(-12)}`;
+  if (adminClientCache && adminClientCache.key === cacheKey) {
+    return adminClientCache.client;
+  }
+  const client = createClient(url, serviceRoleKey, {
+    auth: {
+      persistSession: false,
+      autoRefreshToken: false,
+      detectSessionInUrl: false
+    }
+  });
+  adminClientCache = { key: cacheKey, client };
+  return client;
+}
+async function fetchSupabaseAuthSettings(force = false) {
+  const { url, anonKey, serviceRoleKey } = readEnv();
+  const key = anonKey || serviceRoleKey;
+  if (!url || !key) {
+    return { authReachable: false, emailEnabled: false, googleEnabled: false };
+  }
+  if (!force && authSettingsCache && authSettingsCache.url === url && authSettingsCache.expiresAt > Date.now()) {
+    return {
+      authReachable: authSettingsCache.authReachable,
+      emailEnabled: authSettingsCache.emailEnabled,
+      googleEnabled: authSettingsCache.googleEnabled
+    };
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 3500);
+  try {
+    const res = await fetch(`${url}/auth/v1/settings`, {
+      headers: { apikey: key },
+      signal: controller.signal
+    });
+    if (!res.ok) {
+      return { authReachable: false, emailEnabled: true, googleEnabled: false };
+    }
+    const data = await res.json();
+    const emailEnabled = data.external?.email !== false;
+    const googleEnabled = Boolean(data.external?.google);
+    authSettingsCache = {
+      expiresAt: Date.now() + 6e4,
+      url,
+      authReachable: true,
+      emailEnabled,
+      googleEnabled
+    };
+    return { authReachable: true, emailEnabled, googleEnabled };
+  } catch {
+    return { authReachable: false, emailEnabled: true, googleEnabled: false };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+async function getSupabasePublicConfig(forceRefresh = false) {
+  const env = readEnv();
+  const configured = Boolean(env.url && env.anonKey);
+  const backendConfigured = Boolean(env.url && env.serviceRoleKey);
+  const settings = configured || backendConfigured ? await fetchSupabaseAuthSettings(forceRefresh) : {
+    authReachable: false,
+    emailEnabled: false,
+    googleEnabled: false
+  };
+  return {
+    configured,
+    backendConfigured,
+    storageConfigured: backendConfigured,
+    url: env.url,
+    anonKey: env.anonKey,
+    googleEnabled: settings.googleEnabled,
+    emailEnabled: settings.emailEnabled,
+    buckets: SUPABASE_BUCKETS
+  };
+}
+async function verifySupabaseJwt(accessToken) {
+  const { url, anonKey } = readEnv();
+  const cleanToken = accessToken.trim();
+  if (!cleanToken || cleanToken.length < 20) {
+    throw new Error("SUPABASE_INVALID_TOKEN");
+  }
+  const admin = getSupabaseAdminClient();
+  let authUser = null;
+  if (admin) {
+    const { data, error } = await admin.auth.getUser(cleanToken);
+    if (error || !data?.user) {
+      throw new Error(error?.message || "SUPABASE_TOKEN_VERIFICATION_FAILED");
+    }
+    authUser = data.user;
+  } else if (url && anonKey) {
+    const res = await fetch(`${url}/auth/v1/user`, {
+      headers: {
+        apikey: anonKey,
+        Authorization: `Bearer ${cleanToken}`
+      }
+    });
+    if (!res.ok) {
+      throw new Error("SUPABASE_TOKEN_VERIFICATION_FAILED");
+    }
+    authUser = await res.json();
+  } else {
+    throw new Error("SUPABASE_NOT_CONFIGURED");
+  }
+  if (!authUser?.id || !authUser.email) {
+    throw new Error("SUPABASE_USER_MISSING_EMAIL");
+  }
+  const meta = authUser.user_metadata || {};
+  const appMeta = authUser.app_metadata || {};
+  const rawName = typeof meta.full_name === "string" && meta.full_name || typeof meta.name === "string" && meta.name || authUser.email.split("@")[0];
+  const providers = Array.isArray(appMeta.providers) ? appMeta.providers.filter((p) => typeof p === "string") : typeof appMeta.provider === "string" ? [appMeta.provider] : ["email"];
+  return {
+    id: authUser.id,
+    email: authUser.email.toLowerCase(),
+    name: rawName.trim() || authUser.email.split("@")[0],
+    phone: authUser.phone || (typeof meta.phone === "string" ? meta.phone : void 0),
+    avatarUrl: typeof meta.avatar_url === "string" ? meta.avatar_url : typeof meta.picture === "string" ? meta.picture : void 0,
+    emailConfirmed: Boolean(authUser.email_confirmed_at),
+    provider: typeof appMeta.provider === "string" ? appMeta.provider : providers[0] || "email",
+    providers
+  };
+}
+var BUCKET_SPECS = [
+  {
+    name: SUPABASE_BUCKETS.shipmentDocuments,
+    public: false,
+    fileSizeLimit: 15 * 1024 * 1024,
+    allowedMimeTypes: ["application/pdf", "image/jpeg", "image/png", "image/webp"]
+  },
+  {
+    name: SUPABASE_BUCKETS.transporterDocuments,
+    public: false,
+    fileSizeLimit: 10 * 1024 * 1024,
+    allowedMimeTypes: ["application/pdf", "image/jpeg", "image/png", "image/webp"]
+  },
+  {
+    name: SUPABASE_BUCKETS.podDeliveries,
+    public: false,
+    fileSizeLimit: 10 * 1024 * 1024,
+    allowedMimeTypes: ["image/png", "image/jpeg", "image/webp"]
+  },
+  {
+    name: SUPABASE_BUCKETS.companyLogos,
+    public: true,
+    fileSizeLimit: 2 * 1024 * 1024,
+    allowedMimeTypes: ["image/png", "image/jpeg", "image/webp"]
+  }
+];
+async function ensureSupabaseBuckets() {
+  const admin = getSupabaseAdminClient();
+  if (!admin) {
+    return {
+      ok: false,
+      created: [],
+      existing: [],
+      message: "SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are required on the server to manage storage buckets."
+    };
+  }
+  try {
+    const { data: listed, error: listErr } = await admin.storage.listBuckets();
+    if (listErr) {
+      return { ok: false, created: [], existing: [], message: listErr.message };
+    }
+    const existingSet = new Set((listed || []).map((b) => b.name));
+    const created = [];
+    const existing = [];
+    for (const spec of BUCKET_SPECS) {
+      if (existingSet.has(spec.name)) {
+        existing.push(spec.name);
+        continue;
+      }
+      const { error: createErr } = await admin.storage.createBucket(spec.name, {
+        public: spec.public,
+        fileSizeLimit: spec.fileSizeLimit,
+        allowedMimeTypes: spec.allowedMimeTypes
+      });
+      if (createErr && !createErr.message.toLowerCase().includes("already")) {
+        throw createErr;
+      }
+      created.push(spec.name);
+    }
+    return {
+      ok: true,
+      created,
+      existing,
+      message: created.length > 0 ? `Created ${created.length} bucket(s): ${created.join(", ")}.` : `All ${existing.length} Bainz Cargo storage buckets verified.`
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      created: [],
+      existing: [],
+      message: err instanceof Error ? err.message : "Unable to ensure Supabase storage buckets."
+    };
+  }
+}
+async function uploadToSupabaseBucket(params) {
+  const admin = getSupabaseAdminClient();
+  if (!admin) {
+    return { uploaded: false, bucket: params.bucket, path: params.storagePath };
+  }
+  try {
+    const payloadBuffer = params.fileBuffer ?? (params.localFilePath ? fs3.readFileSync(params.localFilePath) : null);
+    if (!payloadBuffer) {
+      return { uploaded: false, bucket: params.bucket, path: params.storagePath };
+    }
+    const { error } = await admin.storage.from(params.bucket).upload(params.storagePath, payloadBuffer, {
+      contentType: params.contentType,
+      upsert: true
+    });
+    if (error) {
+      console.warn(`[supabase] Non-blocking bucket upload skipped (${params.bucket}):`, error.message);
+      return { uploaded: false, bucket: params.bucket, path: params.storagePath };
+    }
+    let publicUrl;
+    if (params.bucket === SUPABASE_BUCKETS.companyLogos) {
+      const { data } = admin.storage.from(params.bucket).getPublicUrl(params.storagePath);
+      publicUrl = data.publicUrl;
+    }
+    return { uploaded: true, bucket: params.bucket, path: params.storagePath, publicUrl };
+  } catch (err) {
+    console.warn(`[supabase] Bucket upload error (${params.bucket}):`, err instanceof Error ? err.message : err);
+    return { uploaded: false, bucket: params.bucket, path: params.storagePath };
+  }
+}
+async function downloadFromSupabaseBucket(bucket, storagePath) {
+  const admin = getSupabaseAdminClient();
+  if (!admin || !bucket || !storagePath) return null;
+  try {
+    const { data, error } = await admin.storage.from(bucket).download(storagePath);
+    if (error || !data) return null;
+    const arrayBuffer = await data.arrayBuffer();
+    return Buffer.from(arrayBuffer);
+  } catch {
+    return null;
+  }
+}
+async function createSupabaseAuthUserIfConfigured(params) {
+  const admin = getSupabaseAdminClient();
+  if (!admin) return null;
+  try {
+    const { data, error } = await admin.auth.admin.createUser({
+      email: params.email,
+      password: params.password,
+      email_confirm: true,
+      user_metadata: {
+        name: params.name,
+        full_name: params.name,
+        phone: params.phone || void 0,
+        role: params.role,
+        companyName: params.companyName || void 0
+      }
+    });
+    if (error) {
+      return null;
+    }
+    return data.user?.id || null;
+  } catch {
+    return null;
+  }
+}
+function sanitizeMirrorRow(table, row) {
+  const clean = {};
+  for (const [k, v] of Object.entries(row)) {
+    if (v === void 0) continue;
+    if (table === "roles" && k === "permissionsJson" && typeof v === "string") {
+      try {
+        clean[k] = JSON.parse(v);
+        continue;
+      } catch {
+        clean[k] = [];
+        continue;
+      }
+    }
+    if (k === "password") {
+      clean[k] = typeof v === "string" && v.startsWith("!") ? v : "!local-bcrypt-managed";
+      continue;
+    }
+    clean[k] = v === "" ? null : v;
+  }
+  return clean;
+}
+function getConflictColumn(table) {
+  if (table === "schema_meta") return "key";
+  if (table === "roles") return "code";
+  return "id";
+}
+async function mirrorRowToSupabase(table, row) {
+  if (!row) return;
+  const admin = getSupabaseAdminClient();
+  if (!admin) return;
+  try {
+    const clean = sanitizeMirrorRow(table, row);
+    const { error } = await admin.from(table).upsert(clean, { onConflict: getConflictColumn(table) });
+    if (error) {
+      console.warn(`[supabase] Non-blocking mirror skipped (${table}):`, error.message);
+    }
+  } catch (err) {
+    console.warn(`[supabase] Mirror error (${table}):`, err instanceof Error ? err.message : err);
+  }
+}
+async function mirrorRowsToSupabase(table, rows) {
+  const admin = getSupabaseAdminClient();
+  if (!admin) return { ok: false, count: 0, error: "SUPABASE_NOT_CONFIGURED" };
+  if (rows.length === 0) return { ok: true, count: 0 };
+  const cleanRows = rows.map((r) => sanitizeMirrorRow(table, r));
+  const chunkSize = 200;
+  for (let i = 0; i < cleanRows.length; i += chunkSize) {
+    const chunk = cleanRows.slice(i, i + chunkSize);
+    const { error } = await admin.from(table).upsert(chunk, { onConflict: getConflictColumn(table) });
+    if (error) {
+      return { ok: false, count: i, error: error.message };
+    }
+  }
+  return { ok: true, count: cleanRows.length };
+}
+var SYNC_TABLE_ORDER = [
+  "schema_meta",
+  "company_settings",
+  "roles",
+  "customers",
+  "transporters",
+  "transporter_documents",
+  "clearing_agents",
+  "vehicles",
+  "drivers",
+  "users",
+  "routes",
+  "goods_types",
+  "freight_rates",
+  "customer_quotations",
+  "shipments",
+  "shipment_items",
+  "shipment_legs",
+  "rfqs",
+  "rfq_invitations",
+  "transporter_bids",
+  "transporter_assignments",
+  "customs_cases",
+  "shipment_documents",
+  "tracking_events",
+  "gps_locations",
+  "delivery_confirmations",
+  "customer_invoices",
+  "customer_invoice_items",
+  "credit_notes",
+  "customer_payments",
+  "transporter_invoices",
+  "transporter_payments",
+  "shipment_expenses",
+  "notifications",
+  "support_tickets",
+  "audit_logs"
+];
+async function syncAllSqliteToSupabase(sqliteDb) {
+  const admin = getSupabaseAdminClient();
+  if (!admin) {
+    return {
+      ok: false,
+      syncedTables: 0,
+      totalRows: 0,
+      errors: [{ table: "system", error: "SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY must be set on the server." }],
+      message: "Supabase service credentials are not configured."
+    };
+  }
+  let syncedTables = 0;
+  let totalRows = 0;
+  const errors = [];
+  for (const table of SYNC_TABLE_ORDER) {
+    try {
+      const rows = sqliteDb.prepare(`SELECT * FROM ${table}`).all();
+      if (rows.length === 0) {
+        syncedTables++;
+        continue;
+      }
+      const res = await mirrorRowsToSupabase(table, rows);
+      if (res.ok) {
+        syncedTables++;
+        totalRows += res.count;
+      } else if (res.error) {
+        errors.push({ table, error: res.error });
+      }
+    } catch (err) {
+      errors.push({ table, error: err instanceof Error ? err.message : "Sync failed" });
+    }
+  }
+  const ok = errors.length === 0;
+  return {
+    ok,
+    syncedTables,
+    totalRows,
+    errors,
+    message: ok ? `Synced ${totalRows} records across ${syncedTables} PostgreSQL tables in Supabase.` : `Synced ${totalRows} records (${syncedTables} tables); ${errors.length} table(s) failed \u2014 verify SQL migrations 001 & 002 are applied.`
+  };
+}
+async function checkSupabaseBackendHealth() {
+  const env = readEnv();
+  const configured = Boolean(env.url && env.anonKey);
+  const backendConfigured = Boolean(env.url && env.serviceRoleKey);
+  if (!configured && !backendConfigured) {
+    return {
+      configured: false,
+      backendConfigured: false,
+      storageConfigured: false,
+      authReachable: false,
+      databaseReachable: false,
+      storageReachable: false,
+      googleEnabled: false,
+      emailEnabled: false,
+      url: env.url,
+      buckets: BUCKET_SPECS.map((b) => ({ name: b.name, exists: false, public: b.public })),
+      needsSqlMigration: true,
+      message: "Set SUPABASE_URL, SUPABASE_ANON_KEY, SUPABASE_SERVICE_ROLE_KEY, VITE_SUPABASE_URL, and VITE_SUPABASE_ANON_KEY in environment secrets."
+    };
+  }
+  const authStatus = await fetchSupabaseAuthSettings(true);
+  const admin = getSupabaseAdminClient();
+  if (!admin) {
+    return {
+      configured,
+      backendConfigured: false,
+      storageConfigured: false,
+      authReachable: authStatus.authReachable,
+      databaseReachable: false,
+      storageReachable: false,
+      googleEnabled: authStatus.googleEnabled,
+      emailEnabled: authStatus.emailEnabled,
+      url: env.url,
+      buckets: BUCKET_SPECS.map((b) => ({ name: b.name, exists: false, public: b.public })),
+      needsSqlMigration: true,
+      message: authStatus.authReachable ? "Supabase Auth reachable; add SUPABASE_SERVICE_ROLE_KEY on server for PostgreSQL sync & Storage buckets." : "Unable to reach Supabase Auth endpoint."
+    };
+  }
+  let storageReachable = false;
+  let bucketReport = BUCKET_SPECS.map((b) => ({ name: b.name, exists: false, public: b.public }));
+  try {
+    const { data: listed, error } = await admin.storage.listBuckets();
+    if (!error && listed) {
+      storageReachable = true;
+      const map = new Map(listed.map((b) => [b.name, b]));
+      bucketReport = BUCKET_SPECS.map((spec) => ({
+        name: spec.name,
+        exists: map.has(spec.name),
+        public: map.get(spec.name)?.public ?? spec.public
+      }));
+    }
+  } catch {
+    storageReachable = false;
+  }
+  let databaseReachable = false;
+  let needsSqlMigration = false;
+  let tableCounts;
+  try {
+    const [uRes, sRes, cRes] = await Promise.all([
+      admin.from("users").select("id", { count: "exact", head: true }),
+      admin.from("shipments").select("id", { count: "exact", head: true }),
+      admin.from("customers").select("id", { count: "exact", head: true })
+    ]);
+    if (uRes.error) {
+      needsSqlMigration = uRes.error.message.includes("schema cache") || uRes.error.message.includes("does not exist") || uRes.error.code === "PGRST205";
+      databaseReachable = false;
+    } else {
+      databaseReachable = true;
+      tableCounts = {
+        users: uRes.count ?? 0,
+        shipments: sRes.count ?? 0,
+        customers: cRes.count ?? 0
+      };
+    }
+  } catch {
+    databaseReachable = false;
+  }
+  const allBucketsReady = bucketReport.every((b) => b.exists);
+  let message = "Supabase Auth, PostgreSQL & Storage connected.";
+  if (!databaseReachable && needsSqlMigration) {
+    message = "Supabase Auth & Storage connected. Run supabase/migrations/001 & 002 in Supabase SQL Editor to activate PostgreSQL tables & RLS.";
+  } else if (!allBucketsReady) {
+    message = 'Some Supabase Storage buckets are missing. Click "Ensure Buckets" to initialize them.';
+  } else if (!authStatus.googleEnabled) {
+    message = "Supabase connected (Email Auth active). Enable Google provider in Supabase Dashboard -> Authentication -> Providers to allow Google Sign-In.";
+  }
+  return {
+    configured,
+    backendConfigured,
+    storageConfigured: true,
+    authReachable: authStatus.authReachable,
+    databaseReachable,
+    storageReachable,
+    googleEnabled: authStatus.googleEnabled,
+    emailEnabled: authStatus.emailEnabled,
+    url: env.url,
+    buckets: bucketReport,
+    tableCounts,
+    needsSqlMigration,
+    message
+  };
+}
+
 // server/middleware/auth.ts
 import rateLimit from "express-rate-limit";
 
 // server/utils/security.ts
 import bcrypt from "bcryptjs";
 import crypto3 from "crypto";
-import fs3 from "fs";
+import fs4 from "fs";
 import jwt from "jsonwebtoken";
 async function hashPassword(plain) {
   return bcrypt.hash(plain, 12);
@@ -1206,10 +1636,10 @@ function verifyToken(token) {
 }
 function verifyFileMagicBytes(filePath) {
   try {
-    const fd = fs3.openSync(filePath, "r");
+    const fd = fs4.openSync(filePath, "r");
     const buf = Buffer.alloc(12);
-    fs3.readSync(fd, buf, 0, 12, 0);
-    fs3.closeSync(fd);
+    fs4.readSync(fd, buf, 0, 12, 0);
+    fs4.closeSync(fd);
     if (buf[0] === 255 && buf[1] === 216 && buf[2] === 255) {
       return { valid: true, detectedMime: "image/jpeg" };
     }
@@ -1574,7 +2004,7 @@ function setAuthCookie(res, token) {
 }
 function queryUserProfile(userId) {
   return db.prepare(
-    `SELECT u.id, u.name, u.email, u.role, u.phone, u.isActive, u.tokenVersion, u.mustChangePassword,
+    `SELECT u.id, u.supabaseUserId, u.name, u.email, u.role, u.phone, u.avatarUrl, u.isActive, u.tokenVersion, u.mustChangePassword,
               u.customerId, u.transporterId, u.driverId, u.clearingAgentId,
               c.companyName as customerName,
               t.businessName as transporterName, t.verificationStatus as transporterVerificationStatus,
@@ -1588,7 +2018,7 @@ function queryUserProfile(userId) {
        WHERE u.id = ?`
   ).get(userId);
 }
-router.get("/status", (_req, res) => {
+router.get("/status", async (_req, res) => {
   const branding = db.prepare("SELECT companyName, logoUrl, defaultCurrency, timezone, dateFormat FROM company_settings WHERE id = ?").get("default");
   const userCount = db.prepare(`SELECT COUNT(*) as c FROM users WHERE password NOT LIKE '!workspace-%'`).get().c;
   res.json({
@@ -1596,69 +2026,124 @@ router.get("/status", (_req, res) => {
     allowDemoWorkspaces: config.allowDemoWorkspaces,
     branding,
     providers: config.providers,
-    appwrite: getAppwritePublicConfig()
+    supabase: await getSupabasePublicConfig()
   });
 });
-router.get("/appwrite-status", async (_req, res) => {
-  const status = await checkAppwriteBackendHealth();
+router.get("/supabase-status", async (_req, res) => {
+  const status = await checkSupabaseBackendHealth();
   res.json(status);
 });
-router.post("/appwrite-exchange", authLimiter, async (req, res) => {
-  const appwritePub = getAppwritePublicConfig();
-  if (!appwritePub.configured) {
+router.post("/supabase-buckets/ensure", authenticate, authorize("SUPER_ADMIN"), async (_req, res) => {
+  const result = await ensureSupabaseBuckets();
+  res.status(result.ok ? 200 : 503).json(result);
+});
+router.post("/supabase-sync", authenticate, authorize("SUPER_ADMIN"), async (req, res) => {
+  const result = await syncAllSqliteToSupabase(db);
+  logAudit({
+    userId: req.user.id,
+    action: "SUPABASE_DATABASE_SYNC",
+    entity: "System",
+    ipAddress: getClientIp(req),
+    metadata: { ok: result.ok, syncedTables: result.syncedTables, totalRows: result.totalRows }
+  });
+  res.status(result.ok ? 200 : 207).json(result);
+});
+router.post("/supabase-exchange", authLimiter, async (req, res) => {
+  const supabasePub = await getSupabasePublicConfig();
+  if (!supabasePub.configured && !supabasePub.backendConfigured) {
     res.status(503).json({
-      message: "Appwrite authentication is not configured yet. Set APPWRITE_PROJECT_ID and APPWRITE_ENDPOINT in environment variables."
+      message: "Supabase authentication is not configured yet. Set SUPABASE_URL and SUPABASE_ANON_KEY in environment secrets."
     });
     return;
   }
   const parsed = z.object({
-    jwt: z.string().trim().min(16),
+    accessToken: z.string().trim().min(20),
     companyName: z.string().trim().min(2).max(160).optional(),
     phone: z.string().trim().min(7).max(30).optional(),
     city: z.string().trim().max(100).optional(),
     country: z.string().trim().max(80).optional()
   }).safeParse(req.body || {});
   if (!parsed.success) {
-    res.status(401).json({ message: "Valid Appwrite session JWT is required." });
+    res.status(401).json({ message: "Valid Supabase access token is required." });
     return;
   }
-  let awUser;
+  let sbUser;
   try {
-    awUser = await verifyAppwriteJwt(parsed.data.jwt);
+    sbUser = await verifySupabaseJwt(parsed.data.accessToken);
   } catch {
-    res.status(401).json({ message: "Invalid or expired Appwrite session token." });
+    res.status(401).json({ message: "Invalid or expired Supabase session token." });
     return;
   }
-  const existing = db.prepare("SELECT id FROM users WHERE email = ?").get(awUser.email);
+  const existing = db.prepare("SELECT id, supabaseUserId FROM users WHERE supabaseUserId = ? OR email = ?").get(sbUser.id, sbUser.email);
   let targetUserId = existing?.id;
+  if (existing && (!existing.supabaseUserId || existing.supabaseUserId !== sbUser.id)) {
+    db.prepare(`UPDATE users SET supabaseUserId = ?, avatarUrl = COALESCE(?, avatarUrl), updatedAt = datetime('now') WHERE id = ?`).run(
+      sbUser.id,
+      sbUser.avatarUrl || null,
+      existing.id
+    );
+    void mirrorRowToSupabase(
+      "users",
+      db.prepare("SELECT * FROM users WHERE id = ?").get(existing.id)
+    );
+  }
   if (!targetUserId) {
     const adminEmails = new Set(
-      (process.env.APPWRITE_ADMIN_EMAILS || "").split(",").map((e) => e.trim().toLowerCase()).filter(Boolean)
+      (process.env.SUPABASE_ADMIN_EMAILS || "").split(",").map((e) => e.trim().toLowerCase()).filter(Boolean)
     );
     const hasRealUsers = db.prepare(`SELECT COUNT(*) as c FROM users WHERE password NOT LIKE '!workspace-%'`).get().c > 0;
-    const assignAdmin = adminEmails.has(awUser.email) || !hasRealUsers;
+    const assignAdmin = adminEmails.has(sbUser.email) || !hasRealUsers;
     targetUserId = newId();
-    const internalHash = `!appwrite-${awUser.id}-${crypto4.randomBytes(12).toString("hex")}`;
+    const internalHash = `!supabase-${sbUser.provider}-${crypto4.randomBytes(12).toString("hex")}`;
     if (assignAdmin) {
       db.prepare(`
-        INSERT INTO users (id, name, email, password, role, phone, isActive, mustChangePassword, tokenVersion)
-        VALUES (?, ?, ?, ?, 'SUPER_ADMIN', ?, 1, 0, 0)
-      `).run(targetUserId, awUser.name, awUser.email, internalHash, parsed.data.phone || awUser.phone || null);
+        INSERT INTO users (id, supabaseUserId, name, email, password, role, phone, avatarUrl, isActive, mustChangePassword, tokenVersion)
+        VALUES (?, ?, ?, ?, ?, 'SUPER_ADMIN', ?, ?, 1, 0, 0)
+      `).run(
+        targetUserId,
+        sbUser.id,
+        sbUser.name,
+        sbUser.email,
+        internalHash,
+        parsed.data.phone || sbUser.phone || null,
+        sbUser.avatarUrl || null
+      );
+      void mirrorRowToSupabase(
+        "users",
+        db.prepare("SELECT * FROM users WHERE id = ?").get(targetUserId)
+      );
     } else {
       const customerId = newId();
-      const orgName = parsed.data.companyName || `${awUser.name} Logistics`;
-      const phone = parsed.data.phone || awUser.phone || "+256";
+      const orgName = parsed.data.companyName || `${sbUser.name} Logistics`;
+      const phone = parsed.data.phone || sbUser.phone || "+256";
       const tx = db.transaction(() => {
         db.prepare(`
           INSERT INTO customers (id, companyName, contactPerson, phone, email, city, country, billingCurrency)
           VALUES (?, ?, ?, ?, ?, ?, ?, 'UGX')
-        `).run(customerId, orgName, awUser.name, phone, awUser.email, parsed.data.city || null, parsed.data.country || "Uganda");
+        `).run(customerId, orgName, sbUser.name, phone, sbUser.email, parsed.data.city || null, parsed.data.country || "Uganda");
         db.prepare(`
-          INSERT INTO users (id, name, email, password, role, phone, customerId, isActive, mustChangePassword, tokenVersion)
-          VALUES (?, ?, ?, ?, 'CUSTOMER', ?, ?, 1, 0, 0)
-        `).run(targetUserId, awUser.name, awUser.email, internalHash, phone, customerId);
+          INSERT INTO users (id, supabaseUserId, name, email, password, role, phone, avatarUrl, customerId, isActive, mustChangePassword, tokenVersion)
+          VALUES (?, ?, ?, ?, ?, 'CUSTOMER', ?, ?, ?, 1, 0, 0)
+        `).run(
+          targetUserId,
+          sbUser.id,
+          sbUser.name,
+          sbUser.email,
+          internalHash,
+          phone,
+          sbUser.avatarUrl || null,
+          customerId
+        );
       });
       tx();
+      void mirrorRowToSupabase(
+        "customers",
+        db.prepare("SELECT * FROM customers WHERE id = ?").get(customerId)
+      );
+      void mirrorRowToSupabase(
+        "users",
+        db.prepare("SELECT * FROM users WHERE id = ?").get(targetUserId)
+      );
     }
   }
   const user = queryUserProfile(targetUserId);
@@ -1679,21 +2164,23 @@ router.post("/appwrite-exchange", authLimiter, async (req, res) => {
   setAuthCookie(res, token);
   logAudit({
     userId: user.id,
-    action: "APPWRITE_LOGIN_SUCCESS",
+    action: "SUPABASE_LOGIN_SUCCESS",
     entity: "User",
     entityId: user.id,
     ipAddress: getClientIp(req),
-    metadata: { appwriteUserId: awUser.id, role: user.role }
+    metadata: { supabaseUserId: sbUser.id, provider: sbUser.provider, role: user.role }
   });
   res.json({
     token,
-    appwriteUser: awUser,
+    supabaseUser: sbUser,
     user: {
       id: user.id,
+      supabaseUserId: user.supabaseUserId,
       name: user.name,
       email: user.email,
       role: user.role,
       phone: user.phone,
+      avatarUrl: user.avatarUrl,
       customerId: user.customerId,
       customerName: user.customerName,
       transporterId: user.transporterId,
@@ -1990,10 +2477,18 @@ router.post("/setup", authLimiter, async (req, res) => {
   }
   const id = newId();
   const hashed = await hashPassword(parsed.data.password);
+  const supabaseUserId = await createSupabaseAuthUserIfConfigured({
+    email: parsed.data.email,
+    password: parsed.data.password,
+    name: parsed.data.name,
+    phone: parsed.data.phone || null,
+    role: "SUPER_ADMIN"
+  });
   db.prepare(`
-    INSERT INTO users (id, name, email, password, role, phone, isActive, mustChangePassword, tokenVersion)
-    VALUES (?, ?, ?, ?, 'SUPER_ADMIN', ?, 1, 0, 0)
-  `).run(id, parsed.data.name, parsed.data.email, hashed, parsed.data.phone || null);
+    INSERT INTO users (id, supabaseUserId, name, email, password, role, phone, isActive, mustChangePassword, tokenVersion)
+    VALUES (?, ?, ?, ?, ?, 'SUPER_ADMIN', ?, 1, 0, 0)
+  `).run(id, supabaseUserId, parsed.data.name, parsed.data.email, hashed, parsed.data.phone || null);
+  void mirrorRowToSupabase("users", db.prepare("SELECT * FROM users WHERE id = ?").get(id));
   logAudit({
     userId: id,
     action: "INITIAL_SUPER_ADMIN_SETUP",
@@ -2006,7 +2501,7 @@ router.post("/setup", authLimiter, async (req, res) => {
   setAuthCookie(res, token);
   res.status(201).json({
     token,
-    user: { id, name: parsed.data.name, email: parsed.data.email, role: "SUPER_ADMIN", phone: parsed.data.phone || null }
+    user: { id, supabaseUserId, name: parsed.data.name, email: parsed.data.email, role: "SUPER_ADMIN", phone: parsed.data.phone || null }
   });
 });
 router.post("/register-customer", authLimiter, async (req, res) => {
@@ -2029,17 +2524,27 @@ router.post("/register-customer", authLimiter, async (req, res) => {
   const customerId = newId();
   const userId = newId();
   const hashed = await hashPassword(d.password);
+  const supabaseUserId = await createSupabaseAuthUserIfConfigured({
+    email: d.email,
+    password: d.password,
+    name: d.name,
+    phone: d.phone,
+    role: "CUSTOMER",
+    companyName: d.companyName
+  });
   const tx = db.transaction(() => {
     db.prepare(`
       INSERT INTO customers (id, companyName, contactPerson, phone, email, address, city, country, billingCurrency)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'UGX')
     `).run(customerId, d.companyName, d.name, d.phone, d.email, d.address || null, d.city || null, d.country || "Uganda");
     db.prepare(`
-      INSERT INTO users (id, name, email, password, role, phone, customerId, isActive, mustChangePassword, tokenVersion)
-      VALUES (?, ?, ?, ?, 'CUSTOMER', ?, ?, 1, 0, 0)
-    `).run(userId, d.name, d.email, hashed, d.phone, customerId);
+      INSERT INTO users (id, supabaseUserId, name, email, password, role, phone, customerId, isActive, mustChangePassword, tokenVersion)
+      VALUES (?, ?, ?, ?, ?, 'CUSTOMER', ?, ?, 1, 0, 0)
+    `).run(userId, supabaseUserId, d.name, d.email, hashed, d.phone, customerId);
   });
   tx();
+  void mirrorRowToSupabase("customers", db.prepare("SELECT * FROM customers WHERE id = ?").get(customerId));
+  void mirrorRowToSupabase("users", db.prepare("SELECT * FROM users WHERE id = ?").get(userId));
   logAudit({
     userId,
     action: "CUSTOMER_SELF_REGISTER",
@@ -2068,6 +2573,7 @@ router.post("/register-customer", authLimiter, async (req, res) => {
     token,
     user: {
       id: userId,
+      supabaseUserId,
       name: d.name,
       email: d.email,
       role: "CUSTOMER",
@@ -2165,7 +2671,7 @@ router.post("/logout", authenticate, (req, res) => {
 });
 router.get("/me", authenticate, (req, res) => {
   const row = db.prepare(
-    `SELECT u.id, u.name, u.email, u.role, u.phone, u.customerId, u.transporterId, u.driverId, u.clearingAgentId, u.mustChangePassword,
+    `SELECT u.id, u.supabaseUserId, u.name, u.email, u.role, u.phone, u.avatarUrl, u.customerId, u.transporterId, u.driverId, u.clearingAgentId, u.mustChangePassword,
               c.companyName as customerName, t.businessName as transporterName, t.verificationStatus as transporterVerificationStatus,
               ca.companyName as clearingAgentName, d.name as driverProfileName
        FROM users u
@@ -2396,8 +2902,12 @@ router2.post("/cases", authenticate, authorize("SUPER_ADMIN", "MANAGEMENT", "OPE
       clearingAgentId: agentId
     });
   }
+  const createdCase = db.prepare("SELECT * FROM customs_cases WHERE id = ?").get(id);
+  const createdExpenses = db.prepare("SELECT * FROM shipment_expenses WHERE customsCaseId = ?").all(id);
+  void mirrorRowToSupabase("customs_cases", createdCase);
+  if (createdExpenses.length > 0) void mirrorRowsToSupabase("shipment_expenses", createdExpenses);
   logAudit({ userId: req.user.id, action: "CREATE_CUSTOMS_CASE", entity: "CustomsCase", entityId: id, ipAddress: getClientIp(req), metadata: { caseNumber, clearanceLocation: d.clearanceLocation } });
-  res.status(201).json(db.prepare("SELECT * FROM customs_cases WHERE id = ?").get(id));
+  res.status(201).json(createdCase);
 });
 router2.patch("/cases/:id", authenticate, authorize("SUPER_ADMIN", "MANAGEMENT", "OPERATIONS", "CLEARING_AGENT"), (req, res) => {
   const existing = db.prepare("SELECT * FROM customs_cases WHERE id = ?").get(req.params.id);
@@ -2534,8 +3044,16 @@ router2.patch("/cases/:id", authenticate, authorize("SUPER_ADMIN", "MANAGEMENT",
       });
     }
   }
+  const updatedCase = db.prepare("SELECT * FROM customs_cases WHERE id = ?").get(existing.id);
+  const updatedExpenses = db.prepare("SELECT * FROM shipment_expenses WHERE customsCaseId = ?").all(existing.id);
+  void mirrorRowToSupabase("customs_cases", updatedCase);
+  if (updatedExpenses.length > 0) void mirrorRowsToSupabase("shipment_expenses", updatedExpenses);
+  if (d.status && d.status !== existing.status) {
+    const latestEvent = db.prepare("SELECT * FROM tracking_events WHERE shipmentId = ? ORDER BY createdAt DESC LIMIT 1").get(existing.shipmentId);
+    if (latestEvent) void mirrorRowToSupabase("tracking_events", latestEvent);
+  }
   logAudit({ userId: req.user.id, action: "UPDATE_CUSTOMS_CASE", entity: "CustomsCase", entityId: existing.id, ipAddress: getClientIp(req), metadata: d });
-  res.json(db.prepare("SELECT * FROM customs_cases WHERE id = ?").get(existing.id));
+  res.json(updatedCase);
 });
 var customs_default = router2;
 
@@ -2662,8 +3180,12 @@ router3.post("/customer-invoices", authenticate, authorize("SUPER_ADMIN", "MANAG
     customerId: d.customerId,
     requestedExternalChannels: ["EMAIL"]
   });
+  const createdInvoice = db.prepare("SELECT * FROM customer_invoices WHERE id = ?").get(id);
+  const createdItems = db.prepare("SELECT * FROM customer_invoice_items WHERE invoiceId = ?").all(id);
+  void mirrorRowToSupabase("customer_invoices", createdInvoice);
+  if (createdItems.length > 0) void mirrorRowsToSupabase("customer_invoice_items", createdItems);
   logAudit({ userId: req.user.id, action: "CREATE_CUSTOMER_INVOICE", entity: "CustomerInvoice", entityId: id, ipAddress: getClientIp(req), metadata: { invoiceNumber, totalAmount, currency: fx.currency, exchangeRate: fx.exchangeRate } });
-  res.status(201).json(db.prepare("SELECT * FROM customer_invoices WHERE id = ?").get(id));
+  res.status(201).json(createdInvoice);
 });
 router3.post("/customer-invoices/:id/credit-note", authenticate, authorize("SUPER_ADMIN", "MANAGEMENT", "FINANCE"), (req, res) => {
   const parsed = z3.object({
@@ -2702,8 +3224,11 @@ router3.post("/customer-invoices/:id/credit-note", authenticate, authorize("SUPE
     `).run(newCreditTotal, newBalance, nextStatus, inv.id);
   });
   tx();
+  const createdCn = db.prepare("SELECT * FROM credit_notes WHERE id = ?").get(cnId);
+  void mirrorRowToSupabase("credit_notes", createdCn);
+  void mirrorRowToSupabase("customer_invoices", db.prepare("SELECT * FROM customer_invoices WHERE id = ?").get(inv.id));
   logAudit({ userId: req.user.id, action: "ISSUE_CREDIT_NOTE", entity: "CreditNote", entityId: cnId, ipAddress: getClientIp(req), metadata: { invoiceId: inv.id, amount: parsed.data.amount } });
-  res.status(201).json(db.prepare("SELECT * FROM credit_notes WHERE id = ?").get(cnId));
+  res.status(201).json(createdCn);
 });
 router3.get("/customer-payments", authenticate, authorize("SUPER_ADMIN", "MANAGEMENT", "FINANCE", "OPERATIONS", "CUSTOMER"), (req, res) => {
   const conditions = ["1 = 1"];
@@ -2814,8 +3339,11 @@ router3.post("/customer-payments", authenticate, authorize("SUPER_ADMIN", "MANAG
     customerId: inv.customerId,
     requestedExternalChannels: ["EMAIL"]
   });
+  const createdPayment = db.prepare("SELECT * FROM customer_payments WHERE id = ?").get(paymentId);
+  void mirrorRowToSupabase("customer_payments", createdPayment);
+  void mirrorRowToSupabase("customer_invoices", db.prepare("SELECT * FROM customer_invoices WHERE id = ?").get(inv.id));
   logAudit({ userId: req.user.id, action: "RECORD_CUSTOMER_PAYMENT", entity: "CustomerPayment", entityId: paymentId, ipAddress: getClientIp(req), metadata: { receiptNumber, amount: d.amount, method: d.paymentMethod, ref: d.referenceNumber } });
-  res.status(201).json(db.prepare("SELECT * FROM customer_payments WHERE id = ?").get(paymentId));
+  res.status(201).json(createdPayment);
 });
 router3.patch("/customer-payments/:id/reconcile", authenticate, authorize("SUPER_ADMIN", "MANAGEMENT", "FINANCE"), (req, res) => {
   const parsed = z3.object({ reconciliationStatus: z3.enum(["RECORDED", "RECONCILED", "FLAGGED"]) }).safeParse(req.body);
@@ -2828,8 +3356,10 @@ router3.patch("/customer-payments/:id/reconcile", authenticate, authorize("SUPER
     return;
   }
   db.prepare("UPDATE customer_payments SET reconciliationStatus = ? WHERE id = ?").run(parsed.data.reconciliationStatus, req.params.id);
+  const reconciledPayment = db.prepare("SELECT * FROM customer_payments WHERE id = ?").get(req.params.id);
+  void mirrorRowToSupabase("customer_payments", reconciledPayment);
   logAudit({ userId: req.user.id, action: "RECONCILE_CUSTOMER_PAYMENT", entity: "CustomerPayment", entityId: req.params.id, ipAddress: getClientIp(req), metadata: parsed.data });
-  res.json(db.prepare("SELECT * FROM customer_payments WHERE id = ?").get(req.params.id));
+  res.json(reconciledPayment);
 });
 router3.get("/transporter-invoices", authenticate, authorize("SUPER_ADMIN", "MANAGEMENT", "FINANCE", "OPERATIONS", "TRANSPORTER_ADMIN"), (req, res) => {
   const conditions = ["1 = 1"];
@@ -2924,8 +3454,10 @@ router3.post("/transporter-invoices", authenticate, authorize("SUPER_ADMIN", "MA
     res.status(409).json({ message: "Duplicate supplier invoice number for this transporter." });
     return;
   }
+  const createdTinv = db.prepare("SELECT * FROM transporter_invoices WHERE id = ?").get(id);
+  void mirrorRowToSupabase("transporter_invoices", createdTinv);
   logAudit({ userId: req.user.id, action: "CREATE_TRANSPORTER_INVOICE", entity: "TransporterInvoice", entityId: id, ipAddress: getClientIp(req), metadata: { supplierInvoiceNo: d.supplierInvoiceNo, amount: d.amount } });
-  res.status(201).json(db.prepare("SELECT * FROM transporter_invoices WHERE id = ?").get(id));
+  res.status(201).json(createdTinv);
 });
 router3.patch("/transporter-invoices/:id/approve", authenticate, authorize("SUPER_ADMIN", "MANAGEMENT", "FINANCE"), (req, res) => {
   const parsed = z3.object({ status: z3.enum(["APPROVED", "DISPUTED", "CANCELLED"]) }).safeParse(req.body);
@@ -2942,8 +3474,10 @@ router3.patch("/transporter-invoices/:id/approve", authenticate, authorize("SUPE
     SET status = ?, approvedById = ?, approvedAt = datetime('now'), updatedAt = datetime('now')
     WHERE id = ?
   `).run(parsed.data.status, req.user.id, req.params.id);
+  const approvedTinv = db.prepare("SELECT * FROM transporter_invoices WHERE id = ?").get(req.params.id);
+  void mirrorRowToSupabase("transporter_invoices", approvedTinv);
   logAudit({ userId: req.user.id, action: "APPROVE_TRANSPORTER_INVOICE", entity: "TransporterInvoice", entityId: req.params.id, ipAddress: getClientIp(req), metadata: parsed.data });
-  res.json(db.prepare("SELECT * FROM transporter_invoices WHERE id = ?").get(req.params.id));
+  res.json(approvedTinv);
 });
 router3.get("/transporter-payments", authenticate, authorize("SUPER_ADMIN", "MANAGEMENT", "FINANCE", "TRANSPORTER_ADMIN"), (req, res) => {
   const conditions = ["1 = 1"];
@@ -3054,8 +3588,11 @@ router3.post("/transporter-payments", authenticate, authorize("SUPER_ADMIN", "MA
     entityId: tinv.id,
     transporterId: tinv.transporterId
   });
+  const createdPayout = db.prepare("SELECT * FROM transporter_payments WHERE id = ?").get(payId);
+  void mirrorRowToSupabase("transporter_payments", createdPayout);
+  void mirrorRowToSupabase("transporter_invoices", db.prepare("SELECT * FROM transporter_invoices WHERE id = ?").get(tinv.id));
   logAudit({ userId: req.user.id, action: "RECORD_TRANSPORTER_PAYMENT", entity: "TransporterPayment", entityId: payId, ipAddress: getClientIp(req), metadata: { voucherNumber, amount: d.amount } });
-  res.status(201).json(db.prepare("SELECT * FROM transporter_payments WHERE id = ?").get(payId));
+  res.status(201).json(createdPayout);
 });
 router3.get("/expenses", authenticate, authorize("SUPER_ADMIN", "MANAGEMENT", "FINANCE", "OPERATIONS"), (req, res) => {
   const { category, shipmentId } = req.query;
@@ -3142,8 +3679,10 @@ router3.post("/expenses", authenticate, authorize("SUPER_ADMIN", "MANAGEMENT", "
     d.expenseDate,
     req.user.id
   );
+  const createdExpense = db.prepare("SELECT * FROM shipment_expenses WHERE id = ?").get(id);
+  void mirrorRowToSupabase("shipment_expenses", createdExpense);
   logAudit({ userId: req.user.id, action: "CREATE_SHIPMENT_EXPENSE", entity: "ShipmentExpense", entityId: id, ipAddress: getClientIp(req), metadata: { category: d.category, amount: d.amount } });
-  res.status(201).json(db.prepare("SELECT * FROM shipment_expenses WHERE id = ?").get(id));
+  res.status(201).json(createdExpense);
 });
 router3.patch("/expenses/:id/pay", authenticate, authorize("SUPER_ADMIN", "MANAGEMENT", "FINANCE"), (req, res) => {
   const parsed = z3.object({
@@ -3166,8 +3705,10 @@ router3.patch("/expenses/:id/pay", authenticate, authorize("SUPER_ADMIN", "MANAG
     UPDATE shipment_expenses SET paidAmount = ?, paymentStatus = ?, paymentMethod = ?, referenceNumber = COALESCE(?, referenceNumber), updatedAt = datetime('now')
     WHERE id = ?
   `).run(newPaid, status, parsed.data.paymentMethod, parsed.data.referenceNumber || null, req.params.id);
+  const settledExpense = db.prepare("SELECT * FROM shipment_expenses WHERE id = ?").get(req.params.id);
+  void mirrorRowToSupabase("shipment_expenses", settledExpense);
   logAudit({ userId: req.user.id, action: "SETTLE_SHIPMENT_EXPENSE", entity: "ShipmentExpense", entityId: req.params.id, ipAddress: getClientIp(req), metadata: parsed.data });
-  res.json(db.prepare("SELECT * FROM shipment_expenses WHERE id = ?").get(req.params.id));
+  res.json(settledExpense);
 });
 router3.get("/profitability", authenticate, authorize("SUPER_ADMIN", "MANAGEMENT", "FINANCE"), (_req, res) => {
   const rows = db.prepare(
@@ -3456,7 +3997,7 @@ var finance_default = router3;
 
 // server/routes/network.ts
 import { Router as Router4 } from "express";
-import fs4 from "fs";
+import fs5 from "fs";
 import multer from "multer";
 import path2 from "path";
 import { z as z4 } from "zod";
@@ -3535,8 +4076,10 @@ router4.post("/customers", authenticate, authorize("SUPER_ADMIN", "MANAGEMENT", 
     d.paymentTermsDays,
     d.notes || null
   );
+  const created = db.prepare("SELECT * FROM customers WHERE id = ?").get(id);
+  void mirrorRowToSupabase("customers", created);
   logAudit({ userId: req.user.id, action: "CREATE_CUSTOMER", entity: "Customer", entityId: id, ipAddress: getClientIp(req), metadata: { companyName: d.companyName } });
-  res.status(201).json(db.prepare("SELECT * FROM customers WHERE id = ?").get(id));
+  res.status(201).json(created);
 });
 router4.put("/customers/:id", authenticate, authorize("SUPER_ADMIN", "MANAGEMENT", "OPERATIONS"), (req, res) => {
   if (!db.prepare("SELECT id FROM customers WHERE id = ?").get(req.params.id)) {
@@ -3556,8 +4099,10 @@ router4.put("/customers/:id", authenticate, authorize("SUPER_ADMIN", "MANAGEMENT
       req.params.id
     );
   }
+  const updated = db.prepare("SELECT * FROM customers WHERE id = ?").get(req.params.id);
+  void mirrorRowToSupabase("customers", updated);
   logAudit({ userId: req.user.id, action: "UPDATE_CUSTOMER", entity: "Customer", entityId: req.params.id, ipAddress: getClientIp(req) });
-  res.json(db.prepare("SELECT * FROM customers WHERE id = ?").get(req.params.id));
+  res.json(updated);
 });
 var transporterSchema = z4.object({
   businessName: z4.string().trim().min(2).max(180),
@@ -3645,8 +4190,10 @@ router4.post("/transporters", authenticate, authorize("SUPER_ADMIN", "MANAGEMENT
     d.tin || null,
     d.registrationNo || null
   );
+  const createdTrn = db.prepare("SELECT * FROM transporters WHERE id = ?").get(id);
+  void mirrorRowToSupabase("transporters", createdTrn);
   logAudit({ userId: req.user.id, action: "CREATE_TRANSPORTER", entity: "Transporter", entityId: id, ipAddress: getClientIp(req), metadata: { businessName: d.businessName } });
-  res.status(201).json(db.prepare("SELECT * FROM transporters WHERE id = ?").get(id));
+  res.status(201).json(createdTrn);
 });
 router4.put("/transporters/:id", authenticate, authorize("SUPER_ADMIN", "MANAGEMENT", "OPERATIONS", "TRANSPORTER_ADMIN"), (req, res) => {
   if (req.user.role === "TRANSPORTER_ADMIN" && req.user.transporterId !== req.params.id) {
@@ -3670,8 +4217,10 @@ router4.put("/transporters/:id", authenticate, authorize("SUPER_ADMIN", "MANAGEM
       req.params.id
     );
   }
+  const updatedTrn = db.prepare("SELECT * FROM transporters WHERE id = ?").get(req.params.id);
+  void mirrorRowToSupabase("transporters", updatedTrn);
   logAudit({ userId: req.user.id, action: "UPDATE_TRANSPORTER", entity: "Transporter", entityId: req.params.id, ipAddress: getClientIp(req) });
-  res.json(db.prepare("SELECT * FROM transporters WHERE id = ?").get(req.params.id));
+  res.json(updatedTrn);
 });
 router4.patch("/transporters/:id/verify", authenticate, authorize("SUPER_ADMIN", "MANAGEMENT"), (req, res) => {
   if (!db.prepare("SELECT id FROM transporters WHERE id = ?").get(req.params.id)) {
@@ -3692,6 +4241,8 @@ router4.patch("/transporters/:id/verify", authenticate, authorize("SUPER_ADMIN",
     SET verificationStatus = ?, verificationNotes = ?, verifiedById = ?, verifiedAt = COALESCE(?, verifiedAt), updatedAt = datetime('now')
     WHERE id = ?
   `).run(parsed.data.verificationStatus, parsed.data.verificationNotes || null, req.user.id, verifiedAt, req.params.id);
+  const verifiedTrn = db.prepare("SELECT * FROM transporters WHERE id = ?").get(req.params.id);
+  void mirrorRowToSupabase("transporters", verifiedTrn);
   logAudit({ userId: req.user.id, action: "VERIFY_TRANSPORTER", entity: "Transporter", entityId: req.params.id, ipAddress: getClientIp(req), metadata: parsed.data });
   dispatchNotification({
     eventType: "TRANSPORTER_ASSIGNMENT",
@@ -3701,7 +4252,7 @@ router4.patch("/transporters/:id/verify", authenticate, authorize("SUPER_ADMIN",
     entityId: req.params.id,
     transporterId: req.params.id
   });
-  res.json(db.prepare("SELECT * FROM transporters WHERE id = ?").get(req.params.id));
+  res.json(verifiedTrn);
 });
 router4.get("/transporters/:id/documents", authenticate, authorize("SUPER_ADMIN", "MANAGEMENT", "OPERATIONS", "TRANSPORTER_ADMIN"), (req, res) => {
   if (req.user.role === "TRANSPORTER_ADMIN" && req.user.transporterId !== req.params.id) {
@@ -3721,15 +4272,15 @@ router4.post(
   authorize("SUPER_ADMIN", "MANAGEMENT", "OPERATIONS", "TRANSPORTER_ADMIN"),
   uploadLimiter,
   uploadTrnDoc.single("file"),
-  (req, res) => {
+  async (req, res) => {
     if (req.user.role === "TRANSPORTER_ADMIN" && req.user.transporterId !== req.params.id) {
-      if (req.file) fs4.unlink(req.file.path, () => {
+      if (req.file) fs5.unlink(req.file.path, () => {
       });
       res.status(403).json({ message: "Access denied" });
       return;
     }
     if (!db.prepare("SELECT id FROM transporters WHERE id = ?").get(req.params.id)) {
-      if (req.file) fs4.unlink(req.file.path, () => {
+      if (req.file) fs5.unlink(req.file.path, () => {
       });
       res.status(404).json({ message: "Transporter not found" });
       return;
@@ -3740,7 +4291,7 @@ router4.post(
     }
     const magic = verifyFileMagicBytes(req.file.path);
     if (!magic.valid) {
-      fs4.unlink(req.file.path, () => {
+      fs5.unlink(req.file.path, () => {
       });
       res.status(415).json({ message: "File signature rejected. Upload a genuine PDF or image." });
       return;
@@ -3753,15 +4304,23 @@ router4.post(
       notes: z4.string().trim().max(300).optional().nullable()
     }).safeParse(req.body);
     if (!parsed.success) {
-      fs4.unlink(req.file.path, () => {
+      fs5.unlink(req.file.path, () => {
       });
       res.status(422).json({ message: "Invalid compliance document metadata" });
       return;
     }
     const id = newId();
+    const detectedMime = magic.detectedMime || req.file.mimetype;
+    const storagePath = `transporters/${req.params.id}/${req.file.filename}`;
+    const uploadRes = await uploadToSupabaseBucket({
+      bucket: SUPABASE_BUCKETS.transporterDocuments,
+      storagePath,
+      localFilePath: req.file.path,
+      contentType: detectedMime
+    });
     db.prepare(`
-      INSERT INTO transporter_documents (id, transporterId, docType, title, documentNumber, fileName, originalName, mimeType, sizeBytes, expiryDate, notes, uploadedById)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO transporter_documents (id, transporterId, docType, title, documentNumber, fileName, originalName, mimeType, sizeBytes, storageBucket, storagePath, expiryDate, notes, uploadedById)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       id,
       req.params.id,
@@ -3770,17 +4329,21 @@ router4.post(
       parsed.data.documentNumber || null,
       req.file.filename,
       req.file.originalname,
-      magic.detectedMime || req.file.mimetype,
+      detectedMime,
       req.file.size,
+      SUPABASE_BUCKETS.transporterDocuments,
+      uploadRes.uploaded ? storagePath : null,
       parsed.data.expiryDate || null,
       parsed.data.notes || null,
       req.user.id
     );
+    const savedDoc = db.prepare("SELECT * FROM transporter_documents WHERE id = ?").get(id);
+    void mirrorRowToSupabase("transporter_documents", savedDoc);
     logAudit({ userId: req.user.id, action: "UPLOAD_TRANSPORTER_DOC", entity: "TransporterDocument", entityId: id, ipAddress: getClientIp(req) });
-    res.status(201).json(db.prepare("SELECT * FROM transporter_documents WHERE id = ?").get(id));
+    res.status(201).json(savedDoc);
   }
 );
-router4.get("/transporters/:id/documents/:docId/file", authenticate, authorize("SUPER_ADMIN", "MANAGEMENT", "OPERATIONS", "TRANSPORTER_ADMIN"), (req, res) => {
+router4.get("/transporters/:id/documents/:docId/file", authenticate, authorize("SUPER_ADMIN", "MANAGEMENT", "OPERATIONS", "TRANSPORTER_ADMIN"), async (req, res) => {
   if (req.user.role === "TRANSPORTER_ADMIN" && req.user.transporterId !== req.params.id) {
     res.status(403).json({ message: "Access denied" });
     return;
@@ -3790,15 +4353,22 @@ router4.get("/transporters/:id/documents/:docId/file", authenticate, authorize("
     res.status(404).json({ message: "Document not found" });
     return;
   }
-  const fullPath = path2.resolve(TRANSPORTER_DOCS_DIR, path2.basename(doc.fileName));
-  if (!fs4.existsSync(fullPath)) {
-    res.status(404).json({ message: "Document file missing on disk" });
-    return;
-  }
   res.setHeader("Content-Type", doc.mimeType);
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("Content-Disposition", `inline; filename="${doc.originalName.replace(/[^a-zA-Z0-9._-]/g, "_")}"`);
-  res.sendFile(fullPath);
+  const fullPath = path2.resolve(TRANSPORTER_DOCS_DIR, path2.basename(doc.fileName));
+  if (fs5.existsSync(fullPath)) {
+    res.sendFile(fullPath);
+    return;
+  }
+  if (doc.storageBucket && doc.storagePath) {
+    const cloudBuf = await downloadFromSupabaseBucket(doc.storageBucket, doc.storagePath);
+    if (cloudBuf) {
+      res.send(cloudBuf);
+      return;
+    }
+  }
+  res.status(404).json({ message: "Document file missing on disk and cloud storage" });
 });
 var clearingAgentSchema = z4.object({
   companyName: z4.string().trim().min(2).max(160),
@@ -3853,8 +4423,10 @@ router4.post("/clearing-agents", authenticate, authorize("SUPER_ADMIN", "MANAGEM
     d.licenceExpiry || null,
     d.bankPaymentDetails || null
   );
+  const createdAgent = db.prepare("SELECT * FROM clearing_agents WHERE id = ?").get(id);
+  void mirrorRowToSupabase("clearing_agents", createdAgent);
   logAudit({ userId: req.user.id, action: "CREATE_CLEARING_AGENT", entity: "ClearingAgent", entityId: id, ipAddress: getClientIp(req) });
-  res.status(201).json(db.prepare("SELECT * FROM clearing_agents WHERE id = ?").get(id));
+  res.status(201).json(createdAgent);
 });
 var vehicleSchema = z4.object({
   transporterId: z4.string().min(1),
@@ -3929,8 +4501,10 @@ router4.post("/vehicles", authenticate, authorize("SUPER_ADMIN", "MANAGEMENT", "
       d.comesaPermitExpiry || null,
       d.status
     );
+    const createdVehicle = db.prepare("SELECT * FROM vehicles WHERE id = ?").get(id);
+    void mirrorRowToSupabase("vehicles", createdVehicle);
     logAudit({ userId: req.user.id, action: "CREATE_VEHICLE", entity: "Vehicle", entityId: id, ipAddress: getClientIp(req), metadata: { registrationNo: d.registrationNo, transporterId: d.transporterId } });
-    res.status(201).json(db.prepare("SELECT * FROM vehicles WHERE id = ?").get(id));
+    res.status(201).json(createdVehicle);
   } catch {
     res.status(409).json({ message: "A vehicle with this registration number is already registered." });
   }
@@ -4005,8 +4579,10 @@ router4.post("/drivers", authenticate, authorize("SUPER_ADMIN", "MANAGEMENT", "O
       d.emergencyContact || null,
       d.status
     );
+    const createdDriver = db.prepare("SELECT * FROM drivers WHERE id = ?").get(id);
+    void mirrorRowToSupabase("drivers", createdDriver);
     logAudit({ userId: req.user.id, action: "CREATE_DRIVER", entity: "Driver", entityId: id, ipAddress: getClientIp(req), metadata: { name: d.name, transporterId: d.transporterId } });
-    res.status(201).json(db.prepare("SELECT * FROM drivers WHERE id = ?").get(id));
+    res.status(201).json(createdDriver);
   } catch {
     res.status(409).json({ message: "A driver with this phone or driving permit number already exists." });
   }
@@ -4055,7 +4631,9 @@ router4.post("/routes", authenticate, authorize("SUPER_ADMIN", "MANAGEMENT", "OP
     d.estimatedDays ?? null,
     isCrossBorder
   );
-  res.status(201).json(db.prepare("SELECT * FROM routes WHERE id = ?").get(id));
+  const createdRoute = db.prepare("SELECT * FROM routes WHERE id = ?").get(id);
+  void mirrorRowToSupabase("routes", createdRoute);
+  res.status(201).json(createdRoute);
 });
 router4.get("/goods", authenticate, (_req, res) => {
   res.json({ data: db.prepare("SELECT * FROM goods_types ORDER BY name ASC").all() });
@@ -4094,7 +4672,9 @@ router4.post("/rates", authenticate, authorize("SUPER_ADMIN", "MANAGEMENT", "OPE
     INSERT INTO freight_rates (id, routeId, transportMode, vehicleType, pricingModel, rateAmount, currency, notes)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
   `).run(id, d.routeId, d.transportMode, d.vehicleType || null, d.pricingModel, d.rateAmount, d.currency, d.notes || null);
-  res.status(201).json(db.prepare("SELECT * FROM freight_rates WHERE id = ?").get(id));
+  const createdRate = db.prepare("SELECT * FROM freight_rates WHERE id = ?").get(id);
+  void mirrorRowToSupabase("freight_rates", createdRate);
+  res.status(201).json(createdRate);
 });
 router4.get("/roles", authenticate, (_req, res) => {
   res.json({ data: db.prepare("SELECT * FROM roles ORDER BY code ASC").all() });
@@ -4180,12 +4760,20 @@ router4.post("/users", authenticate, authorize("SUPER_ADMIN", "MANAGEMENT"), asy
   }
   const id = newId();
   const hashed = await hashPassword(d.password);
+  const supabaseUserId = await createSupabaseAuthUserIfConfigured({
+    email: d.email,
+    password: d.password,
+    name: d.name,
+    phone: d.phone || null,
+    role: d.role
+  });
   try {
     db.prepare(`
-      INSERT INTO users (id, name, email, password, role, phone, customerId, transporterId, driverId, clearingAgentId, isActive, mustChangePassword, tokenVersion)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, 0)
+      INSERT INTO users (id, supabaseUserId, name, email, password, role, phone, customerId, transporterId, driverId, clearingAgentId, isActive, mustChangePassword, tokenVersion)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, 0)
     `).run(
       id,
+      supabaseUserId,
       d.name,
       d.email,
       hashed,
@@ -4197,8 +4785,9 @@ router4.post("/users", authenticate, authorize("SUPER_ADMIN", "MANAGEMENT"), asy
       d.clearingAgentId || null,
       d.mustChangePassword ? 1 : 0
     );
+    void mirrorRowToSupabase("users", db.prepare("SELECT * FROM users WHERE id = ?").get(id));
     logAudit({ userId: req.user.id, action: "CREATE_USER", entity: "User", entityId: id, ipAddress: getClientIp(req), metadata: { email: d.email, role: d.role } });
-    res.status(201).json(db.prepare("SELECT id, name, email, role, phone, customerId, transporterId, driverId, clearingAgentId, isActive, createdAt FROM users WHERE id = ?").get(id));
+    res.status(201).json(db.prepare("SELECT id, supabaseUserId, name, email, role, phone, customerId, transporterId, driverId, clearingAgentId, isActive, createdAt FROM users WHERE id = ?").get(id));
   } catch {
     res.status(409).json({ message: "A user with this email already exists." });
   }
@@ -4236,8 +4825,9 @@ router4.put("/users/:id", authenticate, authorize("SUPER_ADMIN", "MANAGEMENT"), 
       req.params.id
     );
   }
+  void mirrorRowToSupabase("users", db.prepare("SELECT * FROM users WHERE id = ?").get(req.params.id));
   logAudit({ userId: req.user.id, action: "UPDATE_USER", entity: "User", entityId: req.params.id, ipAddress: getClientIp(req), metadata: parsed.data });
-  res.json(db.prepare("SELECT id, name, email, role, phone, isActive, createdAt FROM users WHERE id = ?").get(req.params.id));
+  res.json(db.prepare("SELECT id, supabaseUserId, name, email, role, phone, isActive, createdAt FROM users WHERE id = ?").get(req.params.id));
 });
 var network_default = router4;
 
@@ -4365,8 +4955,10 @@ router5.post("/quotations", authenticate, authorize("SUPER_ADMIN", "MANAGEMENT",
     recipientRoles: isCustomer ? ["SUPER_ADMIN", "MANAGEMENT", "OPERATIONS"] : void 0,
     requestedExternalChannels: ["EMAIL"]
   });
+  const createdQuote = db.prepare("SELECT * FROM customer_quotations WHERE id = ?").get(id);
+  void mirrorRowToSupabase("customer_quotations", createdQuote);
   logAudit({ userId: req.user.id, action: "CREATE_QUOTATION", entity: "CustomerQuotation", entityId: id, ipAddress: getClientIp(req), metadata: { quoteNumber, status } });
-  res.status(201).json(db.prepare("SELECT * FROM customer_quotations WHERE id = ?").get(id));
+  res.status(201).json(createdQuote);
 });
 router5.patch("/quotations/:id", authenticate, authorize("SUPER_ADMIN", "MANAGEMENT", "OPERATIONS", "FINANCE", "CUSTOMER"), (req, res) => {
   const existing = db.prepare("SELECT * FROM customer_quotations WHERE id = ?").get(req.params.id);
@@ -4385,7 +4977,9 @@ router5.patch("/quotations/:id", authenticate, authorize("SUPER_ADMIN", "MANAGEM
       return;
     }
     db.prepare(`UPDATE customer_quotations SET status = ?, updatedAt = datetime('now') WHERE id = ?`).run(status, req.params.id);
-    res.json(db.prepare("SELECT * FROM customer_quotations WHERE id = ?").get(req.params.id));
+    const updatedCustomerQuote = db.prepare("SELECT * FROM customer_quotations WHERE id = ?").get(req.params.id);
+    void mirrorRowToSupabase("customer_quotations", updatedCustomerQuote);
+    res.json(updatedCustomerQuote);
     return;
   }
   const parsed = z5.object({
@@ -4449,7 +5043,9 @@ router5.patch("/quotations/:id", authenticate, authorize("SUPER_ADMIN", "MANAGEM
       requestedExternalChannels: ["EMAIL"]
     });
   }
-  res.json(db.prepare("SELECT * FROM customer_quotations WHERE id = ?").get(req.params.id));
+  const updatedQuote = db.prepare("SELECT * FROM customer_quotations WHERE id = ?").get(req.params.id);
+  void mirrorRowToSupabase("customer_quotations", updatedQuote);
+  res.json(updatedQuote);
 });
 router5.post("/quotations/:id/convert", authenticate, authorize("SUPER_ADMIN", "MANAGEMENT", "OPERATIONS"), (req, res) => {
   const qt = db.prepare("SELECT * FROM customer_quotations WHERE id = ?").get(req.params.id);
@@ -4514,8 +5110,16 @@ router5.post("/quotations/:id/convert", authenticate, authorize("SUPER_ADMIN", "
     db.prepare(`UPDATE customer_quotations SET status = 'CONVERTED', updatedAt = datetime('now') WHERE id = ?`).run(qt.id);
   });
   tx();
+  const createdShipment = db.prepare("SELECT * FROM shipments WHERE id = ?").get(shipmentId);
+  const createdLegs = db.prepare("SELECT * FROM shipment_legs WHERE shipmentId = ?").all(shipmentId);
+  const createdEvents = db.prepare("SELECT * FROM tracking_events WHERE shipmentId = ?").all(shipmentId);
+  const convertedQuote = db.prepare("SELECT * FROM customer_quotations WHERE id = ?").get(qt.id);
+  void mirrorRowToSupabase("shipments", createdShipment);
+  void mirrorRowToSupabase("customer_quotations", convertedQuote);
+  if (createdLegs.length > 0) void mirrorRowsToSupabase("shipment_legs", createdLegs);
+  if (createdEvents.length > 0) void mirrorRowsToSupabase("tracking_events", createdEvents);
   logAudit({ userId: req.user.id, action: "CONVERT_QUOTATION", entity: "Shipment", entityId: shipmentId, ipAddress: getClientIp(req), metadata: { quoteNumber: qt.quoteNumber } });
-  res.status(201).json(db.prepare("SELECT * FROM shipments WHERE id = ?").get(shipmentId));
+  res.status(201).json(createdShipment);
 });
 var createRfqSchema = z5.object({
   title: z5.string().trim().min(3).max(180),
@@ -4657,8 +5261,12 @@ router5.post("/rfqs", authenticate, authorize("SUPER_ADMIN", "MANAGEMENT", "OPER
       requestedExternalChannels: ["EMAIL", "WHATSAPP"]
     });
   }
+  const createdRfq = db.prepare("SELECT * FROM rfqs WHERE id = ?").get(rfqId);
+  const createdInvitations = db.prepare("SELECT * FROM rfq_invitations WHERE rfqId = ?").all(rfqId);
+  void mirrorRowToSupabase("rfqs", createdRfq);
+  if (createdInvitations.length > 0) void mirrorRowsToSupabase("rfq_invitations", createdInvitations);
   logAudit({ userId: req.user.id, action: "CREATE_RFQ", entity: "RFQ", entityId: rfqId, ipAddress: getClientIp(req), metadata: { rfqNumber, invitedCount: d.invitedTransporterIds.length } });
-  res.status(201).json(db.prepare("SELECT * FROM rfqs WHERE id = ?").get(rfqId));
+  res.status(201).json(createdRfq);
 });
 router5.post("/rfqs/:id/bids", authenticate, authorize("SUPER_ADMIN", "MANAGEMENT", "OPERATIONS", "TRANSPORTER_ADMIN"), (req, res) => {
   const rfq = db.prepare("SELECT * FROM rfqs WHERE id = ?").get(req.params.id);
@@ -4736,8 +5344,14 @@ router5.post("/rfqs/:id/bids", authenticate, authorize("SUPER_ADMIN", "MANAGEMEN
     entityId: rfq.id,
     recipientRoles: ["SUPER_ADMIN", "MANAGEMENT", "OPERATIONS"]
   });
+  const createdBid = db.prepare("SELECT * FROM transporter_bids WHERE id = ?").get(bidId);
+  const updatedRfq = db.prepare("SELECT * FROM rfqs WHERE id = ?").get(rfq.id);
+  const updatedInvitations = db.prepare("SELECT * FROM rfq_invitations WHERE rfqId = ? AND transporterId = ?").all(rfq.id, transporterId);
+  void mirrorRowToSupabase("rfqs", updatedRfq);
+  void mirrorRowToSupabase("transporter_bids", createdBid);
+  if (updatedInvitations.length > 0) void mirrorRowsToSupabase("rfq_invitations", updatedInvitations);
   logAudit({ userId: req.user.id, action: "SUBMIT_TRANSPORTER_BID", entity: "TransporterBid", entityId: bidId, ipAddress: getClientIp(req), metadata: { rfqId: rfq.id, amount: d.quotedAmount } });
-  res.status(201).json(db.prepare("SELECT * FROM transporter_bids WHERE id = ?").get(bidId));
+  res.status(201).json(createdBid);
 });
 router5.post("/rfqs/:id/recommend/:bidId", authenticate, authorize("SUPER_ADMIN", "MANAGEMENT", "OPERATIONS"), (req, res) => {
   const bid = db.prepare("SELECT id FROM transporter_bids WHERE id = ? AND rfqId = ?").get(req.params.bidId, req.params.id);
@@ -4759,7 +5373,9 @@ router5.post("/rfqs/:id/recommend/:bidId", authenticate, authorize("SUPER_ADMIN"
     entityId: req.params.id,
     recipientRoles: ["SUPER_ADMIN", "MANAGEMENT"]
   });
-  res.json(db.prepare("SELECT * FROM rfqs WHERE id = ?").get(req.params.id));
+  const recommendedRfq = db.prepare("SELECT * FROM rfqs WHERE id = ?").get(req.params.id);
+  void mirrorRowToSupabase("rfqs", recommendedRfq);
+  res.json(recommendedRfq);
 });
 router5.post("/rfqs/:id/approve/:bidId", authenticate, authorize("SUPER_ADMIN", "MANAGEMENT"), (req, res) => {
   const approvalRationale = String(req.body?.approvalRationale || "").trim();
@@ -4879,6 +5495,17 @@ router5.post("/rfqs/:id/approve/:bidId", authenticate, authorize("SUPER_ADMIN", 
     recipientRoles: ["OPERATIONS", "FINANCE"],
     requestedExternalChannels: ["EMAIL", "SMS"]
   });
+  const awardedRfq = db.prepare("SELECT * FROM rfqs WHERE id = ?").get(rfq.id);
+  const allBids = db.prepare("SELECT * FROM transporter_bids WHERE rfqId = ?").all(rfq.id);
+  const createdAssignment = db.prepare("SELECT * FROM transporter_assignments WHERE id = ?").get(result.assignmentId);
+  void mirrorRowToSupabase("rfqs", awardedRfq);
+  if (allBids.length > 0) void mirrorRowsToSupabase("transporter_bids", allBids);
+  if (result.targetShipmentId) {
+    void mirrorRowToSupabase("shipments", db.prepare("SELECT * FROM shipments WHERE id = ?").get(result.targetShipmentId));
+    const legs = db.prepare("SELECT * FROM shipment_legs WHERE shipmentId = ?").all(result.targetShipmentId);
+    if (legs.length > 0) void mirrorRowsToSupabase("shipment_legs", legs);
+  }
+  if (createdAssignment) void mirrorRowToSupabase("transporter_assignments", createdAssignment);
   logAudit({
     userId: req.user.id,
     action: "APPROVE_AND_AWARD_RFQ",
@@ -4889,7 +5516,7 @@ router5.post("/rfqs/:id/approve/:bidId", authenticate, authorize("SUPER_ADMIN", 
   });
   res.json({
     message: "Transporter approved and contract assignment created.",
-    assignment: db.prepare("SELECT * FROM transporter_assignments WHERE id = ?").get(result.assignmentId)
+    assignment: createdAssignment
   });
 });
 router5.get("/assignments", authenticate, authorize("SUPER_ADMIN", "MANAGEMENT", "OPERATIONS", "FINANCE", "TRANSPORTER_ADMIN", "DRIVER"), (req, res) => {
@@ -4990,8 +5617,13 @@ router5.post("/assignments/manual", authenticate, authorize("SUPER_ADMIN", "MANA
     entityId: id,
     transporterId: d.transporterId
   });
+  const createdAssignment = db.prepare("SELECT * FROM transporter_assignments WHERE id = ?").get(id);
+  void mirrorRowToSupabase("transporter_assignments", createdAssignment);
+  if (d.shipmentLegId) {
+    void mirrorRowToSupabase("shipment_legs", db.prepare("SELECT * FROM shipment_legs WHERE id = ?").get(d.shipmentLegId));
+  }
   logAudit({ userId: req.user.id, action: "MANUAL_TRANSPORTER_ASSIGNMENT", entity: "TransporterAssignment", entityId: id, ipAddress: getClientIp(req), metadata: { rationale: d.approvalRationale } });
-  res.status(201).json(db.prepare("SELECT * FROM transporter_assignments WHERE id = ?").get(id));
+  res.status(201).json(createdAssignment);
 });
 router5.patch("/assignments/:id/dispatch", authenticate, authorize("SUPER_ADMIN", "MANAGEMENT", "OPERATIONS", "TRANSPORTER_ADMIN"), (req, res) => {
   const assignment = db.prepare("SELECT * FROM transporter_assignments WHERE id = ?").get(req.params.id);
@@ -5045,8 +5677,13 @@ router5.patch("/assignments/:id/dispatch", authenticate, authorize("SUPER_ADMIN"
     driverId: drv.id,
     recipientRoles: ["OPERATIONS"]
   });
+  const updatedAssignment = db.prepare("SELECT * FROM transporter_assignments WHERE id = ?").get(assignment.id);
+  void mirrorRowToSupabase("transporter_assignments", updatedAssignment);
+  if (assignment.shipmentLegId) {
+    void mirrorRowToSupabase("shipment_legs", db.prepare("SELECT * FROM shipment_legs WHERE id = ?").get(assignment.shipmentLegId));
+  }
   logAudit({ userId: req.user.id, action: "ASSIGN_VEHICLE_DRIVER", entity: "TransporterAssignment", entityId: assignment.id, ipAddress: getClientIp(req), metadata: { vehicleReg: veh.registrationNo, driverName: drv.name } });
-  res.json(db.prepare("SELECT * FROM transporter_assignments WHERE id = ?").get(assignment.id));
+  res.json(updatedAssignment);
 });
 router5.patch("/assignments/:id/rate", authenticate, authorize("SUPER_ADMIN", "MANAGEMENT", "OPERATIONS"), (req, res) => {
   const parsed = z5.object({
@@ -5077,13 +5714,16 @@ router5.patch("/assignments/:id/rate", authenticate, authorize("SUPER_ADMIN", "M
     `).run(Number((stats.avgR || 0).toFixed(2)), stats.cnt, parsed.data.wasOnTime ? 1 : 0, asg.transporterId);
   });
   tx();
-  res.json(db.prepare("SELECT * FROM transporter_assignments WHERE id = ?").get(asg.id));
+  const ratedAssignment = db.prepare("SELECT * FROM transporter_assignments WHERE id = ?").get(asg.id);
+  void mirrorRowToSupabase("transporter_assignments", ratedAssignment);
+  void mirrorRowToSupabase("transporters", db.prepare("SELECT * FROM transporters WHERE id = ?").get(asg.transporterId));
+  res.json(ratedAssignment);
 });
 var procurement_default = router5;
 
 // server/routes/settings.ts
 import { Router as Router6 } from "express";
-import fs5 from "fs";
+import fs6 from "fs";
 import multer2 from "multer";
 import path3 from "path";
 import { z as z6 } from "zod";
@@ -5133,6 +5773,7 @@ router6.put("/settings", authenticate, authorize("SUPER_ADMIN"), (req, res) => {
       ...entries.map(([, v]) => v === "" ? null : v)
     );
   }
+  void mirrorRowToSupabase("company_settings", db.prepare("SELECT * FROM company_settings WHERE id = ?").get("default"));
   logAudit({ userId: req.user?.id, action: "SETTINGS_UPDATED", entity: "CompanySettings", entityId: "default", ipAddress: getClientIp(req), metadata: { fields: entries.map(([k]) => k) } });
   res.json(db.prepare("SELECT * FROM company_settings WHERE id = ?").get("default"));
 });
@@ -5142,34 +5783,51 @@ router6.post(
   authorize("SUPER_ADMIN"),
   uploadLimiter,
   uploadLogo.single("logo"),
-  (req, res) => {
+  async (req, res) => {
     if (!req.file) {
       res.status(400).json({ message: "Please select an image file (JPEG, PNG, or WebP)." });
       return;
     }
     const check = verifyFileMagicBytes(req.file.path);
     if (!check.valid || check.detectedMime === "application/pdf") {
-      fs5.unlink(req.file.path, () => {
+      fs6.unlink(req.file.path, () => {
       });
       res.status(415).json({ message: "Only valid JPEG, PNG, or WebP images are permitted." });
       return;
     }
-    const logoUrl = `/api/settings/logo/${req.file.filename}`;
+    const storagePath = `logos/${req.file.filename}`;
+    const uploaded = await uploadToSupabaseBucket({
+      bucket: SUPABASE_BUCKETS.companyLogos,
+      storagePath,
+      localFilePath: req.file.path,
+      contentType: check.detectedMime || req.file.mimetype
+    });
+    const logoUrl = uploaded.uploaded && uploaded.publicUrl ? uploaded.publicUrl : `/api/settings/logo/${req.file.filename}`;
     db.prepare(`UPDATE company_settings SET logoUrl = ?, updatedAt = datetime('now') WHERE id = 'default'`).run(logoUrl);
+    void mirrorRowToSupabase("company_settings", db.prepare("SELECT * FROM company_settings WHERE id = ?").get("default"));
     logAudit({ userId: req.user?.id, action: "COMPANY_LOGO_UPDATED", entity: "CompanySettings", entityId: "default", ipAddress: getClientIp(req) });
     res.json({ logoUrl });
   }
 );
-router6.get("/settings/logo/:filename", (req, res) => {
+router6.get("/settings/logo/:filename", async (req, res) => {
   const safeName = path3.basename(req.params.filename);
   const fullPath = path3.resolve(LOGOS_UPLOAD_DIR, safeName);
   const rel = path3.relative(LOGOS_UPLOAD_DIR, fullPath);
-  if (rel.startsWith("..") || path3.isAbsolute(rel) || !fs5.existsSync(fullPath)) {
+  if (rel.startsWith("..") || path3.isAbsolute(rel)) {
     res.status(404).json({ message: "Logo not found" });
     return;
   }
   res.setHeader("X-Content-Type-Options", "nosniff");
-  res.sendFile(fullPath);
+  if (fs6.existsSync(fullPath)) {
+    res.sendFile(fullPath);
+    return;
+  }
+  const cloudBuf = await downloadFromSupabaseBucket(SUPABASE_BUCKETS.companyLogos, `logos/${safeName}`);
+  if (cloudBuf) {
+    res.send(cloudBuf);
+    return;
+  }
+  res.status(404).json({ message: "Logo not found" });
 });
 router6.get("/notifications", authenticate, (req, res) => {
   const rows = db.prepare("SELECT * FROM notifications WHERE userId = ? ORDER BY createdAt DESC LIMIT 50").all(req.user.id);
@@ -5253,8 +5911,10 @@ router6.post("/support", authenticate, authorize("CUSTOMER", "SUPER_ADMIN", "MAN
     entityId: id,
     recipientRoles: ["SUPER_ADMIN", "MANAGEMENT", "OPERATIONS"]
   });
+  const createdTicket = db.prepare("SELECT * FROM support_tickets WHERE id = ?").get(id);
+  void mirrorRowToSupabase("support_tickets", createdTicket);
   logAudit({ userId: req.user.id, action: "CREATE_SUPPORT_TICKET", entity: "SupportTicket", entityId: id, ipAddress: getClientIp(req) });
-  res.status(201).json(db.prepare("SELECT * FROM support_tickets WHERE id = ?").get(id));
+  res.status(201).json(createdTicket);
 });
 router6.patch("/support/:id", authenticate, authorize("SUPER_ADMIN", "MANAGEMENT", "OPERATIONS"), (req, res) => {
   const parsed = z6.object({
@@ -5284,13 +5944,15 @@ router6.patch("/support/:id", authenticate, authorize("SUPER_ADMIN", "MANAGEMENT
     entityId: ticket.id,
     customerId: ticket.customerId
   });
-  res.json(db.prepare("SELECT * FROM support_tickets WHERE id = ?").get(req.params.id));
+  const updatedTicket = db.prepare("SELECT * FROM support_tickets WHERE id = ?").get(req.params.id);
+  void mirrorRowToSupabase("support_tickets", updatedTicket);
+  res.json(updatedTicket);
 });
 var settings_default = router6;
 
 // server/routes/shipments.ts
 import { Router as Router7 } from "express";
-import fs6 from "fs";
+import fs7 from "fs";
 import multer3 from "multer";
 import path4 from "path";
 import { z as z7 } from "zod";
@@ -5664,22 +6326,11 @@ router7.post(
       recipientRoles: ["SUPER_ADMIN", "MANAGEMENT", "OPERATIONS"],
       requestedExternalChannels: ["EMAIL"]
     });
-    void syncShipmentToAppwrite({
-      id: shipmentId,
-      shipmentNumber,
-      trackingNumber,
-      customerId,
-      shipmentMode: d.shipmentMode,
-      cargoScope: d.cargoScope,
-      cargoDescription: d.cargoDescription,
-      originCity: d.originCity,
-      originCountry: d.originCountry,
-      destCity: d.destCity,
-      destCountry: d.destCountry,
-      status: "BOOKING_RECEIVED",
-      agreedCustomerRevenue: revenue,
-      currency: fx.currency
-    });
+    void mirrorRowToSupabase("shipments", db.prepare("SELECT * FROM shipments WHERE id = ?").get(shipmentId));
+    void mirrorRowsToSupabase("shipment_items", db.prepare("SELECT * FROM shipment_items WHERE shipmentId = ?").all(shipmentId));
+    void mirrorRowsToSupabase("shipment_legs", db.prepare("SELECT * FROM shipment_legs WHERE shipmentId = ?").all(shipmentId));
+    void mirrorRowsToSupabase("customs_cases", db.prepare("SELECT * FROM customs_cases WHERE shipmentId = ?").all(shipmentId));
+    void mirrorRowsToSupabase("tracking_events", db.prepare("SELECT * FROM tracking_events WHERE shipmentId = ?").all(shipmentId));
     res.status(201).json(db.prepare("SELECT * FROM shipments WHERE id = ?").get(shipmentId));
   }
 );
@@ -5883,6 +6534,7 @@ router7.post("/shipments/:id/legs", authenticate, authorize("SUPER_ADMIN", "MANA
     d.requiredDocuments || null,
     d.instructions || null
   );
+  void mirrorRowToSupabase("shipment_legs", db.prepare("SELECT * FROM shipment_legs WHERE id = ?").get(id));
   logAudit({ userId: req.user.id, action: "ADD_SHIPMENT_LEG", entity: "ShipmentLeg", entityId: id, ipAddress: getClientIp(req) });
   res.status(201).json(db.prepare("SELECT * FROM shipment_legs WHERE id = ?").get(id));
 });
@@ -6014,6 +6666,8 @@ router7.patch(
     if (ioRef2) {
       ioRef2.to(`shipment:${req.params.id}`).emit("shipment_updated", { shipmentId: req.params.id, legId: req.params.legId });
     }
+    void mirrorRowToSupabase("shipment_legs", db.prepare("SELECT * FROM shipment_legs WHERE id = ?").get(req.params.legId));
+    void mirrorRowToSupabase("shipments", db.prepare("SELECT * FROM shipments WHERE id = ?").get(req.params.id));
     logAudit({ userId: req.user.id, action: "UPDATE_SHIPMENT_LEG", entity: "ShipmentLeg", entityId: req.params.legId, ipAddress: getClientIp(req), metadata: allowedPayload });
     res.json(db.prepare("SELECT * FROM shipment_legs WHERE id = ?").get(req.params.legId));
   }
@@ -6039,6 +6693,7 @@ router7.patch("/shipments/:id/status", authenticate, authorize("SUPER_ADMIN", "M
     INSERT INTO tracking_events (id, shipmentId, status, location, notes, isPublic, recordedById)
     VALUES (?, ?, ?, 'Bainz Operations Control', ?, 1, ?)
   `).run(newId(), req.params.id, parsed.data.status, `Operations update: ${parsed.data.reason}`, req.user.id);
+  void mirrorRowToSupabase("shipments", db.prepare("SELECT * FROM shipments WHERE id = ?").get(req.params.id));
   logAudit({ userId: req.user.id, action: "MANUAL_STATUS_OVERRIDE", entity: "Shipment", entityId: req.params.id, ipAddress: getClientIp(req), metadata: parsed.data });
   if (ioRef2) ioRef2.to(`shipment:${req.params.id}`).emit("shipment_updated", { shipmentId: req.params.id });
   res.json(db.prepare("SELECT * FROM shipments WHERE id = ?").get(req.params.id));
@@ -6112,6 +6767,8 @@ router7.post(
       });
     }
     if (ioRef2) ioRef2.to(`shipment:${req.params.id}`).emit("shipment_updated", { shipmentId: req.params.id });
+    void mirrorRowToSupabase("tracking_events", db.prepare("SELECT * FROM tracking_events WHERE id = ?").get(id));
+    void mirrorRowToSupabase("shipments", db.prepare("SELECT * FROM shipments WHERE id = ?").get(req.params.id));
     logAudit({ userId: req.user.id, action: "ADD_TRACKING_EVENT", entity: "TrackingEvent", entityId: id, ipAddress: getClientIp(req), metadata: { status: d.status, location: d.location } });
     res.status(201).json(db.prepare("SELECT * FROM tracking_events WHERE id = ?").get(id));
   }
@@ -6176,6 +6833,7 @@ router7.post(
         recordedAt: (/* @__PURE__ */ new Date()).toISOString()
       });
     }
+    void mirrorRowToSupabase("gps_locations", db.prepare("SELECT * FROM gps_locations WHERE id = ?").get(id));
     res.status(201).json(db.prepare("SELECT * FROM gps_locations WHERE id = ?").get(id));
   }
 );
@@ -6185,9 +6843,9 @@ router7.post(
   authorize("SUPER_ADMIN", "MANAGEMENT", "OPERATIONS", "FINANCE", "CLEARING_AGENT", "TRANSPORTER_ADMIN", "DRIVER"),
   uploadLimiter,
   uploadDoc.single("file"),
-  (req, res) => {
+  async (req, res) => {
     if (!canUserAccessShipment(req.user, req.params.id)) {
-      if (req.file) fs6.unlink(req.file.path, () => {
+      if (req.file) fs7.unlink(req.file.path, () => {
       });
       res.status(403).json({ message: "Access denied" });
       return;
@@ -6198,7 +6856,7 @@ router7.post(
     }
     const magic = verifyFileMagicBytes(req.file.path);
     if (!magic.valid) {
-      fs6.unlink(req.file.path, () => {
+      fs7.unlink(req.file.path, () => {
       });
       res.status(415).json({ message: "Invalid file signature. Only genuine PDF, JPEG, PNG, or WebP files are accepted." });
       return;
@@ -6214,7 +6872,7 @@ router7.post(
       notes: z7.string().trim().max(400).optional().nullable()
     }).safeParse(req.body);
     if (!parsed.success) {
-      fs6.unlink(req.file.path, () => {
+      fs7.unlink(req.file.path, () => {
       });
       res.status(422).json({ message: "Invalid document metadata", errors: parsed.error.flatten() });
       return;
@@ -6222,11 +6880,19 @@ router7.post(
     const d = parsed.data;
     const isVisible = d.isCustomerVisible === false || d.isCustomerVisible === "false" || d.isCustomerVisible === "0" ? 0 : 1;
     const id = newId();
+    const detectedMime = magic.detectedMime || req.file.mimetype;
+    const storagePath = `shipments/${req.params.id}/${req.file.filename}`;
+    const uploadRes = await uploadToSupabaseBucket({
+      bucket: SUPABASE_BUCKETS.shipmentDocuments,
+      storagePath,
+      localFilePath: req.file.path,
+      contentType: detectedMime
+    });
     db.prepare(`
       INSERT INTO shipment_documents (
         id, shipmentId, customsCaseId, shipmentLegId, docType, title, referenceNo,
-        fileName, originalName, mimeType, sizeBytes, expiryDate, isCustomerVisible, notes, uploadedById
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        fileName, originalName, mimeType, sizeBytes, storageBucket, storagePath, expiryDate, isCustomerVisible, notes, uploadedById
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       id,
       req.params.id,
@@ -6237,18 +6903,22 @@ router7.post(
       d.referenceNo || null,
       req.file.filename,
       req.file.originalname,
-      magic.detectedMime || req.file.mimetype,
+      detectedMime,
       req.file.size,
+      SUPABASE_BUCKETS.shipmentDocuments,
+      uploadRes.uploaded ? storagePath : null,
       d.expiryDate || null,
       isVisible,
       d.notes || null,
       req.user.id
     );
-    logAudit({ userId: req.user.id, action: "UPLOAD_SHIPMENT_DOC", entity: "ShipmentDocument", entityId: id, ipAddress: getClientIp(req), metadata: { docType: d.docType } });
-    res.status(201).json(db.prepare("SELECT * FROM shipment_documents WHERE id = ?").get(id));
+    const savedDoc = db.prepare("SELECT * FROM shipment_documents WHERE id = ?").get(id);
+    void mirrorRowToSupabase("shipment_documents", savedDoc);
+    logAudit({ userId: req.user.id, action: "UPLOAD_SHIPMENT_DOC", entity: "ShipmentDocument", entityId: id, ipAddress: getClientIp(req), metadata: { docType: d.docType, supabaseUploaded: uploadRes.uploaded } });
+    res.status(201).json(savedDoc);
   }
 );
-router7.get("/shipments/:id/documents/:docId/file", authenticate, (req, res) => {
+router7.get("/shipments/:id/documents/:docId/file", authenticate, async (req, res) => {
   if (!canUserAccessShipment(req.user, req.params.id)) {
     res.status(403).json({ message: "Access denied" });
     return;
@@ -6262,21 +6932,28 @@ router7.get("/shipments/:id/documents/:docId/file", authenticate, (req, res) => 
     res.status(403).json({ message: "This internal document is not authorized for customer download." });
     return;
   }
-  const fullPath = path4.resolve(DOCS_UPLOAD_DIR, path4.basename(doc.fileName));
-  if (!fs6.existsSync(fullPath)) {
-    res.status(404).json({ message: "Document file missing on disk" });
-    return;
-  }
   res.setHeader("Content-Type", doc.mimeType);
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("Content-Disposition", `inline; filename="${doc.originalName.replace(/[^a-zA-Z0-9._-]/g, "_")}"`);
-  res.sendFile(fullPath);
+  const fullPath = path4.resolve(DOCS_UPLOAD_DIR, path4.basename(doc.fileName));
+  if (fs7.existsSync(fullPath)) {
+    res.sendFile(fullPath);
+    return;
+  }
+  if (doc.storageBucket && doc.storagePath) {
+    const cloudBuf = await downloadFromSupabaseBucket(doc.storageBucket, doc.storagePath);
+    if (cloudBuf) {
+      res.send(cloudBuf);
+      return;
+    }
+  }
+  res.status(404).json({ message: "Document file missing on disk and cloud storage" });
 });
 router7.post(
   "/shipments/:id/deliver",
   authenticate,
   authorize("SUPER_ADMIN", "MANAGEMENT", "OPERATIONS", "TRANSPORTER_ADMIN", "DRIVER"),
-  (req, res) => {
+  async (req, res) => {
     if (!canUserAccessShipment(req.user, req.params.id)) {
       res.status(403).json({ message: "Access denied" });
       return;
@@ -6307,18 +6984,35 @@ router7.post(
       res.status(404).json({ message: "Transport leg not found for this shipment" });
       return;
     }
-    if (d.signatureDataUrl && !/^data:image\/(png|jpeg|webp);base64,[a-z0-9+/=]+$/i.test(d.signatureDataUrl)) {
+    let signatureStoragePath = null;
+    const sigMatch = d.signatureDataUrl?.match(/^data:(image\/(?:png|jpeg|webp));base64,([a-z0-9+/=]+)$/i);
+    if (d.signatureDataUrl && !sigMatch) {
       res.status(422).json({ message: "Signature must be a valid PNG, JPEG, or WebP image." });
       return;
     }
     const id = newId();
+    if (sigMatch) {
+      const mime = sigMatch[1].toLowerCase();
+      const ext = mime === "image/jpeg" ? "jpg" : mime === "image/webp" ? "webp" : "png";
+      const sigBuf = Buffer.from(sigMatch[2], "base64");
+      const uploadPath = `pod/${req.params.id}/sig-${id}.${ext}`;
+      const uploaded = await uploadToSupabaseBucket({
+        bucket: SUPABASE_BUCKETS.podDeliveries,
+        storagePath: uploadPath,
+        fileBuffer: sigBuf,
+        contentType: mime
+      });
+      if (uploaded.uploaded) {
+        signatureStoragePath = uploadPath;
+      }
+    }
     const nowIso = (/* @__PURE__ */ new Date()).toISOString();
     const tx = db.transaction(() => {
       db.prepare(`
         INSERT INTO delivery_confirmations (
           id, shipmentId, shipmentLegId, recipientName, recipientPhone, recipientIdNumber,
-          signatureDataUrl, photoDocumentId, conditionNotes, latitude, longitude, confirmedById, deliveredAt
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          signatureDataUrl, signatureStoragePath, photoDocumentId, conditionNotes, latitude, longitude, confirmedById, deliveredAt
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         id,
         req.params.id,
@@ -6327,6 +7021,7 @@ router7.post(
         d.recipientPhone || null,
         d.recipientIdNumber || null,
         d.signatureDataUrl || null,
+        signatureStoragePath,
         d.photoDocumentId || null,
         d.conditionNotes || null,
         d.latitude ?? null,
@@ -6374,6 +7069,11 @@ router7.post(
       return shouldDeliver;
     });
     const isFinalDelivered = tx();
+    void mirrorRowToSupabase("delivery_confirmations", db.prepare("SELECT * FROM delivery_confirmations WHERE id = ?").get(id));
+    void mirrorRowToSupabase("shipments", db.prepare("SELECT * FROM shipments WHERE id = ?").get(req.params.id));
+    if (d.shipmentLegId) {
+      void mirrorRowToSupabase("shipment_legs", db.prepare("SELECT * FROM shipment_legs WHERE id = ?").get(d.shipmentLegId));
+    }
     dispatchNotification({
       eventType: isFinalDelivered ? "SUCCESSFUL_DELIVERY" : "DELIVERY_ARRIVAL",
       title: isFinalDelivered ? `Cargo Delivered: ${shp.trackingNumber}` : `Leg Handover Confirmed: ${shp.trackingNumber}`,
@@ -6406,10 +7106,14 @@ function extractCookieToken(cookieHeader) {
 }
 async function createApp(options = {}) {
   initializeDatabase();
+  if (config.providers.supabaseStorageConfigured) {
+    void ensureSupabaseBuckets();
+  }
   const app = express();
   app.set("trust proxy", 1);
   const server = http.createServer(app);
   const io = new SocketIOServer(server, {
+    destroyUpgrade: false,
     cors: {
       origin: config.isProduction && config.allowedOrigin ? config.allowedOrigin : true,
       credentials: true
@@ -6476,8 +7180,8 @@ async function createApp(options = {}) {
     const googleMapsApiKey = (process.env.VITE_GOOGLE_MAPS_API_KEY || process.env.GOOGLE_MAPS_API_KEY || "").trim();
     res.json({ googleMapsApiKey });
   });
-  app.get("/api/public/appwrite-config", (_req, res) => {
-    res.json(getAppwritePublicConfig());
+  app.get("/api/public/supabase-config", async (_req, res) => {
+    res.json(await getSupabasePublicConfig());
   });
   app.use("/api/auth", auth_default);
   app.use("/api", settings_default);
@@ -6510,11 +7214,18 @@ async function createApp(options = {}) {
     if (!config.isProduction) {
       const { createServer: createViteServer } = await import("vite");
       const vite = await createViteServer({
-        server: { middlewareMode: true },
+        server: {
+          middlewareMode: true,
+          allowedHosts: true,
+          ws: {
+            server,
+            path: "/vite-hmr"
+          }
+        },
         appType: "spa"
       });
       app.use(vite.middlewares);
-    } else if (fs7.existsSync(distDir)) {
+    } else if (fs8.existsSync(distDir)) {
       app.use(express.static(distDir));
       app.get("*", (_req, res) => {
         res.sendFile(path5.join(distDir, "index.html"));

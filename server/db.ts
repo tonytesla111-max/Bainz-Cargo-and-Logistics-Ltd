@@ -159,6 +159,8 @@ export function initializeDatabase(): void {
       originalName TEXT NOT NULL,
       mimeType TEXT NOT NULL,
       sizeBytes INTEGER NOT NULL,
+      storageBucket TEXT DEFAULT 'transporter-documents',
+      storagePath TEXT,
       expiryDate TEXT,
       verificationStatus TEXT NOT NULL DEFAULT 'PENDING',
       verifiedById TEXT,
@@ -226,11 +228,13 @@ export function initializeDatabase(): void {
     -- 8. Users (Staff, Management, Clearing Agents, Transporter Admins, Drivers, Customers)
     CREATE TABLE IF NOT EXISTS users (
       id TEXT PRIMARY KEY,
+      supabaseUserId TEXT UNIQUE,
       name TEXT NOT NULL,
       email TEXT NOT NULL UNIQUE,
       password TEXT NOT NULL,
       role TEXT NOT NULL REFERENCES roles(code),
       phone TEXT,
+      avatarUrl TEXT,
       isActive INTEGER NOT NULL DEFAULT 1,
       mustChangePassword INTEGER NOT NULL DEFAULT 0,
       tokenVersion INTEGER NOT NULL DEFAULT 0,
@@ -549,6 +553,8 @@ export function initializeDatabase(): void {
       originalName TEXT NOT NULL,
       mimeType TEXT NOT NULL,
       sizeBytes INTEGER NOT NULL,
+      storageBucket TEXT DEFAULT 'shipment-documents',
+      storagePath TEXT,
       expiryDate TEXT,
       isCustomerVisible INTEGER NOT NULL DEFAULT 1,
       notes TEXT,
@@ -601,6 +607,7 @@ export function initializeDatabase(): void {
       recipientPhone TEXT,
       recipientIdNumber TEXT,
       signatureDataUrl TEXT,
+      signatureStoragePath TEXT,
       photoDocumentId TEXT REFERENCES shipment_documents(id) ON DELETE SET NULL,
       conditionNotes TEXT,
       latitude REAL,
@@ -811,6 +818,21 @@ export function initializeDatabase(): void {
     CREATE UNIQUE INDEX IF NOT EXISTS idx_cpay_ref_unique ON customer_payments(invoiceId, paymentMethod, referenceNumber) WHERE referenceNumber IS NOT NULL;
     CREATE UNIQUE INDEX IF NOT EXISTS idx_tpay_ref_unique ON transporter_payments(transporterInvoiceId, paymentMethod, referenceNumber) WHERE referenceNumber IS NOT NULL;
   `);
+
+  const ensureColumn = (table: string, column: string, definition: string) => {
+    const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+    if (!cols.some((c) => c.name === column)) {
+      db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+    }
+  };
+  ensureColumn('users', 'supabaseUserId', 'TEXT');
+  ensureColumn('users', 'avatarUrl', 'TEXT');
+  db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_users_supabase_uid ON users(supabaseUserId) WHERE supabaseUserId IS NOT NULL`);
+  ensureColumn('transporter_documents', 'storageBucket', `TEXT DEFAULT 'transporter-documents'`);
+  ensureColumn('transporter_documents', 'storagePath', 'TEXT');
+  ensureColumn('shipment_documents', 'storageBucket', `TEXT DEFAULT 'shipment-documents'`);
+  ensureColumn('shipment_documents', 'storagePath', 'TEXT');
+  ensureColumn('delivery_confirmations', 'signatureStoragePath', 'TEXT');
 
   db.prepare(`INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('version', ?)`).run(TARGET_SCHEMA_VERSION);
 

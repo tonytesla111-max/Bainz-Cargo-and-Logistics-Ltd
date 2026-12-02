@@ -7,6 +7,7 @@ import {
   KeyRound,
   LayoutDashboard,
   LogOut,
+  Mail,
   Plus,
   Truck,
   UserCheck,
@@ -17,6 +18,29 @@ import { getHomePathForRole, useAuth, type WorkspacePersona } from '../context/A
 import { ApiError } from '../lib/api';
 import { ROLE_LABELS } from '../lib/format';
 import { AlertBanner, Button, FormField, Modal } from './ui';
+
+function GoogleMark() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" className="shrink-0">
+      <path
+        fill="#4285F4"
+        d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+      />
+      <path
+        fill="#34A853"
+        d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
+      />
+      <path
+        fill="#FBBC05"
+        d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
+      />
+      <path
+        fill="#EA4335"
+        d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
+      />
+    </svg>
+  );
+}
 
 function getWorkspaceLabel(w: WorkspacePersona): string {
   if (w.role === 'CUSTOMER') return w.customerName || w.name;
@@ -38,46 +62,88 @@ function getWorkspaceSubtitle(w: WorkspacePersona): string {
 
 type OnboardType = 'CUSTOMER' | 'TRANSPORTER' | 'AGENCY' | null;
 
-export function AppwriteAuthModal({
+export function SupabaseAuthModal({
   open,
   onClose,
 }: {
   open: boolean;
   onClose: () => void;
 }) {
-  const { appwriteConfig, loginWithAppwrite, registerWithAppwrite, login } = useAuth();
+  const {
+    supabaseConfig,
+    loginWithSupabase,
+    registerWithSupabase,
+    loginWithGoogle,
+    sendMagicLink,
+    sendPasswordReset,
+    login,
+  } = useAuth();
   const navigate = useNavigate();
 
-  const [mode, setMode] = useState<'signin' | 'signup'>('signin');
+  const [mode, setMode] = useState<'signin' | 'signup' | 'magic' | 'reset'>('signin');
   const [name, setName] = useState('');
   const [companyName, setCompanyName] = useState('');
   const [phone, setPhone] = useState('+256');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [oauthSubmitting, setOauthSubmitting] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [infoMsg, setInfoMsg] = useState<string | null>(null);
+
+  const handleGoogleLogin = async () => {
+    setErr(null);
+    setInfoMsg(null);
+    setOauthSubmitting(true);
+    try {
+      await loginWithGoogle();
+    } catch (error) {
+      setErr(error instanceof Error ? error.message : 'Unable to start Google Sign-In.');
+      setOauthSubmitting(false);
+    }
+  };
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setErr(null);
+    setInfoMsg(null);
     setSubmitting(true);
     try {
-      let signedUser;
-      if (appwriteConfig.configured) {
+      if (supabaseConfig.configured) {
+        if (mode === 'magic') {
+          await sendMagicLink(email);
+          setInfoMsg(`Magic sign-in link sent to ${email}. Check your inbox to open your session.`);
+          return;
+        }
+        if (mode === 'reset') {
+          await sendPasswordReset(email);
+          setInfoMsg(`Password reset instructions sent to ${email}.`);
+          return;
+        }
         if (mode === 'signup') {
-          signedUser = await registerWithAppwrite({
+          const res = await registerWithSupabase({
             name,
             email,
             password,
             companyName: companyName || undefined,
             phone: phone || undefined,
           });
-        } else {
-          signedUser = await loginWithAppwrite(email, password);
+          if (res.requiresEmailConfirmation || !res.user) {
+            setInfoMsg(`Confirmation link sent to ${email}. Confirm your email, then sign in.`);
+            setMode('signin');
+            return;
+          }
+          onClose();
+          navigate(getHomePathForRole(res.user.role), { replace: true });
+          return;
         }
-      } else {
-        signedUser = await login(email, password);
+        const signedUser = await loginWithSupabase(email, password);
+        onClose();
+        navigate(getHomePathForRole(signedUser.role), { replace: true });
+        return;
       }
+
+      const signedUser = await login(email, password);
       onClose();
       navigate(getHomePathForRole(signedUser.role), { replace: true });
     } catch (error) {
@@ -97,79 +163,124 @@ export function AppwriteAuthModal({
     <Modal
       open={open}
       onClose={onClose}
-      title={appwriteConfig.configured ? 'Appwrite Account Sign In' : 'Platform Account Sign In'}
+      title={supabaseConfig.configured ? 'Supabase Account Sign In' : 'Platform Account Sign In'}
       subtitle={
-        appwriteConfig.configured
-          ? `Connected to Appwrite Project ${appwriteConfig.projectId}`
-          : 'Sign in with registered credentials (set VITE_APPWRITE_PROJECT_ID to enable Appwrite SSO)'
+        supabaseConfig.configured
+          ? 'Sign in with Google, Email & Password, or Magic Link'
+          : 'Sign in with registered credentials (set SUPABASE_URL & SUPABASE_ANON_KEY to enable Supabase Auth)'
       }
     >
-      <form onSubmit={handleSubmit} className="space-y-4">
-        {appwriteConfig.configured && (
-          <div className="flex items-center gap-1 p-1 bg-[#E9EFF7] rounded-full w-fit">
+      <div className="space-y-4">
+        {supabaseConfig.configured && (
+          <div className="space-y-2">
             <button
               type="button"
-              onClick={() => { setMode('signin'); setErr(null); }}
-              className={`px-4 py-1.5 rounded-full text-xs font-semibold transition-colors ${
-                mode === 'signin' ? 'bg-[#0B1A2E] text-[#FF6B00]' : 'text-slate-600'
-              }`}
+              onClick={handleGoogleLogin}
+              disabled={oauthSubmitting || !supabaseConfig.googleEnabled}
+              className="w-full inline-flex items-center justify-center gap-2.5 px-4 py-2.5 rounded-2xl border border-black/15 bg-white hover:bg-[#F3F6FA] text-xs font-semibold text-[#0B1A2E] transition-colors disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
             >
-              Sign In
+              <GoogleMark />
+              {oauthSubmitting ? 'Redirecting to Google...' : 'Continue with Google'}
             </button>
-            <button
-              type="button"
-              onClick={() => { setMode('signup'); setErr(null); }}
-              className={`px-4 py-1.5 rounded-full text-xs font-semibold transition-colors ${
-                mode === 'signup' ? 'bg-[#0B1A2E] text-[#FF6B00]' : 'text-slate-600'
-              }`}
-            >
-              Create Account
-            </button>
+            {!supabaseConfig.googleEnabled && (
+              <p className="text-[11px] text-slate-500 text-center">
+                Google OAuth is off in your Supabase project — enable it under Authentication &rarr; Providers &rarr; Google.
+              </p>
+            )}
+          </div>
+        )}
+
+        {supabaseConfig.configured && (
+          <div className="flex flex-wrap items-center gap-1 p-1 bg-[#E9EFF7] rounded-full w-fit">
+            {(
+              [
+                { id: 'signin', label: 'Sign In' },
+                { id: 'signup', label: 'Create Account' },
+                { id: 'magic', label: 'Magic Link' },
+                { id: 'reset', label: 'Reset Password' },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => {
+                  setMode(tab.id);
+                  setErr(null);
+                  setInfoMsg(null);
+                }}
+                className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-colors ${
+                  mode === tab.id ? 'bg-[#0B1A2E] text-[#FF6B00]' : 'text-slate-600'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
           </div>
         )}
 
         <AlertBanner type="error" message={err} onClose={() => setErr(null)} />
+        <AlertBanner type="success" message={infoMsg} onClose={() => setInfoMsg(null)} />
 
-        {appwriteConfig.configured && mode === 'signup' && (
-          <>
-            <div className="grid sm:grid-cols-2 gap-3">
-              <FormField label="Full Name" required>
-                <input className="bcl-input" value={name} onChange={(e) => setName(e.target.value)} required />
+        <form onSubmit={handleSubmit} className="space-y-4">
+          {supabaseConfig.configured && mode === 'signup' && (
+            <>
+              <div className="grid sm:grid-cols-2 gap-3">
+                <FormField label="Full Name" required>
+                  <input className="bcl-input" value={name} onChange={(e) => setName(e.target.value)} required />
+                </FormField>
+                <FormField label="Phone (+256)">
+                  <input className="bcl-input font-mono" value={phone} onChange={(e) => setPhone(e.target.value)} />
+                </FormField>
+              </div>
+              <FormField label="Company / Shipper Name (Optional)">
+                <input
+                  className="bcl-input"
+                  value={companyName}
+                  onChange={(e) => setCompanyName(e.target.value)}
+                  placeholder="Leave blank for individual account"
+                />
               </FormField>
-              <FormField label="Phone (+256)">
-                <input className="bcl-input font-mono" value={phone} onChange={(e) => setPhone(e.target.value)} />
-              </FormField>
-            </div>
-            <FormField label="Company / Shipper Name (Optional)">
-              <input className="bcl-input" value={companyName} onChange={(e) => setCompanyName(e.target.value)} placeholder="Leave blank for individual account" />
+            </>
+          )}
+
+          <FormField label="Email Address" required>
+            <input type="email" className="bcl-input" value={email} onChange={(e) => setEmail(e.target.value)} required />
+          </FormField>
+
+          {mode !== 'magic' && mode !== 'reset' && (
+            <FormField label="Password" required>
+              <input
+                type="password"
+                className="bcl-input"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                minLength={8}
+                required
+              />
             </FormField>
-          </>
-        )}
+          )}
 
-        <FormField label="Email Address" required>
-          <input type="email" className="bcl-input" value={email} onChange={(e) => setEmail(e.target.value)} required />
-        </FormField>
-
-        <FormField label="Password" required>
-          <input type="password" className="bcl-input" value={password} onChange={(e) => setPassword(e.target.value)} minLength={8} required />
-        </FormField>
-
-        <div className="flex justify-end gap-2 pt-2">
-          <Button type="button" variant="secondary" onClick={onClose}>
-            Cancel
-          </Button>
-          <Button type="submit" variant="accent" disabled={submitting}>
-            <KeyRound size={14} />
-            {submitting
-              ? 'Authenticating...'
-              : mode === 'signup' && appwriteConfig.configured
-                ? 'Register via Appwrite'
-                : appwriteConfig.configured
-                  ? 'Sign In via Appwrite'
-                  : 'Sign In'}
-          </Button>
-        </div>
-      </form>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="secondary" onClick={onClose}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="accent" disabled={submitting}>
+              {mode === 'magic' || mode === 'reset' ? <Mail size={14} /> : <KeyRound size={14} />}
+              {submitting
+                ? 'Please wait...'
+                : mode === 'magic'
+                  ? 'Send Magic Link'
+                  : mode === 'reset'
+                    ? 'Send Reset Link'
+                    : mode === 'signup' && supabaseConfig.configured
+                      ? 'Register via Supabase'
+                      : supabaseConfig.configured
+                        ? 'Sign In via Supabase'
+                        : 'Sign In'}
+            </Button>
+          </div>
+        </form>
+      </div>
     </Modal>
   );
 }
@@ -185,7 +296,7 @@ export function WorkspaceSwitcher({
     user,
     workspaces,
     allowDemoWorkspaces,
-    appwriteConfig,
+    supabaseConfig,
     logout,
     switchWorkspace,
     createQuickCustomer,
@@ -343,7 +454,7 @@ export function WorkspaceSwitcher({
           type="button"
           onClick={() => setAuthModalOpen(true)}
           className={triggerClass}
-          aria-label="Appwrite Sign In"
+          aria-label="Supabase Account Sign In"
         >
           <KeyRound size={13} className="shrink-0" />
           <span className="hidden sm:inline">Account</span>
@@ -361,7 +472,7 @@ export function WorkspaceSwitcher({
             <span className="hidden sm:inline">Sign Out</span>
           </button>
         )}
-        <AppwriteAuthModal open={authModalOpen} onClose={() => setAuthModalOpen(false)} />
+        <SupabaseAuthModal open={authModalOpen} onClose={() => setAuthModalOpen(false)} />
       </div>
     );
   }
@@ -408,7 +519,7 @@ export function WorkspaceSwitcher({
                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-[#0B1A2E] text-[#FF6B00] hover:opacity-90 shrink-0"
               >
                 <KeyRound size={11} />
-                {appwriteConfig.configured ? 'Appwrite Sign In' : 'Sign In'}
+                {supabaseConfig.configured ? 'Supabase Sign In' : 'Sign In'}
               </button>
             </div>
             <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain divide-y divide-slate-100">
@@ -448,7 +559,7 @@ export function WorkspaceSwitcher({
         </>
       )}
 
-      <AppwriteAuthModal open={authModalOpen} onClose={() => setAuthModalOpen(false)} />
+      <SupabaseAuthModal open={authModalOpen} onClose={() => setAuthModalOpen(false)} />
 
       <Modal
         open={Boolean(onboardType)}

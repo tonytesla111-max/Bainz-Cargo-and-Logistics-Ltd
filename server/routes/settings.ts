@@ -6,6 +6,12 @@ import { z } from 'zod';
 import { config, LOGOS_UPLOAD_DIR } from '../config.ts';
 import { db, newId } from '../db.ts';
 import { authenticate, authorize, uploadLimiter, type AuthedRequest } from '../middleware/auth.ts';
+import {
+  SUPABASE_BUCKETS,
+  downloadFromSupabaseBucket,
+  mirrorRowToSupabase,
+  uploadToSupabaseBucket,
+} from '../supabase.ts';
 import { dispatchNotification } from '../utils/notifications.ts';
 import { generateCode, getClientIp, logAudit, verifyFileMagicBytes } from '../utils/security.ts';
 
@@ -60,6 +66,7 @@ router.put('/settings', authenticate, authorize('SUPER_ADMIN'), (req: AuthedRequ
       ...entries.map(([, v]) => (v === '' ? null : v))
     );
   }
+  void mirrorRowToSupabase('company_settings', db.prepare('SELECT * FROM company_settings WHERE id = ?').get('default') as Record<string, unknown>);
   logAudit({ userId: req.user?.id, action: 'SETTINGS_UPDATED', entity: 'CompanySettings', entityId: 'default', ipAddress: getClientIp(req), metadata: { fields: entries.map(([k]) => k) } });
   res.json(db.prepare('SELECT * FROM company_settings WHERE id = ?').get('default'));
 });
@@ -70,7 +77,7 @@ router.post(
   authorize('SUPER_ADMIN'),
   uploadLimiter,
   uploadLogo.single('logo'),
-  (req: AuthedRequest, res: Response) => {
+  async (req: AuthedRequest, res: Response) => {
     if (!req.file) {
       res.status(400).json({ message: 'Please select an image file (JPEG, PNG, or WebP).' });
       return;
@@ -81,23 +88,40 @@ router.post(
       res.status(415).json({ message: 'Only valid JPEG, PNG, or WebP images are permitted.' });
       return;
     }
-    const logoUrl = `/api/settings/logo/${req.file.filename}`;
+    const storagePath = `logos/${req.file.filename}`;
+    const uploaded = await uploadToSupabaseBucket({
+      bucket: SUPABASE_BUCKETS.companyLogos,
+      storagePath,
+      localFilePath: req.file.path,
+      contentType: check.detectedMime || req.file.mimetype,
+    });
+    const logoUrl = uploaded.uploaded && uploaded.publicUrl ? uploaded.publicUrl : `/api/settings/logo/${req.file.filename}`;
     db.prepare(`UPDATE company_settings SET logoUrl = ?, updatedAt = datetime('now') WHERE id = 'default'`).run(logoUrl);
+    void mirrorRowToSupabase('company_settings', db.prepare('SELECT * FROM company_settings WHERE id = ?').get('default') as Record<string, unknown>);
     logAudit({ userId: req.user?.id, action: 'COMPANY_LOGO_UPDATED', entity: 'CompanySettings', entityId: 'default', ipAddress: getClientIp(req) });
     res.json({ logoUrl });
   }
 );
 
-router.get('/settings/logo/:filename', (req: Request, res: Response) => {
+router.get('/settings/logo/:filename', async (req: Request, res: Response) => {
   const safeName = path.basename(req.params.filename);
   const fullPath = path.resolve(LOGOS_UPLOAD_DIR, safeName);
   const rel = path.relative(LOGOS_UPLOAD_DIR, fullPath);
-  if (rel.startsWith('..') || path.isAbsolute(rel) || !fs.existsSync(fullPath)) {
+  if (rel.startsWith('..') || path.isAbsolute(rel)) {
     res.status(404).json({ message: 'Logo not found' });
     return;
   }
   res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.sendFile(fullPath);
+  if (fs.existsSync(fullPath)) {
+    res.sendFile(fullPath);
+    return;
+  }
+  const cloudBuf = await downloadFromSupabaseBucket(SUPABASE_BUCKETS.companyLogos, `logos/${safeName}`);
+  if (cloudBuf) {
+    res.send(cloudBuf);
+    return;
+  }
+  res.status(404).json({ message: 'Logo not found' });
 });
 
 // ── NOTIFICATIONS ────────────────────────────────────────────────────────────
@@ -201,8 +225,10 @@ router.post('/support', authenticate, authorize('CUSTOMER', 'SUPER_ADMIN', 'MANA
     entityId: id,
     recipientRoles: ['SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS'],
   });
+  const createdTicket = db.prepare('SELECT * FROM support_tickets WHERE id = ?').get(id) as Record<string, unknown>;
+  void mirrorRowToSupabase('support_tickets', createdTicket);
   logAudit({ userId: req.user!.id, action: 'CREATE_SUPPORT_TICKET', entity: 'SupportTicket', entityId: id, ipAddress: getClientIp(req) });
-  res.status(201).json(db.prepare('SELECT * FROM support_tickets WHERE id = ?').get(id));
+  res.status(201).json(createdTicket);
 });
 
 router.patch('/support/:id', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS'), (req: AuthedRequest, res: Response) => {
@@ -233,7 +259,9 @@ router.patch('/support/:id', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT'
     entityId: ticket.id,
     customerId: ticket.customerId,
   });
-  res.json(db.prepare('SELECT * FROM support_tickets WHERE id = ?').get(req.params.id));
+  const updatedTicket = db.prepare('SELECT * FROM support_tickets WHERE id = ?').get(req.params.id) as Record<string, unknown>;
+  void mirrorRowToSupabase('support_tickets', updatedTicket);
+  res.json(updatedTicket);
 });
 
 export default router;

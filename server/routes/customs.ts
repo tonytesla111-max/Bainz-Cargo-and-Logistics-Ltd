@@ -2,6 +2,7 @@ import { Router, type Response } from 'express';
 import { z } from 'zod';
 import { CURRENCIES, CUSTOMS_STATUSES } from '../config.ts';
 import { db, newId } from '../db.ts';
+import { mirrorRowToSupabase, mirrorRowsToSupabase } from '../supabase.ts';
 import { authenticate, authorize, type AuthedRequest } from '../middleware/auth.ts';
 import { dispatchNotification } from '../utils/notifications.ts';
 import { computeUgxAmount, generateCode, getClientIp, logAudit } from '../utils/security.ts';
@@ -184,8 +185,13 @@ router.post('/cases', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT', 'OPER
     });
   }
 
+  const createdCase = db.prepare('SELECT * FROM customs_cases WHERE id = ?').get(id) as Record<string, unknown>;
+  const createdExpenses = db.prepare('SELECT * FROM shipment_expenses WHERE customsCaseId = ?').all(id) as Array<Record<string, unknown>>;
+  void mirrorRowToSupabase('customs_cases', createdCase);
+  if (createdExpenses.length > 0) void mirrorRowsToSupabase('shipment_expenses', createdExpenses);
+
   logAudit({ userId: req.user!.id, action: 'CREATE_CUSTOMS_CASE', entity: 'CustomsCase', entityId: id, ipAddress: getClientIp(req), metadata: { caseNumber, clearanceLocation: d.clearanceLocation } });
-  res.status(201).json(db.prepare('SELECT * FROM customs_cases WHERE id = ?').get(id));
+  res.status(201).json(createdCase);
 });
 
 // PATCH /api/customs/cases/:id — Update clearance status, declarations, duties, inspection & release
@@ -334,8 +340,17 @@ router.patch('/cases/:id', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT', 
     }
   }
 
+  const updatedCase = db.prepare('SELECT * FROM customs_cases WHERE id = ?').get(existing.id) as Record<string, unknown>;
+  const updatedExpenses = db.prepare('SELECT * FROM shipment_expenses WHERE customsCaseId = ?').all(existing.id) as Array<Record<string, unknown>>;
+  void mirrorRowToSupabase('customs_cases', updatedCase);
+  if (updatedExpenses.length > 0) void mirrorRowsToSupabase('shipment_expenses', updatedExpenses);
+  if (d.status && d.status !== existing.status) {
+    const latestEvent = db.prepare('SELECT * FROM tracking_events WHERE shipmentId = ? ORDER BY createdAt DESC LIMIT 1').get(existing.shipmentId) as Record<string, unknown> | undefined;
+    if (latestEvent) void mirrorRowToSupabase('tracking_events', latestEvent);
+  }
+
   logAudit({ userId: req.user!.id, action: 'UPDATE_CUSTOMS_CASE', entity: 'CustomsCase', entityId: existing.id, ipAddress: getClientIp(req), metadata: d });
-  res.json(db.prepare('SELECT * FROM customs_cases WHERE id = ?').get(existing.id));
+  res.json(updatedCase);
 });
 
 export default router;

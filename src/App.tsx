@@ -6,6 +6,9 @@ import { ProductionAuthGate } from './components/ProductionAuthGate';
 import { OfflineIndicator } from './components/PwaControls';
 import { AuthProvider, useAuth, type UserRole } from './context/AuthContext';
 
+const AuthCallbackPage = lazy(() =>
+  import('./pages/AuthCallbackPage').then((m) => ({ default: m.AuthCallbackPage }))
+);
 const ClearingAgencyPortalPage = lazy(() =>
   import('./pages/ClearingAgencyPortalPage').then((m) => ({ default: m.ClearingAgencyPortalPage }))
 );
@@ -108,8 +111,9 @@ export default function App() {
           <OfflineIndicator />
           <Suspense fallback={<RouteLoadingFallback />}>
             <Routes>
-              {/* Public Cargo Tracking */}
+              {/* Public Cargo Tracking & Supabase OAuth Callback */}
               <Route path="/track" element={<PublicTrackingPage />} />
+              <Route path="/auth/callback" element={<AuthCallbackPage />} />
               <Route path="/login" element={<CatchAllRedirect />} />
 
               {/* Dedicated Simplified Partner & Customer Portals */}

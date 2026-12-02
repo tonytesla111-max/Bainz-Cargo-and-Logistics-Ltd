@@ -7,9 +7,9 @@ import multer from 'multer';
 import path from 'path';
 import { Server as SocketIOServer } from 'socket.io';
 import { fileURLToPath } from 'url';
-import { getAppwritePublicConfig } from './server/appwrite.ts';
 import { config } from './server/config.ts';
 import { db, initializeDatabase } from './server/db.ts';
+import { ensureSupabaseBuckets, getSupabasePublicConfig } from './server/supabase.ts';
 import { apiLimiter, canUserAccessShipment, type AuthenticatedUser } from './server/middleware/auth.ts';
 import authRoutes from './server/routes/auth.ts';
 import customsRoutes from './server/routes/customs.ts';
@@ -36,6 +36,9 @@ function extractCookieToken(cookieHeader: string | undefined): string | undefine
 
 export async function createApp(options: { attachVite?: boolean } = {}) {
   initializeDatabase();
+  if (config.providers.supabaseStorageConfigured) {
+    void ensureSupabaseBuckets();
+  }
   const app = express();
   app.set('trust proxy', 1);
 
@@ -130,9 +133,9 @@ export async function createApp(options: { attachVite?: boolean } = {}) {
     res.json({ googleMapsApiKey });
   });
 
-  // Public runtime Appwrite configuration (never exposes server API keys)
-  app.get('/api/public/appwrite-config', (_req: Request, res: Response) => {
-    res.json(getAppwritePublicConfig());
+  // Public runtime Supabase configuration (never exposes server service_role key)
+  app.get('/api/public/supabase-config', async (_req: Request, res: Response) => {
+    res.json(await getSupabasePublicConfig());
   });
 
   // Domain API Routes

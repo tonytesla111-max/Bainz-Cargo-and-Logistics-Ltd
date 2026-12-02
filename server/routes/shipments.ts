@@ -4,7 +4,13 @@ import multer from 'multer';
 import path from 'path';
 import type { Server as SocketIOServer } from 'socket.io';
 import { z } from 'zod';
-import { syncShipmentToAppwrite } from '../appwrite.ts';
+import {
+  SUPABASE_BUCKETS,
+  downloadFromSupabaseBucket,
+  mirrorRowToSupabase,
+  mirrorRowsToSupabase,
+  uploadToSupabaseBucket,
+} from '../supabase.ts';
 import {
   CARGO_SCOPES,
   CURRENCIES,
@@ -428,22 +434,11 @@ router.post(
       requestedExternalChannels: ['EMAIL'],
     });
 
-    void syncShipmentToAppwrite({
-      id: shipmentId,
-      shipmentNumber,
-      trackingNumber,
-      customerId,
-      shipmentMode: d.shipmentMode,
-      cargoScope: d.cargoScope,
-      cargoDescription: d.cargoDescription,
-      originCity: d.originCity,
-      originCountry: d.originCountry,
-      destCity: d.destCity,
-      destCountry: d.destCountry,
-      status: 'BOOKING_RECEIVED',
-      agreedCustomerRevenue: revenue,
-      currency: fx.currency,
-    });
+    void mirrorRowToSupabase('shipments', db.prepare('SELECT * FROM shipments WHERE id = ?').get(shipmentId) as Record<string, unknown>);
+    void mirrorRowsToSupabase('shipment_items', db.prepare('SELECT * FROM shipment_items WHERE shipmentId = ?').all(shipmentId) as Array<Record<string, unknown>>);
+    void mirrorRowsToSupabase('shipment_legs', db.prepare('SELECT * FROM shipment_legs WHERE shipmentId = ?').all(shipmentId) as Array<Record<string, unknown>>);
+    void mirrorRowsToSupabase('customs_cases', db.prepare('SELECT * FROM customs_cases WHERE shipmentId = ?').all(shipmentId) as Array<Record<string, unknown>>);
+    void mirrorRowsToSupabase('tracking_events', db.prepare('SELECT * FROM tracking_events WHERE shipmentId = ?').all(shipmentId) as Array<Record<string, unknown>>);
 
     res.status(201).json(db.prepare('SELECT * FROM shipments WHERE id = ?').get(shipmentId));
   }
@@ -692,6 +687,7 @@ router.post('/shipments/:id/legs', authenticate, authorize('SUPER_ADMIN', 'MANAG
     d.transporterId ? 'ASSIGNED' : 'PLANNED', d.requiredDocuments || null, d.instructions || null
   );
 
+  void mirrorRowToSupabase('shipment_legs', db.prepare('SELECT * FROM shipment_legs WHERE id = ?').get(id) as Record<string, unknown>);
   logAudit({ userId: req.user!.id, action: 'ADD_SHIPMENT_LEG', entity: 'ShipmentLeg', entityId: id, ipAddress: getClientIp(req) });
   res.status(201).json(db.prepare('SELECT * FROM shipment_legs WHERE id = ?').get(id));
 });
@@ -863,6 +859,9 @@ router.patch(
       ioRef.to(`shipment:${req.params.id}`).emit('shipment_updated', { shipmentId: req.params.id, legId: req.params.legId });
     }
 
+    void mirrorRowToSupabase('shipment_legs', db.prepare('SELECT * FROM shipment_legs WHERE id = ?').get(req.params.legId) as Record<string, unknown>);
+    void mirrorRowToSupabase('shipments', db.prepare('SELECT * FROM shipments WHERE id = ?').get(req.params.id) as Record<string, unknown>);
+
     logAudit({ userId: req.user!.id, action: 'UPDATE_SHIPMENT_LEG', entity: 'ShipmentLeg', entityId: req.params.legId, ipAddress: getClientIp(req), metadata: allowedPayload });
     res.json(db.prepare('SELECT * FROM shipment_legs WHERE id = ?').get(req.params.legId));
   }
@@ -892,6 +891,7 @@ router.patch('/shipments/:id/status', authenticate, authorize('SUPER_ADMIN', 'MA
     VALUES (?, ?, ?, 'Bainz Operations Control', ?, 1, ?)
   `).run(newId(), req.params.id, parsed.data.status, `Operations update: ${parsed.data.reason}`, req.user!.id);
 
+  void mirrorRowToSupabase('shipments', db.prepare('SELECT * FROM shipments WHERE id = ?').get(req.params.id) as Record<string, unknown>);
   logAudit({ userId: req.user!.id, action: 'MANUAL_STATUS_OVERRIDE', entity: 'Shipment', entityId: req.params.id, ipAddress: getClientIp(req), metadata: parsed.data });
   if (ioRef) ioRef.to(`shipment:${req.params.id}`).emit('shipment_updated', { shipmentId: req.params.id });
   res.json(db.prepare('SELECT * FROM shipments WHERE id = ?').get(req.params.id));
@@ -964,6 +964,8 @@ router.post(
     }
 
     if (ioRef) ioRef.to(`shipment:${req.params.id}`).emit('shipment_updated', { shipmentId: req.params.id });
+    void mirrorRowToSupabase('tracking_events', db.prepare('SELECT * FROM tracking_events WHERE id = ?').get(id) as Record<string, unknown>);
+    void mirrorRowToSupabase('shipments', db.prepare('SELECT * FROM shipments WHERE id = ?').get(req.params.id) as Record<string, unknown>);
     logAudit({ userId: req.user!.id, action: 'ADD_TRACKING_EVENT', entity: 'TrackingEvent', entityId: id, ipAddress: getClientIp(req), metadata: { status: d.status, location: d.location } });
     res.status(201).json(db.prepare('SELECT * FROM tracking_events WHERE id = ?').get(id));
   }
@@ -1029,6 +1031,7 @@ router.post(
       });
     }
 
+    void mirrorRowToSupabase('gps_locations', db.prepare('SELECT * FROM gps_locations WHERE id = ?').get(id) as Record<string, unknown>);
     res.status(201).json(db.prepare('SELECT * FROM gps_locations WHERE id = ?').get(id));
   }
 );
@@ -1040,7 +1043,7 @@ router.post(
   authorize('SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE', 'CLEARING_AGENT', 'TRANSPORTER_ADMIN', 'DRIVER'),
   uploadLimiter,
   uploadDoc.single('file'),
-  (req: AuthedRequest, res: Response) => {
+  async (req: AuthedRequest, res: Response) => {
     if (!canUserAccessShipment(req.user!, req.params.id)) {
       if (req.file) fs.unlink(req.file.path, () => {});
       res.status(403).json({ message: 'Access denied' });
@@ -1076,23 +1079,36 @@ router.post(
     const d = parsed.data;
     const isVisible = d.isCustomerVisible === false || d.isCustomerVisible === 'false' || d.isCustomerVisible === '0' ? 0 : 1;
     const id = newId();
+    const detectedMime = magic.detectedMime || req.file.mimetype;
+    const storagePath = `shipments/${req.params.id}/${req.file.filename}`;
+
+    const uploadRes = await uploadToSupabaseBucket({
+      bucket: SUPABASE_BUCKETS.shipmentDocuments,
+      storagePath,
+      localFilePath: req.file.path,
+      contentType: detectedMime,
+    });
+
     db.prepare(`
       INSERT INTO shipment_documents (
         id, shipmentId, customsCaseId, shipmentLegId, docType, title, referenceNo,
-        fileName, originalName, mimeType, sizeBytes, expiryDate, isCustomerVisible, notes, uploadedById
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        fileName, originalName, mimeType, sizeBytes, storageBucket, storagePath, expiryDate, isCustomerVisible, notes, uploadedById
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       id, req.params.id, d.customsCaseId || null, d.shipmentLegId || null, d.docType, d.title,
-      d.referenceNo || null, req.file.filename, req.file.originalname, magic.detectedMime || req.file.mimetype,
-      req.file.size, d.expiryDate || null, isVisible, d.notes || null, req.user!.id
+      d.referenceNo || null, req.file.filename, req.file.originalname, detectedMime,
+      req.file.size, SUPABASE_BUCKETS.shipmentDocuments, uploadRes.uploaded ? storagePath : null,
+      d.expiryDate || null, isVisible, d.notes || null, req.user!.id
     );
 
-    logAudit({ userId: req.user!.id, action: 'UPLOAD_SHIPMENT_DOC', entity: 'ShipmentDocument', entityId: id, ipAddress: getClientIp(req), metadata: { docType: d.docType } });
-    res.status(201).json(db.prepare('SELECT * FROM shipment_documents WHERE id = ?').get(id));
+    const savedDoc = db.prepare('SELECT * FROM shipment_documents WHERE id = ?').get(id) as Record<string, unknown>;
+    void mirrorRowToSupabase('shipment_documents', savedDoc);
+    logAudit({ userId: req.user!.id, action: 'UPLOAD_SHIPMENT_DOC', entity: 'ShipmentDocument', entityId: id, ipAddress: getClientIp(req), metadata: { docType: d.docType, supabaseUploaded: uploadRes.uploaded } });
+    res.status(201).json(savedDoc);
   }
 );
 
-router.get('/shipments/:id/documents/:docId/file', authenticate, (req: AuthedRequest, res: Response) => {
+router.get('/shipments/:id/documents/:docId/file', authenticate, async (req: AuthedRequest, res: Response) => {
   if (!canUserAccessShipment(req.user!, req.params.id)) {
     res.status(403).json({ message: 'Access denied' });
     return;
@@ -1100,7 +1116,7 @@ router.get('/shipments/:id/documents/:docId/file', authenticate, (req: AuthedReq
   const doc = db
     .prepare('SELECT * FROM shipment_documents WHERE id = ? AND shipmentId = ?')
     .get(req.params.docId, req.params.id) as
-    | { fileName: string; mimeType: string; originalName: string; isCustomerVisible: number }
+    | { fileName: string; mimeType: string; originalName: string; isCustomerVisible: number; storageBucket?: string | null; storagePath?: string | null }
     | undefined;
   if (!doc) {
     res.status(404).json({ message: 'Document not found' });
@@ -1110,15 +1126,23 @@ router.get('/shipments/:id/documents/:docId/file', authenticate, (req: AuthedReq
     res.status(403).json({ message: 'This internal document is not authorized for customer download.' });
     return;
   }
-  const fullPath = path.resolve(DOCS_UPLOAD_DIR, path.basename(doc.fileName));
-  if (!fs.existsSync(fullPath)) {
-    res.status(404).json({ message: 'Document file missing on disk' });
-    return;
-  }
   res.setHeader('Content-Type', doc.mimeType);
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Content-Disposition', `inline; filename="${doc.originalName.replace(/[^a-zA-Z0-9._-]/g, '_')}"`);
-  res.sendFile(fullPath);
+
+  const fullPath = path.resolve(DOCS_UPLOAD_DIR, path.basename(doc.fileName));
+  if (fs.existsSync(fullPath)) {
+    res.sendFile(fullPath);
+    return;
+  }
+  if (doc.storageBucket && doc.storagePath) {
+    const cloudBuf = await downloadFromSupabaseBucket(doc.storageBucket, doc.storagePath);
+    if (cloudBuf) {
+      res.send(cloudBuf);
+      return;
+    }
+  }
+  res.status(404).json({ message: 'Document file missing on disk and cloud storage' });
 });
 
 // ── DIGITAL DELIVERY CONFIRMATION (Recipient Name, Signature Pad & POD Photo) ──
@@ -1126,7 +1150,7 @@ router.post(
   '/shipments/:id/deliver',
   authenticate,
   authorize('SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'TRANSPORTER_ADMIN', 'DRIVER'),
-  (req: AuthedRequest, res: Response) => {
+  async (req: AuthedRequest, res: Response) => {
     if (!canUserAccessShipment(req.user!, req.params.id)) {
       res.status(403).json({ message: 'Access denied' });
       return;
@@ -1161,23 +1185,41 @@ router.post(
       res.status(404).json({ message: 'Transport leg not found for this shipment' });
       return;
     }
-    if (d.signatureDataUrl && !/^data:image\/(png|jpeg|webp);base64,[a-z0-9+/=]+$/i.test(d.signatureDataUrl)) {
+    let signatureStoragePath: string | null = null;
+    const sigMatch = d.signatureDataUrl?.match(/^data:(image\/(?:png|jpeg|webp));base64,([a-z0-9+/=]+)$/i);
+    if (d.signatureDataUrl && !sigMatch) {
       res.status(422).json({ message: 'Signature must be a valid PNG, JPEG, or WebP image.' });
       return;
     }
 
     const id = newId();
+    if (sigMatch) {
+      const mime = sigMatch[1].toLowerCase();
+      const ext = mime === 'image/jpeg' ? 'jpg' : mime === 'image/webp' ? 'webp' : 'png';
+      const sigBuf = Buffer.from(sigMatch[2], 'base64');
+      const uploadPath = `pod/${req.params.id}/sig-${id}.${ext}`;
+      const uploaded = await uploadToSupabaseBucket({
+        bucket: SUPABASE_BUCKETS.podDeliveries,
+        storagePath: uploadPath,
+        fileBuffer: sigBuf,
+        contentType: mime,
+      });
+      if (uploaded.uploaded) {
+        signatureStoragePath = uploadPath;
+      }
+    }
+
     const nowIso = new Date().toISOString();
 
     const tx = db.transaction(() => {
       db.prepare(`
         INSERT INTO delivery_confirmations (
           id, shipmentId, shipmentLegId, recipientName, recipientPhone, recipientIdNumber,
-          signatureDataUrl, photoDocumentId, conditionNotes, latitude, longitude, confirmedById, deliveredAt
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          signatureDataUrl, signatureStoragePath, photoDocumentId, conditionNotes, latitude, longitude, confirmedById, deliveredAt
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         id, req.params.id, d.shipmentLegId || null, d.recipientName, d.recipientPhone || null,
-        d.recipientIdNumber || null, d.signatureDataUrl || null, d.photoDocumentId || null,
+        d.recipientIdNumber || null, d.signatureDataUrl || null, signatureStoragePath, d.photoDocumentId || null,
         d.conditionNotes || null, d.latitude ?? null, d.longitude ?? null, req.user!.id, nowIso
       );
 
@@ -1228,6 +1270,12 @@ router.post(
     });
 
     const isFinalDelivered = tx();
+
+    void mirrorRowToSupabase('delivery_confirmations', db.prepare('SELECT * FROM delivery_confirmations WHERE id = ?').get(id) as Record<string, unknown>);
+    void mirrorRowToSupabase('shipments', db.prepare('SELECT * FROM shipments WHERE id = ?').get(req.params.id) as Record<string, unknown>);
+    if (d.shipmentLegId) {
+      void mirrorRowToSupabase('shipment_legs', db.prepare('SELECT * FROM shipment_legs WHERE id = ?').get(d.shipmentLegId) as Record<string, unknown>);
+    }
 
     dispatchNotification({
       eventType: isFinalDelivered ? 'SUCCESSFUL_DELIVERY' : 'DELIVERY_ARRIVAL',

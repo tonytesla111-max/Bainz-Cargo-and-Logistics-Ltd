@@ -81,14 +81,18 @@ export const config = {
     emailConfigured: Boolean(process.env.SMTP_HOST && process.env.SMTP_USER),
     smsConfigured: Boolean(process.env.SMS_API_KEY && process.env.SMS_SENDER_ID),
     whatsappConfigured: Boolean(process.env.WHATSAPP_API_TOKEN && process.env.WHATSAPP_PHONE_ID),
-    supabaseStorageConfigured: Boolean(process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY),
-    appwriteConfigured: Boolean(
-      (process.env.APPWRITE_PROJECT_ID || process.env.VITE_APPWRITE_PROJECT_ID || '').trim()
+    supabaseUrlConfigured: Boolean((process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim()),
+    supabaseAuthConfigured: Boolean(
+      (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim() &&
+        (process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY || '').trim()
     ),
-    appwriteBackendConfigured: Boolean(
-      (process.env.APPWRITE_PROJECT_ID || process.env.VITE_APPWRITE_PROJECT_ID || '').trim() &&
-        (process.env.APPWRITE_API_KEY || '').trim() &&
-        (process.env.APPWRITE_DATABASE_ID || process.env.VITE_APPWRITE_DATABASE_ID || '').trim()
+    supabaseDatabaseConfigured: Boolean(
+      (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim() &&
+        (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim()
+    ),
+    supabaseStorageConfigured: Boolean(
+      (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim() &&
+        (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim()
     ),
   },
 };

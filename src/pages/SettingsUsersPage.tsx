@@ -1,7 +1,9 @@
 import {
   Building2,
+  CloudUpload,
   Compass,
   Database,
+  HardDrive,
   KeyRound,
   LogOut,
   Plus,
@@ -16,7 +18,7 @@ import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-do
 import { WORKSPACE_NAV_ITEMS } from '../components/SidebarNav';
 import { BrandMark } from '../components/BrandMark';
 import { PiloTabHero, type PiloHeroTab } from '../components/PiloTabHero';
-import { AppwriteAuthModal } from '../components/WorkspaceSwitcher';
+import { SupabaseAuthModal } from '../components/WorkspaceSwitcher';
 import { AlertBanner, Button, FormField, Modal, SearchBar, SectionCard, StatusText } from '../components/ui';
 import { useAuth, type UserRole } from '../context/AuthContext';
 import { api, ApiError, setStoredToken } from '../lib/api';
@@ -76,7 +78,7 @@ const ALL_ROLES: UserRole[] = [
 ];
 
 export function SettingsUsersPage() {
-  const { user, branding, hasRole, providers, appwriteConfig, allowDemoWorkspaces, logout, refreshSession } = useAuth();
+  const { user, branding, hasRole, providers, supabaseConfig, allowDemoWorkspaces, logout, refreshSession } = useAuth();
   const [searchParams, setSearchParams] = useSearchParams();
   const location = useLocation();
   const navigate = useNavigate();
@@ -97,17 +99,25 @@ export function SettingsUsersPage() {
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
 
-  // Appwrite live status & auth modal
-  const [awModalOpen, setAwModalOpen] = useState(false);
-  const [awChecking, setAwChecking] = useState(false);
-  const [awLiveStatus, setAwLiveStatus] = useState<{
-    reachable: boolean;
-    endpoint: string;
-    projectId: string;
-    databaseId?: string;
-    configured?: boolean;
-    backendConfigured?: boolean;
-    message?: string;
+  // Supabase live status, buckets, DB sync & auth modal
+  const [sbModalOpen, setSbModalOpen] = useState(false);
+  const [sbChecking, setSbChecking] = useState(false);
+  const [sbSyncing, setSbSyncing] = useState(false);
+  const [sbBucketBusy, setSbBucketBusy] = useState(false);
+  const [sbLiveStatus, setSbLiveStatus] = useState<{
+    configured: boolean;
+    backendConfigured: boolean;
+    storageConfigured: boolean;
+    authReachable: boolean;
+    databaseReachable: boolean;
+    storageReachable: boolean;
+    googleEnabled: boolean;
+    emailEnabled: boolean;
+    url: string;
+    buckets: Array<{ name: string; exists: boolean; public: boolean }>;
+    tableCounts?: { users: number | null; shipments: number | null; customers: number | null };
+    needsSqlMigration: boolean;
+    message: string;
   } | null>(null);
 
   // Create user modal
@@ -137,33 +147,83 @@ export function SettingsUsersPage() {
     [hasRole]
   );
 
-  const checkAppwriteStatus = useCallback(async () => {
-    setAwChecking(true);
+  const checkSupabaseStatus = useCallback(async () => {
+    setSbChecking(true);
     try {
       const res = await api.get<{
-        reachable: boolean;
-        endpoint: string;
-        projectId: string;
-        databaseId?: string;
-        configured?: boolean;
-        backendConfigured?: boolean;
-        message?: string;
-      }>('/auth/appwrite-status');
-      setAwLiveStatus(res);
+        configured: boolean;
+        backendConfigured: boolean;
+        storageConfigured: boolean;
+        authReachable: boolean;
+        databaseReachable: boolean;
+        storageReachable: boolean;
+        googleEnabled: boolean;
+        emailEnabled: boolean;
+        url: string;
+        buckets: Array<{ name: string; exists: boolean; public: boolean }>;
+        tableCounts?: { users: number | null; shipments: number | null; customers: number | null };
+        needsSqlMigration: boolean;
+        message: string;
+      }>('/auth/supabase-status');
+      setSbLiveStatus(res);
     } catch (err) {
-      setAwLiveStatus({
-        reachable: false,
-        endpoint: appwriteConfig.endpoint,
-        projectId: appwriteConfig.projectId,
-        databaseId: appwriteConfig.databaseId,
-        configured: appwriteConfig.configured,
-        backendConfigured: appwriteConfig.backendConfigured,
-        message: err instanceof ApiError ? err.message : 'Unable to reach /api/auth/appwrite-status.',
+      setSbLiveStatus({
+        configured: supabaseConfig.configured,
+        backendConfigured: supabaseConfig.backendConfigured,
+        storageConfigured: supabaseConfig.storageConfigured,
+        authReachable: false,
+        databaseReachable: false,
+        storageReachable: false,
+        googleEnabled: supabaseConfig.googleEnabled,
+        emailEnabled: supabaseConfig.emailEnabled,
+        url: supabaseConfig.url,
+        buckets: [
+          { name: supabaseConfig.buckets.shipmentDocuments, exists: false, public: false },
+          { name: supabaseConfig.buckets.transporterDocuments, exists: false, public: false },
+          { name: supabaseConfig.buckets.podDeliveries, exists: false, public: false },
+          { name: supabaseConfig.buckets.companyLogos, exists: false, public: true },
+        ],
+        needsSqlMigration: true,
+        message: err instanceof ApiError ? err.message : 'Unable to reach /api/auth/supabase-status.',
       });
     } finally {
-      setAwChecking(false);
+      setSbChecking(false);
     }
-  }, [appwriteConfig]);
+  }, [supabaseConfig]);
+
+  const handleEnsureBuckets = async () => {
+    setError(null);
+    setSuccess(null);
+    setSbBucketBusy(true);
+    try {
+      const res = await api.post<{ ok: boolean; message: string }>('/auth/supabase-buckets/ensure');
+      setSuccess(res.message);
+      await checkSupabaseStatus();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Unable to ensure Supabase storage buckets.');
+    } finally {
+      setSbBucketBusy(false);
+    }
+  };
+
+  const handleSyncDatabase = async () => {
+    setError(null);
+    setSuccess(null);
+    setSbSyncing(true);
+    try {
+      const res = await api.post<{ ok: boolean; message: string }>('/auth/supabase-sync');
+      if (res.ok) {
+        setSuccess(res.message);
+      } else {
+        setError(res.message);
+      }
+      await checkSupabaseStatus();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Unable to sync database to Supabase PostgreSQL.');
+    } finally {
+      setSbSyncing(false);
+    }
+  };
 
   const loadAll = useCallback(async () => {
     try {
@@ -249,6 +309,12 @@ export function SettingsUsersPage() {
     }
   }, [location.hash]);
 
+  useEffect(() => {
+    if (activeTab === 'channels' && !sbLiveStatus && !sbChecking) {
+      void checkSupabaseStatus();
+    }
+  }, [activeTab, sbLiveStatus, sbChecking, checkSupabaseStatus]);
+
   useRegisterTabCreateAction(
     activeTab === 'team' && canManageUsers
       ? { label: 'Add User', onTrigger: () => setNewUserOpen(true) }
@@ -260,7 +326,7 @@ export function SettingsUsersPage() {
               setNewUserOpen(true);
             },
           }
-        : { label: 'Appwrite Auth', onTrigger: () => setAwModalOpen(true) },
+        : { label: 'Supabase Auth', onTrigger: () => setSbModalOpen(true) },
     [activeTab, canManageUsers, selectTab]
   );
 
@@ -394,9 +460,9 @@ export function SettingsUsersPage() {
           }
         : activeTab === 'channels'
           ? {
-              title: 'Appwrite Sign In',
-              subtitle: appwriteConfig.configured ? 'Sync cloud identity & database session' : 'Connect Appwrite or local login',
-              onClick: () => setAwModalOpen(true),
+              title: 'Supabase Sign In',
+              subtitle: supabaseConfig.configured ? 'Sign in with Google, Email, or Magic Link' : 'Connect Supabase credentials',
+              onClick: () => setSbModalOpen(true),
             }
           : canManageUsers
             ? {
@@ -408,16 +474,16 @@ export function SettingsUsersPage() {
                 },
               }
             : {
-                title: 'Appwrite Account',
-                subtitle: 'Sign in or update cloud credentials',
-                onClick: () => setAwModalOpen(true),
+                title: 'Supabase Account',
+                subtitle: 'Sign in with Google, Email, or Magic Link',
+                onClick: () => setSbModalOpen(true),
               };
 
   return (
     <div className="space-y-4">
       <PiloTabHero
         title="Profile & Settings"
-        subtitle="Account, branding, team access & integrations"
+        subtitle="Account, branding, team access & Supabase cloud integration"
         primaryAction={heroPrimaryAction}
         leftMetric={{
           value: canManageUsers ? users.length : 8,
@@ -427,7 +493,7 @@ export function SettingsUsersPage() {
         rightMetric={{
           value: `${activeUsersPct}%`,
           label: 'Active Account Rate',
-          subtext: appwriteConfig.configured ? 'Appwrite + JWT' : 'JWT + HttpOnly',
+          subtext: supabaseConfig.configured ? 'Supabase + JWT' : 'JWT + HttpOnly',
           progressPct: activeUsersPct,
         }}
         tabs={profileTabs}
@@ -445,8 +511,8 @@ export function SettingsUsersPage() {
             title="My Profile"
             action={
               <div className="flex flex-wrap items-center gap-2">
-                <Button size="sm" variant="secondary" onClick={() => setAwModalOpen(true)}>
-                  <KeyRound size={13} /> {appwriteConfig.configured ? 'Appwrite Sign In' : 'Sign In / Switch'}
+                <Button size="sm" variant="secondary" onClick={() => setSbModalOpen(true)}>
+                  <KeyRound size={13} /> {supabaseConfig.configured ? 'Supabase Sign In' : 'Sign In / Switch'}
                 </Button>
                 {!allowDemoWorkspaces && user && (
                   <Button
@@ -734,17 +800,27 @@ export function SettingsUsersPage() {
         </SectionCard>
       )}
 
-      {/* TAB 4: INTEGRATIONS & APPWRITE STATUS */}
+      {/* TAB 4: INTEGRATIONS & SUPABASE STATUS */}
       {activeTab === 'channels' && (
         <SectionCard
-          title="Platform Channels & Appwrite Status"
+          title="Platform Channels & Supabase Cloud"
           action={
             <div className="flex flex-wrap items-center gap-2">
-              <Button size="sm" variant="secondary" onClick={checkAppwriteStatus} disabled={awChecking}>
-                <RefreshCw size={13} className={awChecking ? 'animate-spin' : ''} /> {awChecking ? 'Checking...' : 'Check Status'}
+              <Button size="sm" variant="secondary" onClick={checkSupabaseStatus} disabled={sbChecking}>
+                <RefreshCw size={13} className={sbChecking ? 'animate-spin' : ''} /> {sbChecking ? 'Checking...' : 'Check Status'}
               </Button>
-              <Button size="sm" variant="accent" onClick={() => setAwModalOpen(true)}>
-                <Database size={13} /> Appwrite Sign In
+              {isSuperAdmin && (
+                <>
+                  <Button size="sm" variant="secondary" onClick={handleEnsureBuckets} disabled={sbBucketBusy}>
+                    <HardDrive size={13} /> {sbBucketBusy ? 'Verifying...' : 'Ensure Buckets'}
+                  </Button>
+                  <Button size="sm" variant="secondary" onClick={handleSyncDatabase} disabled={sbSyncing}>
+                    <CloudUpload size={13} className={sbSyncing ? 'animate-pulse' : ''} /> {sbSyncing ? 'Syncing...' : 'Sync Database'}
+                  </Button>
+                </>
+              )}
+              <Button size="sm" variant="accent" onClick={() => setSbModalOpen(true)}>
+                <Database size={13} /> Supabase Sign In
               </Button>
             </div>
           }
@@ -774,54 +850,99 @@ export function SettingsUsersPage() {
               <div className="mt-1">
                 <StatusText
                   label={providers.supabaseStorageConfigured ? 'Supabase Storage' : 'Local Verified Disk'}
-                  tone="info"
+                  tone={providers.supabaseStorageConfigured ? 'success' : 'info'}
                 />
               </div>
             </div>
           </div>
 
-          <div className="mt-4 p-4 rounded-2xl bg-[#0B1A2E] text-white border border-white/10 space-y-2.5 text-xs">
+          <div className="mt-4 p-4 rounded-2xl bg-[#0B1A2E] text-white border border-white/10 space-y-3 text-xs">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <p className="font-display font-bold text-sm text-white">Appwrite Auth &amp; Database</p>
+              <div>
+                <p className="font-display font-bold text-sm text-white">Supabase Auth, PostgreSQL &amp; Storage</p>
+                <p className="text-[11px] text-slate-400 mt-0.5 font-mono truncate">
+                  {sbLiveStatus?.url || supabaseConfig.url || 'Project URL not configured'}
+                </p>
+              </div>
               <StatusText
                 label={
-                  awLiveStatus
-                    ? awLiveStatus.reachable
-                      ? 'Healthy'
-                      : 'Offline / Unconfigured'
-                    : appwriteConfig.configured && appwriteConfig.backendConfigured
+                  sbLiveStatus
+                    ? sbLiveStatus.databaseReachable && sbLiveStatus.storageReachable
+                      ? 'Full Stack Connected'
+                      : sbLiveStatus.authReachable
+                        ? 'Auth & Storage Ready'
+                        : 'Offline / Env Pending'
+                    : supabaseConfig.configured && supabaseConfig.backendConfigured
                       ? 'Configured'
-                      : appwriteConfig.configured
+                      : supabaseConfig.configured
                         ? 'Client Only'
                         : 'Env Pending'
                 }
                 tone={
-                  awLiveStatus?.reachable || (appwriteConfig.configured && appwriteConfig.backendConfigured)
+                  sbLiveStatus?.databaseReachable
                     ? 'success'
-                    : appwriteConfig.configured
+                    : sbLiveStatus?.authReachable || supabaseConfig.configured
                       ? 'info'
                       : 'neutral'
                 }
               />
             </div>
 
-            <dl className="grid sm:grid-cols-3 gap-2.5 pt-2 border-t border-white/10">
+            <dl className="grid sm:grid-cols-4 gap-3 pt-3 border-t border-white/10">
               <div>
-                <dt className="text-slate-400">Endpoint</dt>
-                <dd className="font-mono text-white mt-0.5 truncate">{awLiveStatus?.endpoint || appwriteConfig.endpoint}</dd>
+                <dt className="text-slate-400">Email &amp; Magic Link</dt>
+                <dd className="mt-0.5 font-semibold text-white">
+                  {(sbLiveStatus?.emailEnabled ?? supabaseConfig.emailEnabled) ? 'Enabled' : 'Disabled'}
+                </dd>
               </div>
               <div>
-                <dt className="text-slate-400">Project ID</dt>
-                <dd className="font-mono text-white mt-0.5 truncate">{awLiveStatus?.projectId || appwriteConfig.projectId || 'Not set'}</dd>
+                <dt className="text-slate-400">Google OAuth</dt>
+                <dd className="mt-0.5 font-semibold text-white">
+                  {(sbLiveStatus?.googleEnabled ?? supabaseConfig.googleEnabled) ? 'Enabled' : 'Enable in Supabase UI'}
+                </dd>
               </div>
               <div>
-                <dt className="text-slate-400">Database ID</dt>
-                <dd className="font-mono text-white mt-0.5 truncate">{awLiveStatus?.databaseId || appwriteConfig.databaseId || 'Auth only'}</dd>
+                <dt className="text-slate-400">PostgreSQL Schema</dt>
+                <dd className="mt-0.5 font-semibold text-white">
+                  {sbLiveStatus
+                    ? sbLiveStatus.databaseReachable
+                      ? `${sbLiveStatus.tableCounts?.users ?? 0} users · ${sbLiveStatus.tableCounts?.shipments ?? 0} shipments`
+                      : 'Run SQL Migrations'
+                    : providers.supabaseDatabaseConfigured
+                      ? 'Service Key Ready'
+                      : 'Env Pending'}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-slate-400">PKCE Redirect URI</dt>
+                <dd className="mt-0.5 font-mono text-[11px] text-slate-200 truncate">
+                  {typeof window !== 'undefined' ? `${window.location.origin}/auth/callback` : '/auth/callback'}
+                </dd>
               </div>
             </dl>
 
-            {awLiveStatus?.message && (
-              <p className="text-[11px] text-[#FF6B00] font-mono">{awLiveStatus.message}</p>
+            <div className="pt-3 border-t border-white/10">
+              <p className="text-slate-300 font-semibold mb-2">Supabase Storage Buckets</p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+                {(sbLiveStatus?.buckets || [
+                  { name: supabaseConfig.buckets.shipmentDocuments, exists: providers.supabaseStorageConfigured, public: false },
+                  { name: supabaseConfig.buckets.transporterDocuments, exists: providers.supabaseStorageConfigured, public: false },
+                  { name: supabaseConfig.buckets.podDeliveries, exists: providers.supabaseStorageConfigured, public: false },
+                  { name: supabaseConfig.buckets.companyLogos, exists: providers.supabaseStorageConfigured, public: true },
+                ]).map((b) => (
+                  <div key={b.name} className="rounded-xl bg-white/5 border border-white/10 px-3 py-2 flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="font-mono text-[11px] text-white truncate">{b.name}</p>
+                      <p className="text-[10px] text-slate-400">{b.public ? 'Public' : 'Private'}</p>
+                    </div>
+                    <StatusText label={b.exists ? 'Ready' : 'Missing'} tone={b.exists ? 'success' : 'warning'} />
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {sbLiveStatus?.message && (
+              <p className="text-[11px] text-[#FF6B00] font-mono pt-1">{sbLiveStatus.message}</p>
             )}
           </div>
         </SectionCard>
@@ -886,7 +1007,7 @@ export function SettingsUsersPage() {
         </form>
       </Modal>
 
-      <AppwriteAuthModal open={awModalOpen} onClose={() => setAwModalOpen(false)} />
+      <SupabaseAuthModal open={sbModalOpen} onClose={() => setSbModalOpen(false)} />
     </div>
   );
 }

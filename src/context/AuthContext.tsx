@@ -1,12 +1,16 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
 import { api, disconnectRealtimeSocket, setStoredToken } from '../lib/api';
 import {
-  getActiveAppwriteJwt,
-  registerWithAppwriteEmail,
-  signInWithAppwriteEmail,
-  signOutAppwriteBrowser,
-  type AppwriteClientConfig,
-} from '../lib/appwrite';
+  getActiveSupabaseAccessToken,
+  handleSupabaseAuthCallback,
+  sendSupabaseMagicLink,
+  sendSupabasePasswordReset,
+  signInWithSupabaseEmail,
+  signInWithSupabaseGoogle,
+  signOutSupabaseBrowser,
+  signUpWithSupabaseEmail,
+  type SupabaseClientConfig,
+} from '../lib/supabase';
 
 export type UserRole =
   | 'SUPER_ADMIN'
@@ -20,10 +24,12 @@ export type UserRole =
 
 export interface AuthUser {
   id: string;
+  supabaseUserId?: string | null;
   name: string;
   email: string;
   role: UserRole;
   phone?: string | null;
+  avatarUrl?: string | null;
   customerId?: string | null;
   customerName?: string | null;
   transporterId?: string | null;
@@ -62,9 +68,15 @@ export interface ProviderStatus {
   emailConfigured: boolean;
   smsConfigured: boolean;
   whatsappConfigured: boolean;
+  supabaseUrlConfigured: boolean;
+  supabaseAuthConfigured: boolean;
+  supabaseDatabaseConfigured: boolean;
   supabaseStorageConfigured: boolean;
-  appwriteConfigured: boolean;
-  appwriteBackendConfigured: boolean;
+}
+
+export interface SupabaseRegistrationResult {
+  user: AuthUser | null;
+  requiresEmailConfirmation: boolean;
 }
 
 interface AuthContextValue {
@@ -72,13 +84,13 @@ interface AuthContextValue {
   workspaces: WorkspacePersona[];
   branding: BrandingInfo;
   providers: ProviderStatus;
-  appwriteConfig: AppwriteClientConfig;
+  supabaseConfig: SupabaseClientConfig;
   allowDemoWorkspaces: boolean;
   needsSetup: boolean;
   loading: boolean;
   login: (email: string, password: string) => Promise<AuthUser>;
-  loginWithAppwrite: (email: string, password: string) => Promise<AuthUser>;
-  registerWithAppwrite: (payload: {
+  loginWithSupabase: (email: string, password: string) => Promise<AuthUser>;
+  registerWithSupabase: (payload: {
     name: string;
     email: string;
     password: string;
@@ -86,7 +98,11 @@ interface AuthContextValue {
     phone?: string;
     city?: string;
     country?: string;
-  }) => Promise<AuthUser>;
+  }) => Promise<SupabaseRegistrationResult>;
+  loginWithGoogle: (nextPath?: string) => Promise<void>;
+  sendMagicLink: (email: string) => Promise<void>;
+  sendPasswordReset: (email: string) => Promise<void>;
+  completeSupabaseCallback: () => Promise<{ user: AuthUser; type: string | null; nextPath: string | null }>;
   setupInitialAdmin: (payload: { name: string; email: string; password: string; phone?: string }) => Promise<AuthUser>;
   registerCustomer: (payload: {
     companyName: string;
@@ -142,17 +158,26 @@ const DEFAULT_PROVIDERS: ProviderStatus = {
   emailConfigured: false,
   smsConfigured: false,
   whatsappConfigured: false,
+  supabaseUrlConfigured: false,
+  supabaseAuthConfigured: false,
+  supabaseDatabaseConfigured: false,
   supabaseStorageConfigured: false,
-  appwriteConfigured: false,
-  appwriteBackendConfigured: false,
 };
 
-const DEFAULT_APPWRITE_CONFIG: AppwriteClientConfig = {
+const DEFAULT_SUPABASE_CONFIG: SupabaseClientConfig = {
   configured: false,
   backendConfigured: false,
-  endpoint: 'https://cloud.appwrite.io/v1',
-  projectId: '',
-  databaseId: '',
+  storageConfigured: false,
+  url: '',
+  anonKey: '',
+  googleEnabled: false,
+  emailEnabled: false,
+  buckets: {
+    shipmentDocuments: 'shipment-documents',
+    transporterDocuments: 'transporter-documents',
+    podDeliveries: 'pod-deliveries',
+    companyLogos: 'company-logos',
+  },
 };
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -177,7 +202,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [workspaces, setWorkspaces] = useState<WorkspacePersona[]>([]);
   const [branding, setBranding] = useState<BrandingInfo>(DEFAULT_BRANDING);
   const [providers, setProviders] = useState<ProviderStatus>(DEFAULT_PROVIDERS);
-  const [appwriteConfig, setAppwriteConfig] = useState<AppwriteClientConfig>(DEFAULT_APPWRITE_CONFIG);
+  const [supabaseConfig, setSupabaseConfig] = useState<SupabaseClientConfig>(DEFAULT_SUPABASE_CONFIG);
   const [allowDemoWorkspaces, setAllowDemoWorkspaces] = useState(true);
   const [needsSetup, setNeedsSetup] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -213,12 +238,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         allowDemoWorkspaces?: boolean;
         branding?: BrandingInfo;
         providers?: ProviderStatus;
-        appwrite?: AppwriteClientConfig;
+        supabase?: SupabaseClientConfig;
       }>('/auth/status');
 
       if (status.branding) setBranding(status.branding);
       if (status.providers) setProviders(status.providers);
-      if (status.appwrite) setAppwriteConfig(status.appwrite);
+      if (status.supabase) setSupabaseConfig(status.supabase);
       const demoAllowed = Boolean(status.allowDemoWorkspaces);
       const setupRequired = Boolean(status.needsSetup);
       setAllowDemoWorkspaces(demoAllowed);
@@ -236,12 +261,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setStoredToken(null);
       }
 
-      // 2. If Appwrite browser session is active, exchange it automatically for a verified platform session
-      if (status.appwrite?.configured) {
+      // 2. If a Supabase browser session is active, exchange its access token for a verified Bainz RBAC session
+      if (status.supabase?.configured) {
         try {
-          const awJwt = await getActiveAppwriteJwt();
-          if (awJwt) {
-            const exchanged = await api.post<{ token: string; user: AuthUser }>('/auth/appwrite-exchange', { jwt: awJwt });
+          const accessToken = await getActiveSupabaseAccessToken();
+          if (accessToken) {
+            const exchanged = await api.post<{ token: string; user: AuthUser }>('/auth/supabase-exchange', {
+              accessToken,
+            });
             setStoredToken(exchanged.token);
             setUser(exchanged.user);
             return;
@@ -251,7 +278,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
       }
 
-      // 3. Seamless workspace entry (removes blocking first sign-in screen unless ALLOW_DEMO_WORKSPACES=false)
+      // 3. Seamless workspace entry (when ALLOW_DEMO_WORKSPACES=true)
       if (demoAllowed) {
         let preferredId: string | null = null;
         try {
@@ -286,17 +313,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return res.user;
   };
 
-  const loginWithAppwrite = async (email: string, password: string) => {
+  const loginWithSupabase = async (email: string, password: string) => {
     disconnectRealtimeSocket();
-    const jwt = await signInWithAppwriteEmail(email, password);
-    const res = await api.post<{ token: string; user: AuthUser }>('/auth/appwrite-exchange', { jwt });
+    const { accessToken } = await signInWithSupabaseEmail(email, password);
+    const res = await api.post<{ token: string; user: AuthUser }>('/auth/supabase-exchange', { accessToken });
     setStoredToken(res.token);
     setUser(res.user);
     if (allowDemoWorkspaces) void loadWorkspaces();
     return res.user;
   };
 
-  const registerWithAppwrite = async (payload: {
+  const registerWithSupabase = async (payload: {
     name: string;
     email: string;
     password: string;
@@ -304,15 +331,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     phone?: string;
     city?: string;
     country?: string;
-  }) => {
+  }): Promise<SupabaseRegistrationResult> => {
     disconnectRealtimeSocket();
-    const jwt = await registerWithAppwriteEmail({
+    const signup = await signUpWithSupabaseEmail({
       name: payload.name,
       email: payload.email,
       password: payload.password,
+      companyName: payload.companyName,
+      phone: payload.phone,
     });
-    const res = await api.post<{ token: string; user: AuthUser }>('/auth/appwrite-exchange', {
-      jwt,
+
+    if (signup.requiresEmailConfirmation || !signup.accessToken) {
+      return { user: null, requiresEmailConfirmation: true };
+    }
+
+    const res = await api.post<{ token: string; user: AuthUser }>('/auth/supabase-exchange', {
+      accessToken: signup.accessToken,
       companyName: payload.companyName,
       phone: payload.phone,
       city: payload.city,
@@ -321,8 +355,41 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setStoredToken(res.token);
     setUser(res.user);
     if (allowDemoWorkspaces) void loadWorkspaces();
-    return res.user;
+    return { user: res.user, requiresEmailConfirmation: false };
   };
+
+  const loginWithGoogle = async (nextPath?: string) => {
+    disconnectRealtimeSocket();
+    await signInWithSupabaseGoogle(nextPath);
+  };
+
+  const sendMagicLink = async (email: string) => {
+    await sendSupabaseMagicLink(email);
+  };
+
+  const sendPasswordReset = async (email: string) => {
+    await sendSupabasePasswordReset(email);
+  };
+
+  const completeSupabaseCallback = useCallback(async () => {
+    disconnectRealtimeSocket();
+    const result = await handleSupabaseAuthCallback();
+    if (!result.accessToken) {
+      throw new Error('No Supabase session returned from authentication callback.');
+    }
+    const res = await api.post<{ token: string; user: AuthUser }>('/auth/supabase-exchange', {
+      accessToken: result.accessToken,
+    });
+    setStoredToken(res.token);
+    setNeedsSetup(false);
+    setUser(res.user);
+    if (allowDemoWorkspaces) void loadWorkspaces();
+    return {
+      user: res.user,
+      type: result.type,
+      nextPath: result.nextPath,
+    };
+  }, [allowDemoWorkspaces, loadWorkspaces]);
 
   const setupInitialAdmin = async (payload: { name: string; email: string; password: string; phone?: string }) => {
     disconnectRealtimeSocket();
@@ -357,7 +424,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     } catch {
       // ignore network error while clearing local session state
     }
-    await signOutAppwriteBrowser();
+    await signOutSupabaseBrowser();
     disconnectRealtimeSocket();
     setStoredToken(null);
     try {
@@ -440,13 +507,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         workspaces,
         branding,
         providers,
-        appwriteConfig,
+        supabaseConfig,
         allowDemoWorkspaces,
         needsSetup,
         loading,
         login,
-        loginWithAppwrite,
-        registerWithAppwrite,
+        loginWithSupabase,
+        registerWithSupabase,
+        loginWithGoogle,
+        sendMagicLink,
+        sendPasswordReset,
+        completeSupabaseCallback,
         setupInitialAdmin,
         registerCustomer,
         logout,
