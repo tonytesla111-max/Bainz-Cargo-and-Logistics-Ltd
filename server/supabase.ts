@@ -565,7 +565,7 @@ export async function hydrateSqliteFromSupabase(sqliteDb: Database.Database): Pr
             const value = row[column];
             return value !== null && typeof value === 'object' ? JSON.stringify(value) : value;
           });
-          sqliteDb.prepare(`INSERT OR REPLACE INTO ${table} (${columnSql}) VALUES (${placeholders})`).run(...values);
+          sqliteDb.prepare(`INSERT OR REPLACE INTO ${table} (${columnSql}) VALUES (${placeholders})`).run(...(values as any[]));
           tableRows++;
         }
 
