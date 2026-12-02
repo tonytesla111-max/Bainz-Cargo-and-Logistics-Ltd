@@ -1,0 +1,16 @@
+{
+  "rewrites": [
+    { "source": "/api/procurement/:path*", "destination": "/api/auth/_dispatcher/procurement/:path*" },
+    { "source": "/api/finance/:path*", "destination": "/api/auth/_dispatcher/finance/:path*" },
+    { "source": "/api/customs/:path*", "destination": "/api/auth/_dispatcher/customs/:path*" },
+    { "source": "/api/shipments/:path*", "destination": "/api/auth/_dispatcher/shipments/:path*" },
+    { "source": "/api/transporters/:path*", "destination": "/api/auth/_dispatcher/transporters/:path*" },
+    { "source": "/api/notifications/:path*", "destination": "/api/auth/_dispatcher/notifications/:path*" },
+    { "source": "/api/support/:path*", "destination": "/api/auth/_dispatcher/support/:path*" },
+    { "source": "/api/users/:path*", "destination": "/api/auth/_dispatcher/users/:path*" },
+    { "source": "/api/settings/:path*", "destination": "/api/auth/_dispatcher/settings/:path*" },
+    { "source": "/api/public/:path*", "destination": "/api/auth/_dispatcher/public/:path*" },
+    { "source": "/api/driver/:path*", "destination": "/api/auth/_dispatcher/driver/:path*" },
+    { "source": "/api/customers/:path*", "destination": "/api/auth/_dispatcher/customers/:path*" }
+  ]
+}
