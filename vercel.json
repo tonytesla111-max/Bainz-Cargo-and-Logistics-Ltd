@@ -1,16 +1,18 @@
 {
-  "rewrites": [
-    { "source": "/api/procurement/:path*", "destination": "/api/auth/_dispatcher/procurement/:path*" },
-    { "source": "/api/finance/:path*", "destination": "/api/auth/_dispatcher/finance/:path*" },
-    { "source": "/api/customs/:path*", "destination": "/api/auth/_dispatcher/customs/:path*" },
-    { "source": "/api/shipments/:path*", "destination": "/api/auth/_dispatcher/shipments/:path*" },
-    { "source": "/api/transporters/:path*", "destination": "/api/auth/_dispatcher/transporters/:path*" },
-    { "source": "/api/notifications/:path*", "destination": "/api/auth/_dispatcher/notifications/:path*" },
-    { "source": "/api/support/:path*", "destination": "/api/auth/_dispatcher/support/:path*" },
-    { "source": "/api/users/:path*", "destination": "/api/auth/_dispatcher/users/:path*" },
-    { "source": "/api/settings/:path*", "destination": "/api/auth/_dispatcher/settings/:path*" },
-    { "source": "/api/public/:path*", "destination": "/api/auth/_dispatcher/public/:path*" },
-    { "source": "/api/driver/:path*", "destination": "/api/auth/_dispatcher/driver/:path*" },
-    { "source": "/api/customers/:path*", "destination": "/api/auth/_dispatcher/customers/:path*" }
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "routes": [
+    { "src": "^/api/procurement/(.*)$", "dest": "/api/auth/_dispatcher/procurement/$1" },
+    { "src": "^/api/finance/(.*)$", "dest": "/api/auth/_dispatcher/finance/$1" },
+    { "src": "^/api/customs/(.*)$", "dest": "/api/auth/_dispatcher/customs/$1" },
+    { "src": "^/api/shipments/(.*)$", "dest": "/api/auth/_dispatcher/shipments/$1" },
+    { "src": "^/api/transporters/(.*)$", "dest": "/api/auth/_dispatcher/transporters/$1" },
+    { "src": "^/api/notifications/(.*)$", "dest": "/api/auth/_dispatcher/notifications/$1" },
+    { "src": "^/api/support/(.*)$", "dest": "/api/auth/_dispatcher/support/$1" },
+    { "src": "^/api/users/(.*)$", "dest": "/api/auth/_dispatcher/users/$1" },
+    { "src": "^/api/settings/(.*)$", "dest": "/api/auth/_dispatcher/settings/$1" },
+    { "src": "^/api/public/(.*)$", "dest": "/api/auth/_dispatcher/public/$1" },
+    { "src": "^/api/driver/(.*)$", "dest": "/api/auth/_dispatcher/driver/$1" },
+    { "src": "^/api/customers/(.*)$", "dest": "/api/auth/_dispatcher/customers/$1" },
+    { "handle": "filesystem" }
   ]
 }
