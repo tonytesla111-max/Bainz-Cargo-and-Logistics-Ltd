@@ -17,9 +17,10 @@ const NESTED_API_NAMESPACES = new Set([
 
 export default function proxy(request: Request): Response {
   const url = new URL(request.url);
-  const match = url.pathname.match(/^\\/api\\/([^/]+)\\/(.*)$/);
+  const segments = url.pathname.split('/').filter(Boolean);
+  const namespace = segments[0] === 'api' ? segments[1] : undefined;
 
-  if (!match || !NESTED_API_NAMESPACES.has(match[1])) {
+  if (segments.length < 3 || !namespace || !NESTED_API_NAMESPACES.has(namespace)) {
     return next();
   }
 
@@ -31,3 +32,7 @@ export default function proxy(request: Request): Response {
 
   return rewrite(destination);
 }
+
+export const config = {
+  matcher: ['/api/:path*'],
+};
