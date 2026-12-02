@@ -559,6 +559,16 @@ export async function hydrateSqliteFromSupabase(sqliteDb: Database.Database): Pr
         for (const row of rows) {
           const columns = Object.keys(row);
           if (columns.length === 0) continue;
+
+          // A previous serverless instance may have created a local user before
+          // its first Supabase restore. The email is unique in both stores, so
+          // the canonical Supabase row must replace that stale local identity.
+          // Remove only the conflicting local ID; FK actions preserve linked
+          // operational rows according to each table's declared constraints.
+          if (table === 'users' && typeof row.email === 'string' && typeof row.id === 'string') {
+            sqliteDb.prepare('DELETE FROM users WHERE lower(email) = lower(?) AND id <> ?').run(row.email, row.id);
+          }
+
           const columnSql = columns.map((column) => `"${column.replace(/"/g, '""')}"`).join(', ');
           const placeholders = columns.map(() => '?').join(', ');
           const values = columns.map((column) => {
