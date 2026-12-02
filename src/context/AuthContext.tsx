@@ -233,42 +233,43 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const refreshSession = useCallback(async () => {
     try {
-      // Fetch public runtime configuration and the current cookie session together.
-      // Previously the session check waited for configuration and demo workspace queries.
-      const [status, session] = await Promise.all([
+      // Runtime configuration is helpful but must never block authentication.
+      // In particular, a slow Supabase/config lookup must not prevent the
+      // public shared-session endpoint from being attempted.
+      const [statusResult, sessionResult] = await Promise.all([
         api.get<{
           needsSetup?: boolean;
           allowDemoWorkspaces?: boolean;
           branding?: BrandingInfo;
           providers?: ProviderStatus;
           supabase?: SupabaseClientConfig;
-        }>('/auth/status'),
+        }>('/auth/status').then((value) => ({ value, error: false as const }))
+          .catch(() => ({ value: null, error: true as const })),
         api.get<AuthUser>('/auth/me').then((value) => ({ value, error: false as const }))
           .catch(() => ({ value: null, error: true as const })),
       ]);
 
-      if (status.branding) setBranding(status.branding);
-      if (status.providers) setProviders(status.providers);
-      if (status.supabase) setSupabaseConfig(status.supabase);
-      const demoAllowed = Boolean(status.allowDemoWorkspaces);
-      const setupRequired = Boolean(status.needsSetup);
-      setAllowDemoWorkspaces(demoAllowed);
-      setNeedsSetup(setupRequired);
-
-      // A valid existing session can enter immediately. Workspace choices load
-      // in the background so they never delay the first screen.
-      if (!session.error && session.value) {
-        setUser(session.value);
+      const status = statusResult.value;
+      if (status) {
+        if (status.branding) setBranding(status.branding);
+        if (status.providers) setProviders(status.providers);
+        if (status.supabase) setSupabaseConfig(status.supabase);
+        const demoAllowed = Boolean(status.allowDemoWorkspaces);
+        setAllowDemoWorkspaces(demoAllowed);
+        setNeedsSetup(Boolean(status.needsSetup));
         if (demoAllowed) void loadWorkspaces();
         else setWorkspaces([]);
+      }
+
+      // A valid existing session takes priority and opens immediately.
+      if (!sessionResult.error && sessionResult.value) {
+        setUser(sessionResult.value);
         return;
       }
       setStoredToken(null);
-      if (demoAllowed) void loadWorkspaces();
-      else setWorkspaces([]);
 
-      // 2. If a Supabase browser session is active, exchange its access token for a verified Bainz RBAC session
-      if (status.supabase?.configured) {
+      // Exchange a verified Supabase browser session when one is available.
+      if (status?.supabase?.configured) {
         try {
           const accessToken = await getActiveSupabaseAccessToken();
           if (accessToken) {
@@ -280,22 +281,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             return;
           }
         } catch {
-          // fallback cleanly to seamless workspace entry if enabled
+          // Continue to the shared workspace fallback.
         }
       }
 
-      // Enter the shared public workspace automatically; no sign-in form is shown.
+      // This request is deliberately independent of /auth/status so a
+      // configuration/Supabase status failure cannot strand the visitor.
       const publicSession = await api.post<{ token: string; user: AuthUser }>('/auth/public-session');
       setStoredToken(publicSession.token);
       setUser(publicSession.user);
       setWorkspaces([]);
-      return;
     } catch {
       setUser(null);
     } finally {
       setLoading(false);
     }
-  }, [loadWorkspaces, switchWorkspace]);
+  }, [loadWorkspaces]);
 
   useEffect(() => {
     void refreshSession();
