@@ -33,12 +33,26 @@ async function request<T>(method: string, path: string, body?: unknown, isFormDa
   if (token) headers.Authorization = `Bearer ${token}`;
   if (!isFormData && body !== undefined) headers['Content-Type'] = 'application/json';
 
-  const res = await fetch(`/api${path}`, {
-    method,
-    headers,
-    credentials: 'include',
-    body: body === undefined ? undefined : isFormData ? (body as FormData) : JSON.stringify(body),
-  });
+  // Bound startup and API waits so a stalled server cannot block the app forever.
+  const controller = new AbortController();
+  const timeoutId = window.setTimeout(() => controller.abort(), 12000);
+  let res: Response;
+  try {
+    res = await fetch(`/api${path}`, {
+      method,
+      headers,
+      credentials: 'include',
+      signal: controller.signal,
+      body: body === undefined ? undefined : isFormData ? (body as FormData) : JSON.stringify(body),
+    });
+  } catch (error) {
+    if (controller.signal.aborted) {
+      throw new ApiError(408, 'The server took too long to respond. Please try again.');
+    }
+    throw error;
+  } finally {
+    window.clearTimeout(timeoutId);
+  }
 
   const contentType = res.headers.get('content-type') || '';
   const data = contentType.includes('application/json') ? await res.json() : await res.text();
