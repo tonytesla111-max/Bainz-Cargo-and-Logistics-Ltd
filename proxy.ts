@@ -32,7 +32,3 @@ export default function proxy(request: Request): Response {
 
   return rewrite(destination);
 }
-
-export const config = {
-  matcher: ['/api/:path*'],
-};
