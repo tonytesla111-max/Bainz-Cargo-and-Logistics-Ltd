@@ -264,8 +264,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         return;
       }
       setStoredToken(null);
-      const wsList = demoAllowed ? await loadWorkspaces() : [];
-      if (!demoAllowed) setWorkspaces([]);
+      if (demoAllowed) void loadWorkspaces();
+      else setWorkspaces([]);
 
       // 2. If a Supabase browser session is active, exchange its access token for a verified Bainz RBAC session
       if (status.supabase?.configured) {
