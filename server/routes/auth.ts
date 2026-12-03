@@ -109,11 +109,13 @@ router.get('/status', async (_req: Request, res: Response) => {
   const branding = db
     .prepare('SELECT companyName, logoUrl, defaultCurrency, timezone, dateFormat FROM company_settings WHERE id = ?')
     .get('default');
-  const userCount = (
-    db.prepare(`SELECT COUNT(*) as c FROM users WHERE password NOT LIKE '!workspace-%'`).get() as { c: number }
+  // The first administrator is the control point for a real workspace.
+  // Customer/partner registrations must not suppress administrator bootstrap.
+  const activeAdminCount = (
+    db.prepare(`SELECT COUNT(*) as c FROM users WHERE role = 'SUPER_ADMIN' AND isActive = 1 AND password NOT LIKE '!workspace-%'`).get() as { c: number }
   ).c;
   res.json({
-    needsSetup: userCount === 0,
+    needsSetup: activeAdminCount === 0,
     allowDemoWorkspaces: config.allowDemoWorkspaces,
     branding,
     providers: config.providers,
@@ -641,11 +643,11 @@ router.post('/quick-agency', authLimiter, (req: Request, res: Response) => {
 
 // POST /api/auth/setup — One-time Initial Super Administrator Setup (zero hardcoded credentials)
 router.post('/setup', authLimiter, async (req: Request, res: Response) => {
-  const userCount = (
-    db.prepare(`SELECT COUNT(*) as c FROM users WHERE password NOT LIKE '!workspace-%'`).get() as { c: number }
+  const activeAdminCount = (
+    db.prepare(`SELECT COUNT(*) as c FROM users WHERE role = 'SUPER_ADMIN' AND isActive = 1 AND password NOT LIKE '!workspace-%'`).get() as { c: number }
   ).c;
-  if (userCount > 0) {
-    res.status(403).json({ message: 'Initial setup has already been completed.' });
+  if (activeAdminCount > 0) {
+    res.status(403).json({ message: 'An active administrator already exists. Ask that administrator to create your account.' });
     return;
   }
   const parsed = setupSchema.safeParse(req.body);
