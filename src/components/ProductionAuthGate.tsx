@@ -33,6 +33,7 @@ export function ProductionAuthGate() {
   const {
     branding,
     needsSetup: _needsSetup,
+    setupInitialAdmin,
     supabaseConfig,
     login,
     loginWithSupabase,
