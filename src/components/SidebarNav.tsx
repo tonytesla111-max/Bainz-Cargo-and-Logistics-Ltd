@@ -1,12 +1,14 @@
 import {
+  BarChart3,
   Building2,
   Compass,
   LayoutDashboard,
+  MapPinned,
   Package,
   Plus,
   Receipt,
-  Settings,
   Truck,
+  UserRound,
   X,
   type LucideIcon,
 } from 'lucide-react';
@@ -31,7 +33,9 @@ export const WORKSPACE_NAV_ITEMS: DockNavItem[] = [
   { to: '/customers', label: 'Customers', shortLabel: 'Customers', icon: Building2, roles: ['SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE'] },
   { to: '/procurement', label: 'Transporters & Drivers', shortLabel: 'Transport', icon: Truck, roles: ['SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE'] },
   { to: '/finance', label: 'Quotations & Invoices', shortLabel: 'Billing', icon: Receipt, roles: ['SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE'] },
-  { to: '/settings', label: 'Settings', shortLabel: 'Settings', icon: Settings, roles: ['SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE'] },
+  { to: '/map', label: 'Live Cargo Map', shortLabel: 'Map', icon: MapPinned, roles: ['SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE'] },
+  { to: '/reports', label: 'Reports & Audit', shortLabel: 'Reports', icon: BarChart3, roles: ['SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE'] },
+  { to: '/profile', label: 'Profile', shortLabel: 'Profile', icon: UserRound, roles: ['SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE', 'CLEARING_AGENT'] },
 ];
 
 export function getMobileDockItems(visibleNav: DockNavItem[]): DockNavItem[] {
@@ -83,7 +87,7 @@ export function usePrimaryCreateAction() {
 function SidebarNavLink({ item }: { item: DockNavItem }) {
   const Icon = item.icon;
   const location = useLocation();
-  const isSettingsAlias = item.to === '/settings' && location.pathname.startsWith('/profile');
+  const isSettingsAlias = item.to === '/profile' && location.pathname.startsWith('/settings');
   const isFinanceAlias = item.to === '/finance' && location.pathname.startsWith('/quotations');
 
   return (
@@ -120,7 +124,7 @@ function SidebarNavLink({ item }: { item: DockNavItem }) {
 
 /**
  * Persistent Tablet & Desktop Sidebar (768px+).
- * Renders the 6 core operational navigation items plus Track Shipment.
+ * Renders all operational workspaces plus Track Shipment.
  */
 export function DesktopSidebar() {
   const { user, branding, hasRole } = useAuth();
