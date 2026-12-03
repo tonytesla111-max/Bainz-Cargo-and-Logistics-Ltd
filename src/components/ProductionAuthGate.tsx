@@ -32,7 +32,8 @@ function GoogleMark() {
 export function ProductionAuthGate() {
   const {
     branding,
-    needsSetup: _needsSetup,
+    needsSetup,
+    setupInitialAdmin,
     supabaseConfig,
     login,
     loginWithSupabase,
@@ -42,8 +43,6 @@ export function ProductionAuthGate() {
     sendPasswordReset,
     registerCustomer,
   } = useAuth();
-  // Public access must not be blocked while the first administrator is being arranged.
-  const needsSetup = false;
   const [mode, setMode] = useState<'login' | 'register' | 'magic' | 'reset'>('login');
   const [submitting, setSubmitting] = useState(false);
   const [oauthLoading, setOauthLoading] = useState(false);
