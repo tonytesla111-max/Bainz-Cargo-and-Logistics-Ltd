@@ -65,10 +65,7 @@ export const config = {
   isProduction,
   port: Number(process.env.PORT || 3000),
   allowedOrigin: (process.env.ALLOWED_ORIGIN || process.env.APP_URL || '').trim(),
-  allowDemoWorkspaces:
-    process.env.ALLOW_DEMO_WORKSPACES !== undefined && process.env.ALLOW_DEMO_WORKSPACES.trim() !== ''
-      ? process.env.ALLOW_DEMO_WORKSPACES.trim() === 'true'
-      : true,
+  allowDemoWorkspaces: false, // Public demo workspaces and account switching are disabled in every environment.
   jwtSecret: resolveJwtSecret(),
   jwtExpiresIn: process.env.JWT_EXPIRES_IN || '12h',
   gpsWebhookSecret: resolveGpsSecret(),
