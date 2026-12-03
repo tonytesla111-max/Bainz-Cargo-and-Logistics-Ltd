@@ -68,7 +68,7 @@ router.get('/public/track/:trackingNumber', publicTrackLimiter, (req: Request, r
 
   const shipment = db
     .prepare(
-      `SELECT s.id, s.trackingNumber, s.shipmentMode, s.cargoScope,
+      `SELECT s.id, s.shipmentNumber, s.trackingNumber, s.shipmentMode, s.cargoScope, s.cargoDescription,
               s.originCity, s.originCountry, s.originPortAirport, s.transitCountries, s.borderPost,
               s.destCity, s.destCountry, s.destPortAirport, s.customsClearanceLocation,
               s.status, s.bookingDate, s.deliveryDeadline, s.actualDelivery,
@@ -102,19 +102,29 @@ router.get('/public/track/:trackingNumber', publicTrackLimiter, (req: Request, r
 
   const timeline = db
     .prepare(
-      `SELECT id, status, location, city, country, latitude, longitude, isIncident, notes, recordedAt
+      `SELECT id, previousStatus, status, location, city, country, isIncident, notes, recordedAt
        FROM tracking_events
        WHERE shipmentId = ? AND isPublic = 1
        ORDER BY recordedAt DESC`
     )
     .all(shipment.id);
 
+  const deliveryConfirmation = db
+    .prepare(
+      `SELECT deliveredAt, deliveryLocation, conditionNotes
+       FROM delivery_confirmations
+       WHERE shipmentId = ?
+       ORDER BY deliveredAt DESC
+       LIMIT 1`
+    )
+    .get(shipment.id) || null;
+
   const branding = db
     .prepare('SELECT companyName, logoUrl, phone, email, website, timezone FROM company_settings WHERE id = ?')
     .get('default');
 
   const { id: _hiddenId, ...publicShipment } = shipment;
-  res.json({ branding, shipment: publicShipment, legs, customs, timeline });
+  res.json({ branding, shipment: publicShipment, legs, customs, timeline, deliveryConfirmation });
 });
 
 // ── DRIVER PORTAL DEDICATED TRIPS LIST ───────────────────────────────────────
@@ -149,10 +159,11 @@ router.get('/driver/my-trips', authenticate, authorize('DRIVER', 'SUPER_ADMIN', 
 
 // ── AUTHENTICATED SHIPMENTS LIST (8-Role Scoped) ─────────────────────────────
 router.get('/shipments', authenticate, (req: AuthedRequest, res: Response) => {
-  const { status, mode, scope, search } = req.query as {
+  const { status, mode, scope, paymentStatus, search } = req.query as {
     status?: string;
     mode?: string;
     scope?: string;
+    paymentStatus?: string;
     search?: string;
   };
   const conditions = ['1 = 1'];
@@ -163,12 +174,12 @@ router.get('/shipments', authenticate, (req: AuthedRequest, res: Response) => {
     params.push(req.user!.customerId || '');
   } else if (req.user!.role === 'TRANSPORTER_ADMIN') {
     conditions.push(
-      '(EXISTS (SELECT 1 FROM shipment_legs l WHERE l.shipmentId = s.id AND l.transporterId = ?) OR EXISTS (SELECT 1 FROM transporter_assignments ta WHERE ta.shipmentId = s.id AND ta.transporterId = ?))'
+      '(s.transporterId = ? OR EXISTS (SELECT 1 FROM shipment_legs l WHERE l.shipmentId = s.id AND l.transporterId = ?) OR EXISTS (SELECT 1 FROM transporter_assignments ta WHERE ta.shipmentId = s.id AND ta.transporterId = ?))'
     );
-    params.push(req.user!.transporterId || '', req.user!.transporterId || '');
+    params.push(req.user!.transporterId || '', req.user!.transporterId || '', req.user!.transporterId || '');
   } else if (req.user!.role === 'DRIVER') {
-    conditions.push('EXISTS (SELECT 1 FROM shipment_legs l WHERE l.shipmentId = s.id AND l.driverId = ?)');
-    params.push(req.user!.driverId || '');
+    conditions.push('(s.driverId = ? OR EXISTS (SELECT 1 FROM shipment_legs l WHERE l.shipmentId = s.id AND l.driverId = ?))');
+    params.push(req.user!.driverId || '', req.user!.driverId || '');
   } else if (req.user!.role === 'CLEARING_AGENT') {
     conditions.push('EXISTS (SELECT 1 FROM customs_cases cc WHERE cc.shipmentId = s.id AND cc.clearingAgentId = ?)');
     params.push(req.user!.clearingAgentId || '');
@@ -187,32 +198,62 @@ router.get('/shipments', authenticate, (req: AuthedRequest, res: Response) => {
     params.push(scope);
   }
   if (search) {
-    conditions.push('(s.trackingNumber LIKE ? OR s.shipmentNumber LIKE ? OR s.originCity LIKE ? OR s.destCity LIKE ? OR c.companyName LIKE ?)');
-    params.push(`%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`);
+    conditions.push('(s.trackingNumber LIKE ? OR s.shipmentNumber LIKE ? OR s.originCity LIKE ? OR s.destCity LIKE ? OR c.companyName LIKE ? OR COALESCE(c.customerCode, \'\') LIKE ?)');
+    params.push(`%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`);
   }
 
   const hideFinancials = ['DRIVER', 'CLEARING_AGENT', 'TRANSPORTER_ADMIN'].includes(req.user!.role);
 
-  const rows = db
+  const rawRows = db
     .prepare(
-      `SELECT s.id, s.shipmentNumber, s.trackingNumber, s.customerId, c.companyName as customerName,
-              s.shipmentMode, s.cargoScope, s.cargoDescription,
+      `SELECT s.id, s.shipmentNumber, s.trackingNumber, s.customerId, c.companyName as customerName, c.customerCode,
+              s.goodsTypeId, g.name as goodsTypeName,
+              s.shipmentMode, s.cargoScope, s.cargoDescription, s.packagingInfo, s.specialInstructions,
               s.originCity, s.originCountry, s.originPortAirport, s.destCity, s.destCountry, s.destPortAirport,
               s.deliveryAddress, s.borderPost, s.customsClearanceLocation, s.waybillOrBlNo,
               s.weightKg, s.weightUnit, s.volumeCbm, s.packageCount,
-              ${hideFinancials ? 'NULL as agreedCustomerRevenue, NULL as convertedRevenueUgx,' : 's.agreedCustomerRevenue, s.convertedRevenueUgx,'}
+              s.transporterId, COALESCE(t.businessName, (SELECT t2.businessName FROM shipment_legs l2 JOIN transporters t2 ON t2.id = l2.transporterId WHERE l2.shipmentId = s.id AND l2.transporterId IS NOT NULL ORDER BY l2.legSequence ASC LIMIT 1)) as transporterName,
+              s.driverId, COALESCE(d.name, (SELECT d2.name FROM shipment_legs l2 JOIN drivers d2 ON d2.id = l2.driverId WHERE l2.shipmentId = s.id AND l2.driverId IS NOT NULL ORDER BY l2.legSequence ASC LIMIT 1)) as driverName,
+              COALESCE(s.vehicleReg, (SELECT v2.registrationNo FROM shipment_legs l2 JOIN vehicles v2 ON v2.id = l2.vehicleId WHERE l2.shipmentId = s.id AND l2.vehicleId IS NOT NULL ORDER BY l2.legSequence ASC LIMIT 1)) as vehicleReg,
+              ${hideFinancials ? 'NULL as agreedCustomerRevenue, NULL as additionalCharges, NULL as convertedRevenueUgx,' : 's.agreedCustomerRevenue, s.additionalCharges, s.convertedRevenueUgx,'}
               s.currency, s.bookingDate, s.deliveryDeadline, s.actualDelivery, s.status, s.createdAt,
               (SELECT COUNT(*) FROM shipment_legs l WHERE l.shipmentId = s.id) as legCount,
               (SELECT COUNT(*) FROM shipment_legs l WHERE l.shipmentId = s.id AND l.status = 'COMPLETED') as completedLegsCount,
-              (SELECT cc.status FROM customs_cases cc WHERE cc.shipmentId = s.id ORDER BY cc.createdAt DESC LIMIT 1) as customsStatus
+              (SELECT cc.status FROM customs_cases cc WHERE cc.shipmentId = s.id ORDER BY cc.createdAt DESC LIMIT 1) as customsStatus,
+              (SELECT COALESCE(SUM(ci.totalAmount), 0) FROM customer_invoices ci WHERE ci.shipmentId = s.id AND ci.status != 'CANCELLED') as invoicedTotal,
+              (SELECT COALESCE(SUM(ci.paidAmount), 0) FROM customer_invoices ci WHERE ci.shipmentId = s.id AND ci.status != 'CANCELLED') as invoicedPaid,
+              (SELECT COALESCE(SUM(ci.balanceDue), 0) FROM customer_invoices ci WHERE ci.shipmentId = s.id AND ci.status != 'CANCELLED') as invoicedBalance
        FROM shipments s
        JOIN customers c ON c.id = s.customerId
+       LEFT JOIN goods_types g ON g.id = s.goodsTypeId
+       LEFT JOIN transporters t ON t.id = s.transporterId
+       LEFT JOIN drivers d ON d.id = s.driverId
        WHERE ${conditions.join(' AND ')}
        ORDER BY s.createdAt DESC`
     )
-    .all(...params);
+    .all(...params) as Array<Record<string, unknown>>;
 
-  res.json({ data: rows, total: rows.length });
+  const enriched = rawRows
+    .map((r) => {
+      const invoicedTotal = Number(r.invoicedTotal || 0);
+      const invoicedPaid = Number(r.invoicedPaid || 0);
+      const invoicedBalance = Number(r.invoicedBalance || 0);
+      const computedPaymentStatus =
+        invoicedTotal <= 0
+          ? 'NO_INVOICE'
+          : invoicedBalance <= 0.01
+            ? 'PAID'
+            : invoicedPaid > 0
+              ? 'PARTIALLY_PAID'
+              : 'UNPAID';
+      return {
+        ...r,
+        paymentStatus: hideFinancials ? null : computedPaymentStatus,
+      };
+    })
+    .filter((r) => (!paymentStatus ? true : r.paymentStatus === paymentStatus));
+
+  res.json({ data: enriched, total: enriched.length });
 });
 
 // ── CREATE MULTI-LEG SHIPMENT / CARGO BOOKING ────────────────────────────────
@@ -220,9 +261,12 @@ const createShipmentSchema = z.object({
   customerId: z.string().optional(),
   routeId: z.string().optional().nullable(),
   goodsTypeId: z.string().optional().nullable(),
+  bookingDate: z.string().optional().nullable(),
   shipmentMode: z.enum(SHIPMENT_MODES).default('ROAD'),
   cargoScope: z.enum(CARGO_SCOPES).default('CROSS_BORDER'),
   cargoDescription: z.string().trim().min(2).max(400),
+  packagingInfo: z.string().trim().max(240).optional().nullable(),
+  specialInstructions: z.string().trim().max(500).optional().nullable(),
   originCountry: z.string().trim().min(2).max(80).default('Kenya'),
   originCity: z.string().trim().min(2).max(100),
   originPortAirport: z.string().trim().max(140).optional().nullable(),
@@ -241,9 +285,13 @@ const createShipmentSchema = z.object({
   volumeCbm: z.coerce.number().positive().optional().nullable(),
   packageCount: z.coerce.number().int().positive().default(1),
   agreedCustomerRevenue: z.coerce.number().min(0).default(0),
+  additionalCharges: z.coerce.number().min(0).default(0),
   currency: z.enum(CURRENCIES).default('UGX'),
   exchangeRate: z.coerce.number().positive().default(1),
   deliveryDeadline: z.string().optional().nullable(),
+  transporterId: z.string().optional().nullable(),
+  driverId: z.string().optional().nullable(),
+  vehicleReg: z.string().trim().max(40).optional().nullable(),
   notes: z.string().trim().max(1000).optional().nullable(),
   items: z
     .array(
@@ -306,38 +354,82 @@ router.post(
       return;
     }
 
+    const transporterId = req.user!.role === 'CUSTOMER' ? null : d.transporterId || null;
+    let driverId = req.user!.role === 'CUSTOMER' ? null : d.driverId || null;
+    let matchedVehicleId: string | null = null;
+    let resolvedVehicleReg = req.user!.role === 'CUSTOMER' ? null : d.vehicleReg?.trim().toUpperCase() || null;
+
+    if (transporterId) {
+      const trn = db.prepare('SELECT id, verificationStatus, isActive, businessName FROM transporters WHERE id = ?').get(transporterId) as
+        | { id: string; verificationStatus: string; isActive: number; businessName: string }
+        | undefined;
+      if (!trn || !trn.isActive || trn.verificationStatus !== 'VERIFIED') {
+        res.status(403).json({
+          message: `Transporter Verification Gate: ${trn?.businessName || 'Selected transporter'} must be active and VERIFIED before assignment.`,
+        });
+        return;
+      }
+    }
+    if (driverId) {
+      const drv = db.prepare('SELECT id, transporterId, vehicleId FROM drivers WHERE id = ?').get(driverId) as
+        | { id: string; transporterId: string; vehicleId: string | null }
+        | undefined;
+      if (!drv) {
+        res.status(404).json({ message: 'Selected driver does not exist.' });
+        return;
+      }
+      if (transporterId && drv.transporterId !== transporterId) {
+        res.status(400).json({ message: 'Selected driver does not belong to the chosen transporter.' });
+        return;
+      }
+      if (drv.vehicleId && !matchedVehicleId) {
+        matchedVehicleId = drv.vehicleId;
+        const veh = db.prepare('SELECT registrationNo FROM vehicles WHERE id = ?').get(drv.vehicleId) as { registrationNo: string } | undefined;
+        if (veh && !resolvedVehicleReg) resolvedVehicleReg = veh.registrationNo;
+      }
+    }
+    if (resolvedVehicleReg && transporterId && !matchedVehicleId) {
+      const veh = db
+        .prepare('SELECT id FROM vehicles WHERE transporterId = ? AND UPPER(registrationNo) = ?')
+        .get(transporterId, resolvedVehicleReg) as { id: string } | undefined;
+      if (veh) matchedVehicleId = veh.id;
+    }
+
     const shipmentId = newId();
     const shipmentNumber = generateCode('SHP');
     const trackingNumber = generateTrackingNumber();
     const revenue = req.user!.role === 'CUSTOMER' ? 0 : d.agreedCustomerRevenue;
-    const fx = computeUgxAmount(revenue, d.currency, d.exchangeRate);
+    const extraCharges = req.user!.role === 'CUSTOMER' ? 0 : d.additionalCharges;
+    const fx = computeUgxAmount(revenue + extraCharges, d.currency, d.exchangeRate);
+    const bookingDateVal = d.bookingDate ? d.bookingDate : new Date().toISOString();
 
     const tx = db.transaction(() => {
       db.prepare(`
         INSERT INTO shipments (
           id, shipmentNumber, trackingNumber, customerId, routeId, goodsTypeId, shipmentMode, cargoScope,
-          cargoDescription, originCountry, originCity, originPortAirport, transitCountries, borderPost,
+          cargoDescription, packagingInfo, specialInstructions, originCountry, originCity, originPortAirport, transitCountries, borderPost,
           destCountry, destCity, destPortAirport, deliveryAddress, customsClearanceLocation,
           consigneeName, consigneePhone, waybillOrBlNo, weightKg, weightUnit, volumeCbm, packageCount,
-          agreedCustomerRevenue, currency, exchangeRate, convertedRevenueUgx, conversionDate,
-          deliveryDeadline, status, operationsOfficerId, notes, createdById
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'BOOKING_RECEIVED', ?, ?, ?)
+          agreedCustomerRevenue, additionalCharges, currency, exchangeRate, convertedRevenueUgx, conversionDate,
+          bookingDate, deliveryDeadline, transporterId, driverId, vehicleReg, status, operationsOfficerId, notes, createdById
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'BOOKING_RECEIVED', ?, ?, ?)
       `).run(
         shipmentId, shipmentNumber, trackingNumber, customerId, d.routeId || null, d.goodsTypeId || null,
-        d.shipmentMode, d.cargoScope, d.cargoDescription, d.originCountry, d.originCity,
-        d.originPortAirport || null, d.transitCountries || null, d.borderPost || null,
+        d.shipmentMode, d.cargoScope, d.cargoDescription, d.packagingInfo || null, d.specialInstructions || null,
+        d.originCountry, d.originCity, d.originPortAirport || null, d.transitCountries || null, d.borderPost || null,
         d.destCountry, d.destCity, d.destPortAirport || null, d.deliveryAddress || null,
         d.customsClearanceLocation || null, d.consigneeName || null, d.consigneePhone || null,
         d.waybillOrBlNo || null, d.weightKg ?? null, d.weightUnit, d.volumeCbm ?? null, d.packageCount,
-        revenue, fx.currency, fx.exchangeRate, fx.convertedAmountUgx, fx.conversionDate,
-        d.deliveryDeadline || null, req.user!.role === 'OPERATIONS' ? req.user!.id : null,
-        d.notes || null, req.user!.id
+        revenue, extraCharges, fx.currency, fx.exchangeRate, fx.convertedAmountUgx, fx.conversionDate,
+        bookingDateVal, d.deliveryDeadline || null, transporterId, driverId, resolvedVehicleReg,
+        req.user!.role === 'OPERATIONS' ? req.user!.id : null, d.notes || null, req.user!.id
       );
 
       // Insert Cargo Items (default 1 item from cargoDescription if none provided)
       const items = d.items && d.items.length > 0 ? d.items : [{
         description: d.cargoDescription,
         quantity: d.packageCount,
+        packageType: d.packagingInfo || null,
         weightKg: d.weightKg,
         volumeCbm: d.volumeCbm,
         currency: d.currency,
@@ -372,15 +464,17 @@ router.post(
       const insertLeg = db.prepare(`
         INSERT INTO shipment_legs (
           id, shipmentId, legSequence, transportMode, originLocation, originCountry, destLocation, destCountry,
-          externalCarrierName, plannedDeparture, estimatedArrival, requiredDocuments, instructions, status
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PLANNED')
+          transporterId, driverId, vehicleId, externalCarrierName, plannedDeparture, estimatedArrival, requiredDocuments, instructions, status
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
       legs.forEach((leg, idx) => {
+        const useDirect = idx === 0 && transporterId;
         insertLeg.run(
           newId(), shipmentId, idx + 1, leg.transportMode, leg.originLocation, leg.originCountry,
-          leg.destLocation, leg.destCountry, leg.externalCarrierName || null,
-          leg.plannedDeparture || null, leg.estimatedArrival || null,
-          leg.requiredDocuments || null, leg.instructions || null
+          leg.destLocation, leg.destCountry,
+          useDirect ? transporterId : null, useDirect ? driverId : null, useDirect ? matchedVehicleId : null,
+          leg.externalCarrierName || null, leg.plannedDeparture || null, leg.estimatedArrival || null,
+          leg.requiredDocuments || null, leg.instructions || null, useDirect ? 'ASSIGNED' : 'PLANNED'
         );
       });
 
@@ -400,8 +494,8 @@ router.post(
 
       // Initial Tracking Milestone
       db.prepare(`
-        INSERT INTO tracking_events (id, shipmentId, status, location, city, country, notes, isPublic, recordedById)
-        VALUES (?, ?, 'BOOKING_RECEIVED', ?, ?, ?, ?, 1, ?)
+        INSERT INTO tracking_events (id, shipmentId, previousStatus, status, location, city, country, notes, isPublic, recordedById)
+        VALUES (?, ?, NULL, 'BOOKING_RECEIVED', ?, ?, ?, ?, 1, ?)
       `).run(
         newId(),
         shipmentId,
@@ -444,6 +538,214 @@ router.post(
   }
 );
 
+router.put('/shipments/:id', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS'), (req: AuthedRequest, res: Response) => {
+  const existing = db.prepare('SELECT * FROM shipments WHERE id = ?').get(req.params.id) as Record<string, unknown> | undefined;
+  if (!existing) {
+    res.status(404).json({ message: 'Shipment not found' });
+    return;
+  }
+  const updateSchema = z.object({
+    goodsTypeId: z.string().optional().nullable(),
+    shipmentMode: z.enum(SHIPMENT_MODES).optional(),
+    cargoScope: z.enum(CARGO_SCOPES).optional(),
+    cargoDescription: z.string().trim().min(2).max(400).optional(),
+    packagingInfo: z.string().trim().max(240).optional().nullable(),
+    specialInstructions: z.string().trim().max(500).optional().nullable(),
+    originCountry: z.string().trim().min(2).max(80).optional(),
+    originCity: z.string().trim().min(2).max(100).optional(),
+    originPortAirport: z.string().trim().max(140).optional().nullable(),
+    destCountry: z.string().trim().min(2).max(80).optional(),
+    destCity: z.string().trim().min(2).max(100).optional(),
+    destPortAirport: z.string().trim().max(140).optional().nullable(),
+    deliveryAddress: z.string().trim().max(240).optional().nullable(),
+    consigneeName: z.string().trim().max(120).optional().nullable(),
+    consigneePhone: z.string().trim().max(40).optional().nullable(),
+    waybillOrBlNo: z.string().trim().max(80).optional().nullable(),
+    weightKg: z.coerce.number().positive().optional().nullable(),
+    weightUnit: z.enum(['kg', 'tonnes']).optional(),
+    volumeCbm: z.coerce.number().positive().optional().nullable(),
+    packageCount: z.coerce.number().int().positive().optional(),
+    agreedCustomerRevenue: z.coerce.number().min(0).optional(),
+    additionalCharges: z.coerce.number().min(0).optional(),
+    currency: z.enum(CURRENCIES).optional(),
+    exchangeRate: z.coerce.number().positive().optional(),
+    deliveryDeadline: z.string().optional().nullable(),
+    notes: z.string().trim().max(1000).optional().nullable(),
+  });
+  const parsed = updateSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(422).json({ message: 'Invalid shipment update', errors: parsed.error.flatten() });
+    return;
+  }
+  const d = parsed.data;
+  const nextFreight = d.agreedCustomerRevenue ?? Number(existing.agreedCustomerRevenue || 0);
+  const nextAdditional = d.additionalCharges ?? Number(existing.additionalCharges || 0);
+  const nextCurrency = d.currency ?? String(existing.currency || 'UGX');
+  const nextRate = d.exchangeRate ?? Number(existing.exchangeRate || 1);
+  const fx = computeUgxAmount(nextFreight + nextAdditional, nextCurrency, nextRate);
+
+  const entries = Object.entries(d).filter(([, v]) => v !== undefined);
+  if (entries.length > 0) {
+    const sets = entries.map(([k]) => `${k} = ?`).join(', ');
+    db.prepare(
+      `UPDATE shipments SET ${sets}, convertedRevenueUgx = ?, conversionDate = ?, updatedAt = datetime('now') WHERE id = ?`
+    ).run(...entries.map(([, v]) => (v === '' ? null : v)), fx.convertedAmountUgx, fx.conversionDate, req.params.id);
+  }
+  const updated = db.prepare('SELECT * FROM shipments WHERE id = ?').get(req.params.id) as Record<string, unknown>;
+  void mirrorRowToSupabase('shipments', updated);
+  logAudit({ userId: req.user!.id, action: 'UPDATE_SHIPMENT', entity: 'Shipment', entityId: req.params.id, ipAddress: getClientIp(req), metadata: d });
+  res.json(updated);
+});
+
+// ── DIRECT TRANSPORTER, DRIVER & VEHICLE ASSIGNMENT ───────────────────────────
+router.patch('/shipments/:id/transport', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS'), (req: AuthedRequest, res: Response) => {
+  const existing = db.prepare('SELECT * FROM shipments WHERE id = ?').get(req.params.id) as Record<string, unknown> | undefined;
+  if (!existing) {
+    res.status(404).json({ message: 'Shipment not found' });
+    return;
+  }
+  const parsed = z.object({
+    transporterId: z.string().min(1),
+    driverId: z.string().optional().nullable(),
+    vehicleId: z.string().optional().nullable(),
+    vehicleReg: z.string().trim().max(40).optional().nullable(),
+    agreedCost: z.coerce.number().min(0).optional(),
+    currency: z.enum(CURRENCIES).optional(),
+    exchangeRate: z.coerce.number().positive().optional(),
+    notes: z.string().trim().max(400).optional().nullable(),
+  }).safeParse(req.body);
+
+  if (!parsed.success) {
+    res.status(422).json({ message: 'Select a verified transporter to assign.', errors: parsed.error.flatten() });
+    return;
+  }
+  const d = parsed.data;
+  const trn = db.prepare('SELECT id, businessName, verificationStatus, isActive FROM transporters WHERE id = ?').get(d.transporterId) as
+    | { id: string; businessName: string; verificationStatus: string; isActive: number }
+    | undefined;
+  if (!trn || !trn.isActive || trn.verificationStatus !== 'VERIFIED') {
+    res.status(403).json({
+      message: `Transporter Verification Gate: ${trn?.businessName || 'Selected transporter'} must be active and VERIFIED before assignment.`,
+    });
+    return;
+  }
+
+  let resolvedVehicleId = d.vehicleId || null;
+  let resolvedVehicleReg = d.vehicleReg?.trim().toUpperCase() || null;
+
+  if (d.vehicleId) {
+    const veh = db.prepare('SELECT id, transporterId, registrationNo FROM vehicles WHERE id = ?').get(d.vehicleId) as
+      | { id: string; transporterId: string; registrationNo: string }
+      | undefined;
+    if (!veh) {
+      res.status(404).json({ message: 'Selected vehicle not found.' });
+      return;
+    }
+    if (veh.transporterId !== d.transporterId) {
+      res.status(400).json({ message: 'Selected vehicle does not belong to this transporter.' });
+      return;
+    }
+    resolvedVehicleReg = veh.registrationNo;
+  }
+
+  if (d.driverId) {
+    const drv = db.prepare('SELECT id, transporterId, name, vehicleId FROM drivers WHERE id = ?').get(d.driverId) as
+      | { id: string; transporterId: string; name: string; vehicleId: string | null }
+      | undefined;
+    if (!drv) {
+      res.status(404).json({ message: 'Selected driver not found.' });
+      return;
+    }
+    if (drv.transporterId !== d.transporterId) {
+      res.status(400).json({ message: 'Selected driver is not employed by the chosen transporter.' });
+      return;
+    }
+    if (!resolvedVehicleId && drv.vehicleId) {
+      resolvedVehicleId = drv.vehicleId;
+      const veh = db.prepare('SELECT registrationNo FROM vehicles WHERE id = ?').get(drv.vehicleId) as { registrationNo: string } | undefined;
+      if (veh && !resolvedVehicleReg) resolvedVehicleReg = veh.registrationNo;
+    }
+  }
+
+  const agreedCost = d.agreedCost ?? 0;
+  const currency = d.currency ?? 'UGX';
+  const fx = computeUgxAmount(agreedCost, currency, d.exchangeRate ?? 1);
+
+  const tx = db.transaction(() => {
+    db.prepare(`
+      UPDATE shipments
+      SET transporterId = ?, driverId = ?, vehicleReg = ?, updatedAt = datetime('now')
+      WHERE id = ?
+    `).run(d.transporterId, d.driverId || null, resolvedVehicleReg, req.params.id);
+
+    const firstLeg = db
+      .prepare('SELECT id, status FROM shipment_legs WHERE shipmentId = ? ORDER BY legSequence ASC LIMIT 1')
+      .get(req.params.id) as { id: string; status: string } | undefined;
+
+    let legId = firstLeg?.id;
+    if (firstLeg) {
+      db.prepare(`
+        UPDATE shipment_legs
+        SET transporterId = ?, driverId = ?, vehicleId = ?,
+            agreedCost = CASE WHEN ? > 0 THEN ? ELSE agreedCost END,
+            currency = CASE WHEN ? > 0 THEN ? ELSE currency END,
+            exchangeRate = CASE WHEN ? > 0 THEN ? ELSE exchangeRate END,
+            convertedCostUgx = CASE WHEN ? > 0 THEN ? ELSE convertedCostUgx END,
+            status = CASE WHEN status = 'PLANNED' THEN 'ASSIGNED' ELSE status END,
+            updatedAt = datetime('now')
+        WHERE id = ?
+      `).run(
+        d.transporterId, d.driverId || null, resolvedVehicleId,
+        agreedCost, agreedCost, agreedCost, fx.currency, agreedCost, fx.exchangeRate, agreedCost, fx.convertedAmountUgx,
+        firstLeg.id
+      );
+    } else {
+      legId = newId();
+      db.prepare(`
+        INSERT INTO shipment_legs (
+          id, shipmentId, legSequence, transportMode, originLocation, originCountry, destLocation, destCountry,
+          transporterId, driverId, vehicleId, agreedCost, currency, exchangeRate, convertedCostUgx, conversionDate, status
+        ) VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ASSIGNED')
+      `).run(
+        legId, req.params.id, existing.shipmentMode === 'MULTIMODAL' ? 'ROAD' : existing.shipmentMode,
+        existing.originCity, existing.originCountry, existing.destCity, existing.destCountry,
+        d.transporterId, d.driverId || null, resolvedVehicleId,
+        agreedCost, fx.currency, fx.exchangeRate, fx.convertedAmountUgx, fx.conversionDate
+      );
+    }
+
+    if (agreedCost > 0) {
+      db.prepare(`
+        INSERT INTO transporter_assignments (
+          id, assignmentNumber, shipmentId, shipmentLegId, transporterId, vehicleId, driverId,
+          agreedAmount, currency, exchangeRate, convertedAmountUgx, conversionDate,
+          awardMethod, approvalRationale, approvedById, status
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'DIRECT_ASSIGNMENT', ?, ?, 'ASSIGNED')
+      `).run(
+        newId(), generateCode('BCL-ASG'), req.params.id, legId, d.transporterId, resolvedVehicleId, d.driverId || null,
+        agreedCost, fx.currency, fx.exchangeRate, fx.convertedAmountUgx, fx.conversionDate,
+        d.notes || `Direct assignment to ${trn.businessName}`, req.user!.id
+      );
+    }
+
+    db.prepare(`
+      INSERT INTO tracking_events (id, shipmentId, shipmentLegId, previousStatus, status, location, notes, isPublic, recordedById)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)
+    `).run(
+      newId(), req.params.id, legId, String(existing.status), String(existing.status),
+      `${existing.originCity || 'Bainz Dispatch'}`,
+      `Assigned transporter: ${trn.businessName}${resolvedVehicleReg ? ` (${resolvedVehicleReg})` : ''}.${d.notes ? ` ${d.notes}` : ''}`,
+      req.user!.id
+    );
+  });
+  tx();
+
+  void mirrorRowToSupabase('shipments', db.prepare('SELECT * FROM shipments WHERE id = ?').get(req.params.id) as Record<string, unknown>);
+  if (ioRef) ioRef.to(`shipment:${req.params.id}`).emit('shipment_updated', { shipmentId: req.params.id });
+  logAudit({ userId: req.user!.id, action: 'ASSIGN_SHIPMENT_TRANSPORT', entity: 'Shipment', entityId: req.params.id, ipAddress: getClientIp(req), metadata: d });
+  res.json(db.prepare('SELECT * FROM shipments WHERE id = ?').get(req.params.id));
+});
+
 // ── SHIPMENT DETAIL (Full Multi-Leg, Customs, Docs, GPS, POD & Dual-Ledger Economics) ──
 router.get('/shipments/:id', authenticate, (req: AuthedRequest, res: Response) => {
   if (!canUserAccessShipment(req.user!, req.params.id)) {
@@ -453,13 +755,18 @@ router.get('/shipments/:id', authenticate, (req: AuthedRequest, res: Response) =
 
   const shipment = db
     .prepare(
-      `SELECT s.*, c.companyName as customerName, c.phone as customerPhone, c.email as customerEmail,
-              g.name as goodsTypeName, r.name as routeName, u.name as operationsOfficerName
+      `SELECT s.*, c.customerCode, c.companyName as customerName, c.contactPerson as customerContact,
+              c.phone as customerPhone, c.email as customerEmail, c.address as customerAddress, c.country as customerCountry,
+              g.name as goodsTypeName, r.name as routeName, u.name as operationsOfficerName,
+              COALESCE(t.businessName, (SELECT t2.businessName FROM shipment_legs l2 JOIN transporters t2 ON t2.id = l2.transporterId WHERE l2.shipmentId = s.id AND l2.transporterId IS NOT NULL ORDER BY l2.legSequence ASC LIMIT 1)) as transporterName,
+              COALESCE(d.name, (SELECT d2.name FROM shipment_legs l2 JOIN drivers d2 ON d2.id = l2.driverId WHERE l2.shipmentId = s.id AND l2.driverId IS NOT NULL ORDER BY l2.legSequence ASC LIMIT 1)) as driverName
        FROM shipments s
        JOIN customers c ON c.id = s.customerId
        LEFT JOIN goods_types g ON g.id = s.goodsTypeId
        LEFT JOIN routes r ON r.id = s.routeId
        LEFT JOIN users u ON u.id = s.operationsOfficerId
+       LEFT JOIN transporters t ON t.id = s.transporterId
+       LEFT JOIN drivers d ON d.id = s.driverId
        WHERE s.id = ?`
     )
     .get(req.params.id) as Record<string, unknown> | undefined;
@@ -471,6 +778,7 @@ router.get('/shipments/:id', authenticate, (req: AuthedRequest, res: Response) =
 
   const role = req.user!.role;
   const isInternal = ['SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE'].includes(role);
+  const canSeeCustomerFinance = isInternal || role === 'CUSTOMER';
 
   const items = db.prepare('SELECT * FROM shipment_items WHERE shipmentId = ? ORDER BY createdAt ASC').all(req.params.id);
 
@@ -543,6 +851,35 @@ router.get('/shipments/:id', authenticate, (req: AuthedRequest, res: Response) =
 
   let assignments: unknown[] = [];
   let economics: Record<string, unknown> | null = null;
+  let invoices: unknown[] = [];
+  let payments: unknown[] = [];
+  let expenses: unknown[] = [];
+  let paymentStatus: string | null = null;
+
+  if (canSeeCustomerFinance) {
+    const rawInvoices = db
+      .prepare(`SELECT * FROM customer_invoices WHERE shipmentId = ? ORDER BY createdAt DESC`)
+      .all(req.params.id) as Array<Record<string, unknown>>;
+    invoices = rawInvoices.map((inv) => ({
+      ...inv,
+      items: db.prepare(`SELECT * FROM customer_invoice_items WHERE invoiceId = ?`).all(inv.id),
+    }));
+    payments = db
+      .prepare(
+        `SELECT cp.*, ci.invoiceNumber, u.name as recordedByName
+         FROM customer_payments cp
+         JOIN customer_invoices ci ON ci.id = cp.invoiceId
+         LEFT JOIN users u ON u.id = cp.recordedById
+         WHERE ci.shipmentId = ?
+         ORDER BY cp.paymentDate DESC, cp.createdAt DESC`
+      )
+      .all(req.params.id);
+    const activeInvoices = rawInvoices.filter((i) => i.status !== 'CANCELLED');
+    const invTotal = activeInvoices.reduce((s, i) => s + Number(i.totalAmount || 0), 0);
+    const invPaid = activeInvoices.reduce((s, i) => s + Number(i.paidAmount || 0), 0);
+    const invBal = activeInvoices.reduce((s, i) => s + Number(i.balanceDue || 0), 0);
+    paymentStatus = invTotal <= 0 ? 'NO_INVOICE' : invBal <= 0.01 ? 'PAID' : invPaid > 0 ? 'PARTIALLY_PAID' : 'UNPAID';
+  }
 
   if (isInternal) {
     assignments = db
@@ -555,6 +892,10 @@ router.get('/shipments/:id', authenticate, (req: AuthedRequest, res: Response) =
          WHERE ta.shipmentId = ?
          ORDER BY ta.assignedAt DESC`
       )
+      .all(req.params.id);
+
+    expenses = db
+      .prepare(`SELECT * FROM shipment_expenses WHERE shipmentId = ? ORDER BY expenseDate DESC`)
       .all(req.params.id);
 
     const billedRow = db
@@ -607,14 +948,25 @@ router.get('/shipments/:id', authenticate, (req: AuthedRequest, res: Response) =
   }
 
   // Redact commercial fields for Driver / Clearing Agent / Transporter
-  const safeShipment = { ...shipment };
+  const safeShipment: Record<string, unknown> = { ...shipment, paymentStatus };
   if (['DRIVER', 'CLEARING_AGENT', 'TRANSPORTER_ADMIN'].includes(role)) {
     delete safeShipment.agreedCustomerRevenue;
+    delete safeShipment.additionalCharges;
     delete safeShipment.convertedRevenueUgx;
   }
 
   res.json({
     shipment: safeShipment,
+    customer: {
+      id: shipment.customerId,
+      customerCode: shipment.customerCode,
+      companyName: shipment.customerName,
+      contactPerson: shipment.customerContact,
+      phone: shipment.customerPhone,
+      email: shipment.customerEmail,
+      address: shipment.customerAddress,
+      country: shipment.customerCountry,
+    },
     items,
     legs: ['DRIVER', 'CUSTOMER', 'CLEARING_AGENT'].includes(role)
       ? (legs as Array<Record<string, unknown>>).map(({ agreedCost: _a, convertedCostUgx: _c, ...rest }) => rest)
@@ -625,6 +977,9 @@ router.get('/shipments/:id', authenticate, (req: AuthedRequest, res: Response) =
     gpsLocations,
     deliveryConfirmations,
     assignments,
+    invoices,
+    payments,
+    expenses,
     economics,
   });
 });
@@ -872,13 +1227,21 @@ router.patch('/shipments/:id/status', authenticate, authorize('SUPER_ADMIN', 'MA
   const parsed = z.object({
     status: z.enum(SHIPMENT_STATUSES),
     reason: z.string().trim().min(3).max(400),
+    location: z.string().trim().max(160).optional().nullable(),
     clearManualOverride: z.boolean().optional(),
   }).safeParse(req.body);
   if (!parsed.success) {
     res.status(422).json({ message: 'Status and reason are required for manual override.' });
     return;
   }
-  if (!db.prepare('SELECT id FROM shipments WHERE id = ?').get(req.params.id)) {
+  if (parsed.data.status === 'DELIVERED') {
+    res.status(422).json({ message: 'Record a Delivery Confirmation (POD) in the Delivery Confirmation tab to mark a shipment as Delivered.' });
+    return;
+  }
+  const existing = db.prepare('SELECT id, status FROM shipments WHERE id = ?').get(req.params.id) as
+    | { id: string; status: string }
+    | undefined;
+  if (!existing) {
     res.status(404).json({ message: 'Shipment not found' });
     return;
   }
@@ -887,12 +1250,20 @@ router.patch('/shipments/:id/status', authenticate, authorize('SUPER_ADMIN', 'MA
   `).run(parsed.data.status, parsed.data.clearManualOverride ? 0 : 1, req.params.id);
 
   db.prepare(`
-    INSERT INTO tracking_events (id, shipmentId, status, location, notes, isPublic, recordedById)
-    VALUES (?, ?, ?, 'Bainz Operations Control', ?, 1, ?)
-  `).run(newId(), req.params.id, parsed.data.status, `Operations update: ${parsed.data.reason}`, req.user!.id);
+    INSERT INTO tracking_events (id, shipmentId, previousStatus, status, location, notes, isPublic, recordedById)
+    VALUES (?, ?, ?, ?, ?, ?, 1, ?)
+  `).run(
+    newId(),
+    req.params.id,
+    existing.status,
+    parsed.data.status,
+    parsed.data.location || 'Bainz Operations Control',
+    `Operations update: ${parsed.data.reason}`,
+    req.user!.id
+  );
 
   void mirrorRowToSupabase('shipments', db.prepare('SELECT * FROM shipments WHERE id = ?').get(req.params.id) as Record<string, unknown>);
-  logAudit({ userId: req.user!.id, action: 'MANUAL_STATUS_OVERRIDE', entity: 'Shipment', entityId: req.params.id, ipAddress: getClientIp(req), metadata: parsed.data });
+  logAudit({ userId: req.user!.id, action: 'MANUAL_STATUS_OVERRIDE', entity: 'Shipment', entityId: req.params.id, ipAddress: getClientIp(req), metadata: { ...parsed.data, previousStatus: existing.status } });
   if (ioRef) ioRef.to(`shipment:${req.params.id}`).emit('shipment_updated', { shipmentId: req.params.id });
   res.json(db.prepare('SELECT * FROM shipments WHERE id = ?').get(req.params.id));
 });
@@ -918,6 +1289,7 @@ router.post(
       isIncident: z.boolean().default(false),
       notes: z.string().trim().max(600).optional().nullable(),
       isPublic: z.boolean().default(true),
+      recordedAt: z.string().optional().nullable(),
     }).safeParse(req.body);
 
     if (!parsed.success) {
@@ -925,8 +1297,12 @@ router.post(
       return;
     }
     const d = parsed.data;
-    const shp = db.prepare('SELECT trackingNumber, customerId, manualStatusOverride FROM shipments WHERE id = ?').get(req.params.id) as
-      | { trackingNumber: string; customerId: string; manualStatusOverride: number }
+    if (d.status === 'DELIVERED') {
+      res.status(422).json({ message: 'Use the Delivery Confirmation tab to confirm final delivery with recipient POD.' });
+      return;
+    }
+    const shp = db.prepare('SELECT trackingNumber, customerId, status, manualStatusOverride FROM shipments WHERE id = ?').get(req.params.id) as
+      | { trackingNumber: string; customerId: string; status: string; manualStatusOverride: number }
       | undefined;
     if (!shp) {
       res.status(404).json({ message: 'Shipment not found' });
@@ -938,16 +1314,16 @@ router.post(
     }
 
     const id = newId();
+    const recordedAtVal = d.recordedAt ? new Date(d.recordedAt).toISOString() : new Date().toISOString();
     db.prepare(`
-      INSERT INTO tracking_events (id, shipmentId, shipmentLegId, status, location, city, country, latitude, longitude, isIncident, notes, isPublic, recordedById)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO tracking_events (id, shipmentId, shipmentLegId, previousStatus, status, location, city, country, latitude, longitude, isIncident, notes, isPublic, recordedById, recordedAt)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
-      id, req.params.id, d.shipmentLegId || null, d.status, d.location, d.city || null, d.country || null,
-      d.latitude ?? null, d.longitude ?? null, d.isIncident ? 1 : 0, d.notes || null, d.isPublic ? 1 : 0, req.user!.id
+      id, req.params.id, d.shipmentLegId || null, shp.status, d.status, d.location, d.city || null, d.country || null,
+      d.latitude ?? null, d.longitude ?? null, d.isIncident ? 1 : 0, d.notes || null, d.isPublic ? 1 : 0, req.user!.id, recordedAtVal
     );
 
-    // Prevent single-leg milestone from prematurely marking multi-leg shipment DELIVERED or clobbering manual override
-    if (d.status !== 'DELIVERED' && !shp.manualStatusOverride) {
+    if (!shp.manualStatusOverride) {
       db.prepare(`UPDATE shipments SET status = ?, updatedAt = datetime('now') WHERE id = ?`).run(d.status, req.params.id);
     }
 
@@ -966,7 +1342,7 @@ router.post(
     if (ioRef) ioRef.to(`shipment:${req.params.id}`).emit('shipment_updated', { shipmentId: req.params.id });
     void mirrorRowToSupabase('tracking_events', db.prepare('SELECT * FROM tracking_events WHERE id = ?').get(id) as Record<string, unknown>);
     void mirrorRowToSupabase('shipments', db.prepare('SELECT * FROM shipments WHERE id = ?').get(req.params.id) as Record<string, unknown>);
-    logAudit({ userId: req.user!.id, action: 'ADD_TRACKING_EVENT', entity: 'TrackingEvent', entityId: id, ipAddress: getClientIp(req), metadata: { status: d.status, location: d.location } });
+    logAudit({ userId: req.user!.id, action: 'ADD_TRACKING_EVENT', entity: 'TrackingEvent', entityId: id, ipAddress: getClientIp(req), metadata: { previousStatus: shp.status, status: d.status, location: d.location } });
     res.status(201).json(db.prepare('SELECT * FROM tracking_events WHERE id = ?').get(id));
   }
 );
@@ -1145,6 +1521,23 @@ router.get('/shipments/:id/documents/:docId/file', authenticate, async (req: Aut
   res.status(404).json({ message: 'Document file missing on disk and cloud storage' });
 });
 
+router.patch('/shipments/:id/documents/:docId', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE'), (req: AuthedRequest, res: Response) => {
+  const existing = db.prepare('SELECT id FROM shipment_documents WHERE id = ? AND shipmentId = ?').get(req.params.docId, req.params.id);
+  if (!existing) {
+    res.status(404).json({ message: 'Document not found' });
+    return;
+  }
+  const parsed = z.object({ isCustomerVisible: z.boolean() }).safeParse(req.body);
+  if (!parsed.success) {
+    res.status(422).json({ message: 'Invalid visibility flag' });
+    return;
+  }
+  db.prepare(`UPDATE shipment_documents SET isCustomerVisible = ? WHERE id = ?`).run(parsed.data.isCustomerVisible ? 1 : 0, req.params.docId);
+  const updated = db.prepare('SELECT * FROM shipment_documents WHERE id = ?').get(req.params.docId) as Record<string, unknown>;
+  void mirrorRowToSupabase('shipment_documents', updated);
+  res.json(updated);
+});
+
 // ── DIGITAL DELIVERY CONFIRMATION (Recipient Name, Signature Pad & POD Photo) ──
 router.post(
   '/shipments/:id/deliver',
@@ -1160,6 +1553,8 @@ router.post(
       recipientName: z.string().trim().min(2).max(120),
       recipientPhone: z.string().trim().max(40).optional().nullable(),
       recipientIdNumber: z.string().trim().max(60).optional().nullable(),
+      deliveryLocation: z.string().trim().max(160).optional().nullable(),
+      deliveredAt: z.string().optional().nullable(),
       signatureDataUrl: z.string().max(500000).optional().nullable(),
       photoDocumentId: z.string().optional().nullable(),
       conditionNotes: z.string().trim().max(600).optional().nullable(),
@@ -1174,8 +1569,8 @@ router.post(
     }
 
     const d = parsed.data;
-    const shp = db.prepare('SELECT trackingNumber, customerId FROM shipments WHERE id = ?').get(req.params.id) as
-      | { trackingNumber: string; customerId: string }
+    const shp = db.prepare('SELECT trackingNumber, customerId, status, destCity FROM shipments WHERE id = ?').get(req.params.id) as
+      | { trackingNumber: string; customerId: string; status: string; destCity: string }
       | undefined;
     if (!shp) {
       res.status(404).json({ message: 'Shipment not found' });
@@ -1209,17 +1604,18 @@ router.post(
       }
     }
 
-    const nowIso = new Date().toISOString();
+    const nowIso = d.deliveredAt ? new Date(d.deliveredAt).toISOString() : new Date().toISOString();
+    const deliveryLoc = d.deliveryLocation || shp.destCity || 'Final Delivery Point';
 
     const tx = db.transaction(() => {
       db.prepare(`
         INSERT INTO delivery_confirmations (
-          id, shipmentId, shipmentLegId, recipientName, recipientPhone, recipientIdNumber,
+          id, shipmentId, shipmentLegId, recipientName, recipientPhone, recipientIdNumber, deliveryLocation,
           signatureDataUrl, signatureStoragePath, photoDocumentId, conditionNotes, latitude, longitude, confirmedById, deliveredAt
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         id, req.params.id, d.shipmentLegId || null, d.recipientName, d.recipientPhone || null,
-        d.recipientIdNumber || null, d.signatureDataUrl || null, signatureStoragePath, d.photoDocumentId || null,
+        d.recipientIdNumber || null, deliveryLoc, d.signatureDataUrl || null, signatureStoragePath, d.photoDocumentId || null,
         d.conditionNotes || null, d.latitude ?? null, d.longitude ?? null, req.user!.id, nowIso
       );
 
@@ -1235,6 +1631,16 @@ router.post(
           SET status = 'COMPLETED', completedAt = COALESCE(completedAt, ?), updatedAt = datetime('now')
           WHERE shipmentLegId = ? AND status != 'CANCELLED'
         `).run(nowIso, d.shipmentLegId);
+      } else {
+        // When recording direct shipment-level POD with 0 or 1 leg, complete the single leg if only 1 leg exists
+        const legCountRow = db.prepare('SELECT COUNT(*) as c FROM shipment_legs WHERE shipmentId = ?').get(req.params.id) as { c: number };
+        if (legCountRow.c <= 1) {
+          db.prepare(`
+            UPDATE shipment_legs
+            SET status = 'COMPLETED', actualArrival = COALESCE(actualArrival, ?), gpsSharingConsent = 0, updatedAt = datetime('now')
+            WHERE shipmentId = ?
+          `).run(nowIso, req.params.id);
+        }
       }
 
       // Only mark overall shipment DELIVERED if ALL legs are completed (or authorized final delivery confirmation)
@@ -1252,18 +1658,20 @@ router.post(
       }
 
       db.prepare(`
-        INSERT INTO tracking_events (id, shipmentId, shipmentLegId, status, location, latitude, longitude, notes, isPublic, recordedById)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+        INSERT INTO tracking_events (id, shipmentId, shipmentLegId, previousStatus, status, location, latitude, longitude, notes, isPublic, recordedById, recordedAt)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
       `).run(
         newId(),
         req.params.id,
         d.shipmentLegId || null,
+        shp.status,
         shouldDeliver ? 'DELIVERED' : 'DESTINATION_ARRIVAL',
-        shouldDeliver ? 'Final Delivery Point' : 'Leg Handover Point',
+        shouldDeliver ? deliveryLoc : 'Leg Handover Point',
         d.latitude ?? null,
         d.longitude ?? null,
         `Signed & confirmed by ${d.recipientName}.${d.conditionNotes ? ` ${d.conditionNotes}` : ''}`,
-        req.user!.id
+        req.user!.id,
+        nowIso
       );
 
       return shouldDeliver;
@@ -1280,7 +1688,7 @@ router.post(
     dispatchNotification({
       eventType: isFinalDelivered ? 'SUCCESSFUL_DELIVERY' : 'DELIVERY_ARRIVAL',
       title: isFinalDelivered ? `Cargo Delivered: ${shp.trackingNumber}` : `Leg Handover Confirmed: ${shp.trackingNumber}`,
-      message: `Received by ${d.recipientName}. Digital POD recorded.`,
+      message: `Received by ${d.recipientName} at ${deliveryLoc}. Digital POD recorded.`,
       entityType: 'Shipment',
       entityId: req.params.id,
       customerId: shp.customerId,
@@ -1289,7 +1697,7 @@ router.post(
     });
 
     if (ioRef) ioRef.to(`shipment:${req.params.id}`).emit('shipment_updated', { shipmentId: req.params.id });
-    logAudit({ userId: req.user!.id, action: 'DELIVERY_CONFIRMED', entity: 'DeliveryConfirmation', entityId: id, ipAddress: getClientIp(req), metadata: { recipientName: d.recipientName, isFinalDelivered } });
+    logAudit({ userId: req.user!.id, action: 'DELIVERY_CONFIRMED', entity: 'DeliveryConfirmation', entityId: id, ipAddress: getClientIp(req), metadata: { recipientName: d.recipientName, deliveryLocation: deliveryLoc, isFinalDelivered } });
     res.status(201).json({ confirmation: db.prepare('SELECT * FROM delivery_confirmations WHERE id = ?').get(id), isFinalDelivered });
   }
 );

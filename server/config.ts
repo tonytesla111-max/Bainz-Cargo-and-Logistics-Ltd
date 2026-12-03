@@ -132,6 +132,7 @@ export const SHIPMENT_STATUSES = [
   'DELIVERED',
   'DELAYED',
   'EXCEPTION_REPORTED',
+  'CANCELLED',
 ] as const;
 
 export type ShipmentStatus = (typeof SHIPMENT_STATUSES)[number];
@@ -171,6 +172,7 @@ export const DOCUMENT_TYPES = [
   'CARGO_MANIFEST',
   'BILL_OF_LADING',
   'AIRWAY_BILL',
+  'DELIVERY_NOTE',
   'CERTIFICATE_OF_ORIGIN',
   'PERMIT_LICENCE',
   'CUSTOMS_DECLARATION',

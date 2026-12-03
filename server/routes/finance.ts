@@ -757,12 +757,14 @@ router.get('/profitability', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT'
 
 router.get('/analytics/dashboard', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE'), (_req: AuthedRequest, res: Response) => {
   const totalShipments = (db.prepare('SELECT COUNT(*) as c FROM shipments').get() as { c: number }).c;
-  const activeShipments = (db.prepare(`SELECT COUNT(*) as c FROM shipments WHERE status != 'DELIVERED'`).get() as { c: number }).c;
+  const activeShipments = (db.prepare(`SELECT COUNT(*) as c FROM shipments WHERE status NOT IN ('DELIVERED','CANCELLED')`).get() as { c: number }).c;
   const awaitingCollection = (db.prepare(`SELECT COUNT(*) as c FROM shipments WHERE status IN ('BOOKING_RECEIVED','AWAITING_COLLECTION')`).get() as { c: number }).c;
+  const pendingBookings = awaitingCollection;
   const inTransit = (db.prepare(`SELECT COUNT(*) as c FROM shipments WHERE status IN ('CARGO_COLLECTED','DISPATCHED','IN_TRANSIT','OUT_FOR_DELIVERY')`).get() as { c: number }).c;
   const customsPending = (db.prepare(`SELECT COUNT(*) as c FROM customs_cases WHERE status != 'CLEARED'`).get() as { c: number }).c;
   const delayedShipments = (db.prepare(`SELECT COUNT(*) as c FROM shipments WHERE status IN ('DELAYED','EXCEPTION_REPORTED')`).get() as { c: number }).c;
   const completedShipments = (db.prepare(`SELECT COUNT(*) as c FROM shipments WHERE status = 'DELIVERED'`).get() as { c: number }).c;
+  const pendingQuotations = (db.prepare(`SELECT COUNT(*) as c FROM customer_quotations WHERE status IN ('REQUESTED','DRAFT','SENT')`).get() as { c: number }).c;
   const openRfqs = (db.prepare(`SELECT COUNT(*) as c FROM rfqs WHERE status IN ('OPEN','QUOTED')`).get() as { c: number }).c;
   const verifiedTransporters = (db.prepare(`SELECT COUNT(*) as c FROM transporters WHERE isActive = 1 AND verificationStatus = 'VERIFIED'`).get() as { c: number }).c;
   const pendingVerificationTransporters = (db.prepare(`SELECT COUNT(*) as c FROM transporters WHERE isActive = 1 AND verificationStatus = 'PENDING_VERIFICATION'`).get() as { c: number }).c;
@@ -773,10 +775,11 @@ router.get('/analytics/dashboard', authenticate, authorize('SUPER_ADMIN', 'MANAG
       `SELECT
          COALESCE(SUM(CASE WHEN status != 'CANCELLED' THEN convertedTotalUgx - (creditNotesTotal * exchangeRate) ELSE 0 END), 0) as totalBilledUgx,
          COALESCE(SUM(CASE WHEN status != 'CANCELLED' THEN paidAmount * exchangeRate ELSE 0 END), 0) as totalCollectedUgx,
-         COALESCE(SUM(CASE WHEN status IN ('ISSUED','PARTIALLY_PAID','DISPUTED') THEN balanceDue * exchangeRate ELSE 0 END), 0) as customerReceivablesUgx
+         COALESCE(SUM(CASE WHEN status IN ('ISSUED','PARTIALLY_PAID','DISPUTED') THEN balanceDue * exchangeRate ELSE 0 END), 0) as customerReceivablesUgx,
+         SUM(CASE WHEN status IN ('ISSUED','PARTIALLY_PAID','DISPUTED') AND balanceDue > 0 THEN 1 ELSE 0 END) as outstandingInvoicesCount
        FROM customer_invoices`
     )
-    .get() as { totalBilledUgx: number; totalCollectedUgx: number; customerReceivablesUgx: number };
+    .get() as { totalBilledUgx: number; totalCollectedUgx: number; customerReceivablesUgx: number; outstandingInvoicesCount: number | null };
 
   // Supplier AP totals (UGX)
   const ap = db
@@ -890,26 +893,65 @@ router.get('/analytics/dashboard', authenticate, authorize('SUPER_ADMIN', 'MANAG
   const recentShipments = db
     .prepare(
       `SELECT s.id, s.trackingNumber, s.shipmentNumber, s.shipmentMode, s.originCity, s.originCountry,
-              s.destCity, s.destCountry, s.status, s.convertedRevenueUgx, s.bookingDate,
-              c.companyName as customerName,
+              s.destCity, s.destCountry, s.status, s.agreedCustomerRevenue, s.currency, s.convertedRevenueUgx,
+              s.bookingDate, s.deliveryDeadline, c.companyName as customerName,
               (SELECT COUNT(*) FROM shipment_legs l WHERE l.shipmentId = s.id) as legCount
        FROM shipments s
        JOIN customers c ON c.id = s.customerId
        ORDER BY s.createdAt DESC
-       LIMIT 6`
+       LIMIT 8`
+    )
+    .all();
+
+  const recentActivity = db
+    .prepare(
+      `SELECT te.id, te.shipmentId, te.previousStatus, te.status, te.location, te.notes, te.recordedAt,
+              s.trackingNumber, s.shipmentNumber, u.name as recordedByName
+       FROM tracking_events te
+       JOIN shipments s ON s.id = te.shipmentId
+       LEFT JOIN users u ON u.id = te.recordedById
+       ORDER BY te.recordedAt DESC
+       LIMIT 10`
+    )
+    .all();
+
+  const upcomingDeliveries = db
+    .prepare(
+      `SELECT s.id, s.trackingNumber, s.shipmentNumber, s.originCity, s.destCity, s.status, s.deliveryDeadline,
+              c.companyName as customerName, t.businessName as transporterName, d.name as driverName
+       FROM shipments s
+       JOIN customers c ON c.id = s.customerId
+       LEFT JOIN transporters t ON t.id = s.transporterId
+       LEFT JOIN drivers d ON d.id = s.driverId
+       WHERE s.deliveryDeadline IS NOT NULL AND s.status NOT IN ('DELIVERED','CANCELLED')
+       ORDER BY s.deliveryDeadline ASC
+       LIMIT 8`
+    )
+    .all();
+
+  const delayedAlerts = db
+    .prepare(
+      `SELECT s.id, s.trackingNumber, s.shipmentNumber, s.originCity, s.destCity, s.status, s.deliveryDeadline,
+              c.companyName as customerName,
+              (SELECT te.notes FROM tracking_events te WHERE te.shipmentId = s.id ORDER BY te.recordedAt DESC LIMIT 1) as latestNote
+       FROM shipments s
+       JOIN customers c ON c.id = s.customerId
+       WHERE (s.status IN ('DELAYED','EXCEPTION_REPORTED') OR (s.deliveryDeadline IS NOT NULL AND date(s.deliveryDeadline) < date('now') AND s.status NOT IN ('DELIVERED','CANCELLED')))
+       ORDER BY s.updatedAt DESC
+       LIMIT 8`
     )
     .all();
 
   const activeMapPoints = db
     .prepare(
-      `SELECT s.id, s.trackingNumber, s.originCity, s.destCity, s.status,
+      `SELECT s.id, s.trackingNumber, s.originCity, s.destCity, s.status, s.vehicleReg,
               COALESCE(gl.latitude, te.latitude) as lat,
               COALESCE(gl.longitude, te.longitude) as lng,
               te.location as lastLocation
        FROM shipments s
        LEFT JOIN gps_locations gl ON gl.id = (SELECT id FROM gps_locations WHERE shipmentId = s.id ORDER BY recordedAt DESC LIMIT 1)
        LEFT JOIN tracking_events te ON te.id = (SELECT id FROM tracking_events WHERE shipmentId = s.id AND latitude IS NOT NULL ORDER BY recordedAt DESC LIMIT 1)
-       WHERE s.status != 'DELIVERED'`
+       WHERE s.status NOT IN ('DELIVERED','CANCELLED')`
     )
     .all();
 
@@ -944,10 +986,16 @@ router.get('/analytics/dashboard', authenticate, authorize('SUPER_ADMIN', 'MANAG
       totalShipments,
       activeShipments,
       awaitingCollection,
+      pendingBookings,
       inTransit,
       customsPending,
       delayedShipments,
       completedShipments,
+      deliveredShipments: completedShipments,
+      registeredCustomers: customersCount,
+      pendingQuotations,
+      outstandingInvoicesCount: ar.outstandingInvoicesCount || 0,
+      outstandingInvoicesAmountUgx: ar.customerReceivablesUgx,
       openRfqs,
       verifiedTransporters,
       pendingVerificationTransporters,
@@ -987,12 +1035,15 @@ router.get('/analytics/dashboard', authenticate, authorize('SUPER_ADMIN', 'MANAG
     transporterScorecard,
     customerPerformance,
     recentShipments,
+    recentActivity,
+    upcomingDeliveries,
+    delayedAlerts,
     activeMapPoints,
   });
 });
 
 // ── REPORTS & AUDIT LOGS ─────────────────────────────────────────────────────
-router.get('/reports/summary', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT', 'FINANCE'), (req: AuthedRequest, res: Response) => {
+router.get('/reports/summary', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT', 'FINANCE', 'OPERATIONS'), (req: AuthedRequest, res: Response) => {
   const { from, to } = req.query as { from?: string; to?: string };
   const invCond = ['1 = 1'];
   const invP: unknown[] = [];
@@ -1042,7 +1093,45 @@ router.get('/reports/summary', authenticate, authorize('SUPER_ADMIN', 'MANAGEMEN
     )
     .all(...expP);
 
-  res.json({ customerInvoices, transporterInvoices, expenses });
+  const shpCond = ['1 = 1'];
+  const shpP: unknown[] = [];
+  if (from) { shpCond.push('s.bookingDate >= ?'); shpP.push(from); }
+  if (to) { shpCond.push('s.bookingDate <= ?'); shpP.push(`${to}T23:59:59`); }
+
+  const shipmentsByStatus = db
+    .prepare(
+      `SELECT s.status, COUNT(*) as count
+       FROM shipments s
+       WHERE ${shpCond.join(' AND ')}
+       GROUP BY s.status
+       ORDER BY count DESC`
+    )
+    .all(...shpP);
+
+  const delayedShipments = db
+    .prepare(
+      `SELECT s.id, s.shipmentNumber, s.trackingNumber, s.originCity, s.destCity, s.status, s.deliveryDeadline, c.companyName as customerName
+       FROM shipments s
+       JOIN customers c ON c.id = s.customerId
+       WHERE (s.status IN ('DELAYED','EXCEPTION_REPORTED') OR (s.deliveryDeadline IS NOT NULL AND date(s.deliveryDeadline) < date('now') AND s.status NOT IN ('DELIVERED','CANCELLED')))
+       ORDER BY s.updatedAt DESC`
+    )
+    .all();
+
+  const shipmentsByCustomer = db
+    .prepare(
+      `SELECT c.id, c.customerCode, c.companyName, COUNT(s.id) as shipmentCount,
+              SUM(CASE WHEN s.status = 'DELIVERED' THEN 1 ELSE 0 END) as deliveredCount,
+              COALESCE(SUM(s.convertedRevenueUgx), 0) as agreedRevenueUgx
+       FROM customers c
+       LEFT JOIN shipments s ON s.customerId = c.id
+       WHERE c.isActive = 1
+       GROUP BY c.id
+       ORDER BY shipmentCount DESC, c.companyName ASC`
+    )
+    .all();
+
+  res.json({ customerInvoices, transporterInvoices, expenses, shipmentsByStatus, delayedShipments, shipmentsByCustomer });
 });
 
 router.get('/audit-logs', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT'), (_req: AuthedRequest, res: Response) => {

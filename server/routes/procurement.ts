@@ -51,7 +51,7 @@ router.get('/quotations', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT', '
   }
   const rows = db
     .prepare(
-      `SELECT q.*, c.companyName as customerName
+      `SELECT q.*, c.companyName as customerName, c.customerCode, c.contactPerson as customerContact, c.phone as customerPhone, c.email as customerEmail, c.address as customerAddress
        FROM customer_quotations q
        JOIN customers c ON c.id = q.customerId
        WHERE ${conditions.join(' AND ')}
@@ -59,6 +59,26 @@ router.get('/quotations', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT', '
     )
     .all(...params);
   res.json({ data: rows });
+});
+
+router.get('/quotations/:id', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE', 'CUSTOMER'), (req: AuthedRequest, res: Response) => {
+  const row = db
+    .prepare(
+      `SELECT q.*, c.companyName as customerName, c.customerCode, c.contactPerson as customerContact, c.phone as customerPhone, c.email as customerEmail, c.address as customerAddress, c.tin as customerTin
+       FROM customer_quotations q
+       JOIN customers c ON c.id = q.customerId
+       WHERE q.id = ?`
+    )
+    .get(req.params.id) as Record<string, unknown> | undefined;
+  if (!row) {
+    res.status(404).json({ message: 'Quotation not found' });
+    return;
+  }
+  if (req.user!.role === 'CUSTOMER' && row.customerId !== req.user!.customerId) {
+    res.status(403).json({ message: 'Access denied' });
+    return;
+  }
+  res.json(row);
 });
 
 router.post('/quotations', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE', 'CUSTOMER'), (req: AuthedRequest, res: Response) => {
@@ -210,7 +230,7 @@ router.patch('/quotations/:id', authenticate, authorize('SUPER_ADMIN', 'MANAGEME
   res.json(updatedQuote);
 });
 
-router.post('/quotations/:id/convert', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS'), (req: AuthedRequest, res: Response) => {
+router.post('/quotations/:id/convert', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE'), (req: AuthedRequest, res: Response) => {
   const qt = db.prepare('SELECT * FROM customer_quotations WHERE id = ?').get(req.params.id) as Record<string, unknown> | undefined;
   if (!qt) {
     res.status(404).json({ message: 'Quotation not found' });
@@ -219,21 +239,22 @@ router.post('/quotations/:id/convert', authenticate, authorize('SUPER_ADMIN', 'M
   const shipmentId = newId();
   const shipmentNumber = generateCode('SHP');
   const trackingNumber = generateTrackingNumber();
+  const extraCharges = Number(qt.customsHandling || 0) + Number(qt.handlingStorage || 0) + Number(qt.otherCharges || 0);
 
   const tx = db.transaction(() => {
     db.prepare(`
       INSERT INTO shipments (
         id, shipmentNumber, trackingNumber, customerId, customerQuotationId, routeId, shipmentMode, cargoScope,
         cargoDescription, originCountry, originCity, originPortAirport, destCountry, destCity, destPortAirport,
-        deliveryAddress, weightKg, volumeCbm, agreedCustomerRevenue, currency, exchangeRate, convertedRevenueUgx,
+        deliveryAddress, weightKg, volumeCbm, agreedCustomerRevenue, additionalCharges, currency, exchangeRate, convertedRevenueUgx,
         conversionDate, status, notes, createdById
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'BOOKING_RECEIVED', ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'BOOKING_RECEIVED', ?, ?)
     `).run(
       shipmentId, shipmentNumber, trackingNumber, qt.customerId, qt.id, qt.routeId || null,
       qt.shipmentMode || 'ROAD', qt.cargoScope || 'CROSS_BORDER', qt.cargoDescription || 'Quoted Cargo',
       qt.originCountry, qt.originCity, qt.originPortAirport || null, qt.destCountry, qt.destCity,
       qt.destPortAirport || null, qt.deliveryAddress || null, qt.weightKg ?? null, qt.volumeCbm ?? null,
-      qt.totalAmount, qt.currency, qt.exchangeRate, qt.convertedAmountUgx, qt.conversionDate,
+      qt.freightAmount || qt.totalAmount, extraCharges, qt.currency, qt.exchangeRate, qt.convertedAmountUgx, qt.conversionDate,
       `Converted from quotation ${qt.quoteNumber}`, req.user!.id
     );
 
@@ -246,8 +267,8 @@ router.post('/quotations/:id/convert', authenticate, authorize('SUPER_ADMIN', 'M
     );
 
     db.prepare(`
-      INSERT INTO tracking_events (id, shipmentId, status, location, city, country, notes, isPublic, recordedById)
-      VALUES (?, ?, 'BOOKING_RECEIVED', ?, ?, ?, ?, 1, ?)
+      INSERT INTO tracking_events (id, shipmentId, previousStatus, status, location, city, country, notes, isPublic, recordedById)
+      VALUES (?, ?, NULL, 'BOOKING_RECEIVED', ?, ?, ?, ?, 1, ?)
     `).run(newId(), shipmentId, `${qt.originCity} Coordination Desk`, qt.originCity, qt.originCountry, `Booked from quotation ${qt.quoteNumber}`, req.user!.id);
 
     db.prepare(`UPDATE customer_quotations SET status = 'CONVERTED', updatedAt = datetime('now') WHERE id = ?`).run(qt.id);
@@ -265,6 +286,119 @@ router.post('/quotations/:id/convert', authenticate, authorize('SUPER_ADMIN', 'M
 
   logAudit({ userId: req.user!.id, action: 'CONVERT_QUOTATION', entity: 'Shipment', entityId: shipmentId, ipAddress: getClientIp(req), metadata: { quoteNumber: qt.quoteNumber } });
   res.status(201).json(createdShipment);
+});
+
+router.post('/quotations/:id/create-invoice', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE'), (req: AuthedRequest, res: Response) => {
+  const qt = db.prepare('SELECT * FROM customer_quotations WHERE id = ?').get(req.params.id) as Record<string, unknown> | undefined;
+  if (!qt) {
+    res.status(404).json({ message: 'Quotation not found' });
+    return;
+  }
+
+  let existingShipment = db
+    .prepare('SELECT id, trackingNumber FROM shipments WHERE customerQuotationId = ? ORDER BY createdAt DESC LIMIT 1')
+    .get(req.params.id) as { id: string; trackingNumber: string } | undefined;
+
+  const existingInvoice = existingShipment
+    ? (db.prepare(`SELECT id, invoiceNumber FROM customer_invoices WHERE shipmentId = ? AND status != 'CANCELLED' LIMIT 1`).get(existingShipment.id) as
+        | { id: string; invoiceNumber: string }
+        | undefined)
+    : undefined;
+
+  if (existingInvoice) {
+    res.status(409).json({ message: `Invoice ${existingInvoice.invoiceNumber} has already been created for this quotation.` });
+    return;
+  }
+
+  const invoiceId = newId();
+  const invoiceNumber = generateCode('INV');
+  const invoiceDate = new Date().toISOString().slice(0, 10);
+  const dueDate = new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10);
+  const currency = String(qt.currency || 'UGX');
+  const exchangeRate = Number(qt.exchangeRate || 1);
+  const freight = Number(qt.freightAmount || 0);
+  const customsHandling = Number(qt.customsHandling || 0);
+  const handlingStorage = Number(qt.handlingStorage || 0);
+  const otherCharges = Number(qt.otherCharges || 0);
+  const subtotal = freight + customsHandling + handlingStorage + otherCharges;
+  const vatRate = Number(qt.vatRate || 0);
+  const vatAmount = Number(qt.vatAmount || 0);
+  const totalAmount = Number(qt.totalAmount || subtotal + vatAmount);
+  const fx = computeUgxAmount(totalAmount, currency, exchangeRate);
+
+  const tx = db.transaction(() => {
+    if (!existingShipment) {
+      const shipmentId = newId();
+      const shipmentNumber = generateCode('SHP');
+      const trackingNumber = generateTrackingNumber();
+      db.prepare(`
+        INSERT INTO shipments (
+          id, shipmentNumber, trackingNumber, customerId, customerQuotationId, routeId, shipmentMode, cargoScope,
+          cargoDescription, originCountry, originCity, originPortAirport, destCountry, destCity, destPortAirport,
+          deliveryAddress, weightKg, volumeCbm, agreedCustomerRevenue, additionalCharges, currency, exchangeRate, convertedRevenueUgx,
+          conversionDate, status, notes, createdById
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'BOOKING_RECEIVED', ?, ?)
+      `).run(
+        shipmentId, shipmentNumber, trackingNumber, qt.customerId, qt.id, qt.routeId || null,
+        qt.shipmentMode || 'ROAD', qt.cargoScope || 'CROSS_BORDER', qt.cargoDescription || 'Quoted Cargo',
+        qt.originCountry, qt.originCity, qt.originPortAirport || null, qt.destCountry, qt.destCity,
+        qt.destPortAirport || null, qt.deliveryAddress || null, qt.weightKg ?? null, qt.volumeCbm ?? null,
+        freight || totalAmount, customsHandling + handlingStorage + otherCharges, currency, exchangeRate, fx.convertedAmountUgx,
+        fx.conversionDate, `Booked & invoiced from quotation ${qt.quoteNumber}`, req.user!.id
+      );
+
+      db.prepare(`
+        INSERT INTO shipment_legs (id, shipmentId, legSequence, transportMode, originLocation, originCountry, destLocation, destCountry, status)
+        VALUES (?, ?, 1, ?, ?, ?, ?, ?, 'PLANNED')
+      `).run(
+        newId(), shipmentId, qt.shipmentMode === 'MULTIMODAL' ? 'ROAD' : qt.shipmentMode,
+        qt.originPortAirport || qt.originCity, qt.originCountry, qt.deliveryAddress || qt.destCity, qt.destCountry
+      );
+
+      db.prepare(`
+        INSERT INTO tracking_events (id, shipmentId, previousStatus, status, location, city, country, notes, isPublic, recordedById)
+        VALUES (?, ?, NULL, 'BOOKING_RECEIVED', ?, ?, ?, ?, 1, ?)
+      `).run(newId(), shipmentId, `${qt.originCity} Coordination Desk`, qt.originCity, qt.originCountry, `Booked from quotation ${qt.quoteNumber}`, req.user!.id);
+
+      existingShipment = { id: shipmentId, trackingNumber };
+    }
+
+    db.prepare(`
+      INSERT INTO customer_invoices (
+        id, invoiceNumber, shipmentId, customerId, subtotal, vatRate, vatAmount, creditNotesTotal,
+        totalAmount, paidAmount, balanceDue, currency, exchangeRate, convertedTotalUgx, conversionDate,
+        status, invoiceDate, dueDate, notes, createdById
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, 0, ?, ?, ?, ?, ?, 'ISSUED', ?, ?, ?, ?)
+    `).run(
+      invoiceId, invoiceNumber, existingShipment.id, qt.customerId, subtotal, vatRate, vatAmount,
+      totalAmount, totalAmount, currency, exchangeRate, fx.convertedAmountUgx, fx.conversionDate,
+      invoiceDate, dueDate, `Generated from quotation ${qt.quoteNumber}`, req.user!.id
+    );
+
+    const insertItem = db.prepare(`
+      INSERT INTO customer_invoice_items (id, invoiceId, description, quantity, unitPrice, lineTotal)
+      VALUES (?, ?, ?, 1, ?, ?)
+    `);
+    if (freight > 0) insertItem.run(newId(), invoiceId, `Freight Charge (${qt.originCity} -> ${qt.destCity})`, freight, freight);
+    if (customsHandling > 0) insertItem.run(newId(), invoiceId, 'Customs Clearance & Handling', customsHandling, customsHandling);
+    if (handlingStorage > 0) insertItem.run(newId(), invoiceId, 'Storage & Terminal Handling', handlingStorage, handlingStorage);
+    if (otherCharges > 0) insertItem.run(newId(), invoiceId, 'Additional Logistics Charges', otherCharges, otherCharges);
+    if (freight === 0 && customsHandling === 0 && handlingStorage === 0 && otherCharges === 0) {
+      insertItem.run(newId(), invoiceId, String(qt.cargoDescription || 'Freight Services'), totalAmount, totalAmount);
+    }
+
+    db.prepare(`UPDATE customer_quotations SET status = 'CONVERTED', updatedAt = datetime('now') WHERE id = ?`).run(qt.id);
+  });
+  tx();
+
+  const createdInvoice = db.prepare('SELECT * FROM customer_invoices WHERE id = ?').get(invoiceId) as Record<string, unknown>;
+  void mirrorRowToSupabase('customer_invoices', createdInvoice);
+  void mirrorRowToSupabase('customer_quotations', db.prepare('SELECT * FROM customer_quotations WHERE id = ?').get(qt.id) as Record<string, unknown>);
+  if (existingShipment) {
+    void mirrorRowToSupabase('shipments', db.prepare('SELECT * FROM shipments WHERE id = ?').get(existingShipment.id) as Record<string, unknown>);
+  }
+  logAudit({ userId: req.user!.id, action: 'CREATE_INVOICE_FROM_QUOTE', entity: 'CustomerInvoice', entityId: invoiceId, ipAddress: getClientIp(req), metadata: { quoteNumber: qt.quoteNumber, invoiceNumber } });
+  res.status(201).json({ invoice: createdInvoice, shipmentId: existingShipment?.id || null });
 });
 
 // ── OUTSOURCED TRANSPORTER RFQs, INVITATIONS, COMPETING BIDS & MANAGEMENT APPROVAL ──

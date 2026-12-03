@@ -833,6 +833,34 @@ export function initializeDatabase(): void {
   ensureColumn('shipment_documents', 'storageBucket', `TEXT DEFAULT 'shipment-documents'`);
   ensureColumn('shipment_documents', 'storagePath', 'TEXT');
   ensureColumn('delivery_confirmations', 'signatureStoragePath', 'TEXT');
+  ensureColumn('delivery_confirmations', 'deliveryLocation', 'TEXT');
+  ensureColumn('customers', 'customerCode', 'TEXT');
+  db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_customers_code ON customers(customerCode) WHERE customerCode IS NOT NULL`);
+  ensureColumn('shipments', 'packagingInfo', 'TEXT');
+  ensureColumn('shipments', 'specialInstructions', 'TEXT');
+  ensureColumn('shipments', 'additionalCharges', 'REAL NOT NULL DEFAULT 0');
+  ensureColumn('shipments', 'transporterId', 'TEXT');
+  ensureColumn('shipments', 'driverId', 'TEXT');
+  ensureColumn('shipments', 'vehicleReg', 'TEXT');
+  ensureColumn('tracking_events', 'previousStatus', 'TEXT');
+  ensureColumn('drivers', 'vehicleId', 'TEXT');
+
+  // Backfill unique customerCode for any legacy rows lacking a code
+  const customersWithoutCode = db
+    .prepare(`SELECT id FROM customers WHERE customerCode IS NULL OR customerCode = '' ORDER BY createdAt ASC`)
+    .all() as Array<{ id: string }>;
+  if (customersWithoutCode.length > 0) {
+    const existingCount = (
+      db.prepare(`SELECT COUNT(*) as c FROM customers WHERE customerCode IS NOT NULL AND customerCode != ''`).get() as {
+        c: number;
+      }
+    ).c;
+    const updCode = db.prepare('UPDATE customers SET customerCode = ? WHERE id = ?');
+    customersWithoutCode.forEach((row, idx) => {
+      const seq = existingCount + idx + 1;
+      updCode.run(`BCL-CUS-${String(seq).padStart(4, '0')}`, row.id);
+    });
+  }
 
   db.prepare(`INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('version', ?)`).run(TARGET_SCHEMA_VERSION);
 

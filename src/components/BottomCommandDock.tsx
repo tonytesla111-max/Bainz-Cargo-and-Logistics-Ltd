@@ -25,11 +25,11 @@ export function BottomCommandDock() {
     location.pathname.startsWith('/profile') || location.pathname.startsWith('/settings');
 
   return (
-    <div className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-[#0B1A2E]/98 backdrop-blur-xl text-white border-t border-white/12 pb-[env(safe-area-inset-bottom)] no-print">
-      {/* Mobile Permanent 5-Slot Dock (< 768px) */}
+    <div className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur-xl text-[#0B1A2E] border-t border-black/[0.06] pb-[env(safe-area-inset-bottom)] no-print">
+      {/* Mobile Circular Command Dock (< 768px) */}
       <nav
         aria-label="Mobile navigation"
-        className="w-full max-w-lg mx-auto h-[60px] px-1 grid grid-cols-5 items-center"
+        className="w-full max-w-lg mx-auto h-[68px] px-2 grid grid-cols-5 items-center"
       >
         {mobilePrimarySlots.slice(0, 2).map((item) => {
           const Icon = item.icon;
@@ -44,13 +44,15 @@ export function BottomCommandDock() {
               {({ isActive }) => (
                 <>
                   <span
-                    className={`w-9 h-7 rounded-full flex items-center justify-center transition-colors ${
-                      isActive ? 'bg-[#FF6B00] text-[#0B1A2E]' : 'text-slate-300'
+                    className={`w-10 h-10 rounded-full flex items-center justify-center transition-all ${
+                      isActive
+                        ? 'bg-[#FF6B00] text-[#0B1A2E] shadow-sm'
+                        : 'bg-[#E6ECF4] text-[#0B1A2E] hover:bg-[#DCE4F0]'
                     }`}
                   >
-                    <Icon size={16} />
+                    <Icon size={17} />
                   </span>
-                  <span className={`text-[10px] font-semibold leading-none ${isActive ? 'text-[#FF6B00]' : 'text-slate-400'}`}>
+                  <span className={`text-[10px] font-semibold leading-none ${isActive ? 'text-[#0B1A2E]' : 'text-slate-500'}`}>
                     {item.shortLabel}
                   </span>
                 </>
@@ -59,16 +61,16 @@ export function BottomCommandDock() {
           );
         })}
 
-        {/* Center Cargo Orange Context-Aware + Action */}
+        {/* Center Midnight Navy + Action */}
         <div className="flex items-center justify-center">
           <button
             type="button"
             onClick={primaryPlusAction.onTrigger}
             aria-label={primaryPlusAction.label}
             title={primaryPlusAction.label}
-            className="w-11 h-11 rounded-full bg-[#FF6B00] hover:bg-[#E65F00] text-[#0B1A2E] shadow-md flex items-center justify-center transition-transform active:scale-95 cursor-pointer"
+            className="w-12 h-12 rounded-full bg-[#0B1A2E] hover:bg-[#142A47] text-[#FF6B00] shadow-md flex items-center justify-center transition-transform active:scale-95 cursor-pointer"
           >
-            <Plus size={20} />
+            <Plus size={21} />
           </button>
         </div>
 
@@ -86,13 +88,15 @@ export function BottomCommandDock() {
                 {({ isActive }) => (
                   <>
                     <span
-                      className={`w-9 h-7 rounded-full flex items-center justify-center transition-colors ${
-                        isActive ? 'bg-[#FF6B00] text-[#0B1A2E]' : 'text-slate-300'
+                      className={`w-10 h-10 rounded-full flex items-center justify-center transition-all ${
+                        isActive
+                          ? 'bg-[#FF6B00] text-[#0B1A2E] shadow-sm'
+                          : 'bg-[#E6ECF4] text-[#0B1A2E] hover:bg-[#DCE4F0]'
                       }`}
                     >
-                      <ThirdIcon size={16} />
+                      <ThirdIcon size={17} />
                     </span>
-                    <span className={`text-[10px] font-semibold leading-none ${isActive ? 'text-[#FF6B00]' : 'text-slate-400'}`}>
+                    <span className={`text-[10px] font-semibold leading-none ${isActive ? 'text-[#0B1A2E]' : 'text-slate-500'}`}>
                       {third.shortLabel}
                     </span>
                   </>
@@ -104,25 +108,27 @@ export function BottomCommandDock() {
           <div />
         )}
 
-        {/* Direct Profile Tab */}
+        {/* Direct Settings Tab */}
         <NavLink
-          to="/profile"
-          aria-label="Profile and Settings"
+          to="/settings"
+          aria-label="Settings"
           className="flex flex-col items-center justify-center gap-0.5 min-h-[44px]"
         >
           <span
-            className={`w-9 h-7 rounded-full flex items-center justify-center transition-colors ${
-              isProfileActive ? 'bg-[#FF6B00] text-[#0B1A2E]' : 'text-slate-300'
+            className={`w-10 h-10 rounded-full flex items-center justify-center transition-all ${
+              isProfileActive
+                ? 'bg-[#FF6B00] text-[#0B1A2E] shadow-sm'
+                : 'bg-[#E6ECF4] text-[#0B1A2E] hover:bg-[#DCE4F0]'
             }`}
           >
-            <User size={16} />
+            <User size={17} />
           </span>
           <span
             className={`text-[10px] font-semibold leading-none ${
-              isProfileActive ? 'text-[#FF6B00]' : 'text-slate-400'
+              isProfileActive ? 'text-[#0B1A2E]' : 'text-slate-500'
             }`}
           >
-            Profile
+            Settings
           </span>
         </NavLink>
       </nav>

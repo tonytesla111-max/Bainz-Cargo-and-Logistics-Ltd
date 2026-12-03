@@ -87,6 +87,20 @@ export const api = {
   },
 };
 
+export async function openAuthenticatedFile(apiPath: string, filename?: string): Promise<void> {
+  const normalizedPath = apiPath.startsWith('/api/') ? apiPath.slice(4) : apiPath;
+  const { url } = await api.fetchAuthorizedBlobUrl(normalizedPath);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.target = '_blank';
+  anchor.rel = 'noopener noreferrer';
+  if (filename) anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
+
 let socketInstance: Socket | null = null;
 
 export function getRealtimeSocket(): Socket | null {

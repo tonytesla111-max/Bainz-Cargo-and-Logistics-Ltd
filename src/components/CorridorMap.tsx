@@ -54,7 +54,7 @@ const FALLBACK_CURRENT_LOCATION: UserLocationState = {
   isDeviceGps: false,
 };
 
-const LOCAL_ZOOM = 11;
+const LOCAL_ZOOM = 8;
 const CORRIDOR_DEFAULT_ZOOM = 5;
 
 const ENV_GOOGLE_MAPS_API_KEY =
@@ -225,9 +225,9 @@ function LeafletCorridorMap({
     }
     const b = boundsRef.current;
     if (b.length > 1) {
-      map.fitBounds(L.latLngBounds(b), { padding: [56, 56], maxZoom: 7 });
+      map.fitBounds(L.latLngBounds(b), { padding: [56, 56], maxZoom: 6 });
     } else if (b.length === 1) {
-      map.setView(b[0], 7);
+      map.setView(b[0], 6);
     } else {
       map.setView([currentLocation.lat, currentLocation.lng], CORRIDOR_DEFAULT_ZOOM);
     }
@@ -366,9 +366,9 @@ function LeafletCorridorMap({
     boundsRef.current = bounds;
     if (hasShipment) {
       if (bounds.length > 1) {
-        map.fitBounds(L.latLngBounds(bounds), { padding: [56, 56], maxZoom: 7 });
+        map.fitBounds(L.latLngBounds(bounds), { padding: [56, 56], maxZoom: 6 });
       } else if (bounds.length === 1) {
-        map.setView(bounds[0], 7);
+        map.setView(bounds[0], 6);
       }
     }
 
@@ -520,7 +520,7 @@ function GoogleBoundsSync({
     }
     if (boundsPoints.length === 1) {
       map.setCenter(boundsPoints[0]);
-      map.setZoom(7);
+      map.setZoom(6);
       return;
     }
     map.fitBounds(getBoundsLiteral(boundsPoints), 56);
@@ -708,7 +708,7 @@ function GoogleCorridorMapInner({
             title={currentLocation.label}
           >
             <div className="relative flex items-center justify-center">
-              <span className="absolute w-12 h-12 rounded-full bg-[#FF6B00]/15 border border-[#FF6B00]/35 animate-ping pointer-events-none" />
+              <span className="absolute w-10 h-10 rounded-full bg-[#FF6B00]/12 border border-[#FF6B00]/30 pointer-events-none" />
               <PiloBeaconPin label={currentLocation.label} color="#FF6B00" />
             </div>
           </AdvancedMarker>
@@ -849,7 +849,7 @@ export function CorridorMap({
   const useGoogleMaps = Boolean(apiKey) && !forceFallback;
 
   return (
-    <div className="relative rounded-[26px] overflow-hidden border border-white/10 bg-[#0B1A2E]">
+    <div className="relative rounded-[28px] overflow-hidden border border-white/10 bg-[#0B1A2E]">
       {!keyChecked && !forceFallback ? (
         <div
           style={sizeStyle}
@@ -884,7 +884,7 @@ export function CorridorMap({
       )}
 
       {overlayAction && (
-        <div className="absolute bottom-3.5 right-3.5 sm:bottom-4 sm:right-4 z-[400]">{overlayAction}</div>
+        <div className="absolute bottom-4 right-4 z-[400]">{overlayAction}</div>
       )}
     </div>
   );

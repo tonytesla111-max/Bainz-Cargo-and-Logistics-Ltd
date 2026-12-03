@@ -795,4 +795,176 @@ describe('Bainz Cargo & Logistics Ltd — API & Security Integration Suite', () 
     });
     assert.equal(exchange.status, 503);
   });
+
+  it('validates simplified cargo ops: customer codes & duplicates, direct transport assignment, POD guard, quote-to-invoice & operational reports', async () => {
+    // 1. Customer code auto-generation & duplicate prevention (409)
+    const c1 = await api('/api/customers', {
+      method: 'POST',
+      token: opsToken,
+      body: {
+        companyName: 'Rwenzori Coffee Exporters Ltd',
+        contactPerson: 'Sarah Kintu',
+        phone: '+256772900100',
+        email: 'exports@rwenzoricoffee.ug',
+        city: 'Kasese',
+        country: 'Uganda',
+      },
+    });
+    assert.equal(c1.status, 201);
+    assert.ok(String(c1.data.customerCode || '').startsWith('BCL-CUS-'));
+    const newCustId = c1.data.id;
+
+    const dupCust = await api('/api/customers', {
+      method: 'POST',
+      token: opsToken,
+      body: {
+        companyName: 'Duplicate Coffee Co',
+        phone: '+256772900101',
+        email: 'exports@rwenzoricoffee.ug',
+      },
+    });
+    assert.equal(dupCust.status, 409);
+
+    const custDetail = await api(`/api/customers/${newCustId}`, { token: opsToken });
+    assert.equal(custDetail.status, 200);
+    assert.equal(custDetail.data.customer.id, newCustId);
+
+    // 2. Direct shipment booking + direct transport assignment + verification gate
+    const directShp = await api('/api/shipments', {
+      method: 'POST',
+      token: opsToken,
+      body: {
+        customerId: newCustId,
+        shipmentMode: 'ROAD',
+        cargoScope: 'CROSS_BORDER',
+        cargoDescription: '420 Bags Robusta Export',
+        packagingInfo: 'Jute Sacks on Pallets',
+        specialInstructions: 'Keep dry and sealed',
+        originCity: 'Kampala',
+        originCountry: 'Uganda',
+        destCity: 'Mombasa',
+        destCountry: 'Kenya',
+        packageCount: 420,
+        weightKg: 25200,
+        agreedCustomerRevenue: 6400000,
+        additionalCharges: 350000,
+        currency: 'UGX',
+      },
+    });
+    assert.equal(directShp.status, 201);
+    const directId = directShp.data.id;
+    const directTrack = directShp.data.trackingNumber;
+
+    // Blocked for unverified transporter
+    const unverifiedAssign = await api(`/api/shipments/${directId}/transport`, {
+      method: 'PATCH',
+      token: opsToken,
+      body: { transporterId: unverifiedTransporterId },
+    });
+    assert.equal(unverifiedAssign.status, 403);
+
+    // Direct assignment succeeds for verified transporter + driver + vehicle
+    const verifiedAssign = await api(`/api/shipments/${directId}/transport`, {
+      method: 'PATCH',
+      token: opsToken,
+      body: {
+        transporterId: transporter1Id,
+        driverId: t1DriverId,
+        vehicleId: t1VehicleId,
+        vehicleReg: 'UBD412K',
+        agreedCost: 4200000,
+        currency: 'UGX',
+      },
+    });
+    assert.equal(verifiedAssign.status, 200);
+
+    // Update shipment details via PUT
+    const updatedShp = await api(`/api/shipments/${directId}`, {
+      method: 'PUT',
+      token: opsToken,
+      body: {
+        packagingInfo: 'Vacuum Sealed Export Bags',
+        additionalCharges: 400000,
+      },
+    });
+    assert.equal(updatedShp.status, 200);
+    assert.equal(updatedShp.data.additionalCharges, 400000);
+
+    // 3. Cannot mark DELIVERED without POD (422)
+    const blockedDeliver = await api(`/api/shipments/${directId}/status`, {
+      method: 'PATCH',
+      token: opsToken,
+      body: { status: 'DELIVERED', location: 'Mombasa Port' },
+    });
+    assert.equal(blockedDeliver.status, 422);
+
+    // Record checkpoint & confirm delivery with POD
+    const chk = await api(`/api/shipments/${directId}/tracking`, {
+      method: 'POST',
+      token: opsToken,
+      body: { status: 'IN_TRANSIT', location: 'Malaba OSBP', notes: 'Cleared border exit', isPublic: true },
+    });
+    assert.equal(chk.status, 201);
+
+    const pod = await api(`/api/shipments/${directId}/deliver`, {
+      method: 'POST',
+      token: opsToken,
+      body: {
+        recipientName: 'Port Warehouse Supervisor',
+        deliveryLocation: 'Mombasa Export Terminal Shed 4',
+        conditionNotes: 'All 420 bags received intact',
+        markFinalDelivery: true,
+      },
+    });
+    assert.equal(pod.status, 201);
+    assert.equal(pod.data.isFinalDelivered, true);
+
+    const pubTrack = await api(`/api/public/track/${directTrack}`);
+    assert.equal(pubTrack.status, 200);
+    assert.equal(pubTrack.data.shipment.status, 'DELIVERED');
+    assert.ok(pubTrack.data.deliveryConfirmation);
+    assert.equal(pubTrack.data.deliveryConfirmation.deliveryLocation, 'Mombasa Export Terminal Shed 4');
+    assert.equal(pubTrack.data.deliveryConfirmation.recipientName, undefined);
+
+    // 4. Create quotation -> create invoice directly
+    const qt = await api('/api/procurement/quotations', {
+      method: 'POST',
+      token: opsToken,
+      body: {
+        customerId: newCustId,
+        shipmentMode: 'ROAD',
+        cargoScope: 'DOMESTIC',
+        originCity: 'Kasese',
+        originCountry: 'Uganda',
+        destCity: 'Kampala',
+        destCountry: 'Uganda',
+        cargoDescription: 'Processing Machinery',
+        freightAmount: 3200000,
+        customsHandling: 0,
+        handlingStorage: 150000,
+        currency: 'UGX',
+      },
+    });
+    assert.equal(qt.status, 201);
+
+    const invFromQt = await api(`/api/procurement/quotations/${qt.data.id}/create-invoice`, {
+      method: 'POST',
+      token: superAdminToken,
+    });
+    assert.equal(invFromQt.status, 201);
+    assert.ok(invFromQt.data.invoice.invoiceNumber);
+
+    // 5. Operational dashboard & reports include real database counts
+    const dash = await api('/api/finance/analytics/dashboard', { token: opsToken });
+    assert.equal(dash.status, 200);
+    assert.ok(dash.data.summary.deliveredShipments >= 1);
+    assert.ok(dash.data.summary.registeredCustomers >= 3);
+    assert.ok(Array.isArray(dash.data.recentActivity));
+    assert.ok(Array.isArray(dash.data.delayedAlerts));
+
+    const rep = await api('/api/finance/reports/summary', { token: opsToken });
+    assert.equal(rep.status, 200);
+    assert.ok(Array.isArray(rep.data.shipmentsByStatus));
+    assert.ok(Array.isArray(rep.data.shipmentsByCustomer));
+  });
 });

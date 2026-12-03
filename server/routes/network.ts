@@ -56,6 +56,23 @@ const customerSchema = z.object({
   notes: z.string().trim().max(500).optional().nullable(),
 });
 
+function generateNextCustomerCode(): string {
+  const existing = db
+    .prepare("SELECT customerCode FROM customers WHERE customerCode LIKE 'BCL-CUS-%'")
+    .all() as Array<{ customerCode: string }>;
+  let maxSeq = 0;
+  for (const row of existing) {
+    const num = Number(row.customerCode.replace('BCL-CUS-', ''));
+    if (!Number.isNaN(num) && num > maxSeq) maxSeq = num;
+  }
+  const checkStmt = db.prepare('SELECT id FROM customers WHERE customerCode = ?');
+  let seq = maxSeq + 1;
+  while (checkStmt.get(`BCL-CUS-${String(seq).padStart(4, '0')}`)) {
+    seq += 1;
+  }
+  return `BCL-CUS-${String(seq).padStart(4, '0')}`;
+}
+
 router.get('/customers', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE', 'CUSTOMER'), (req: AuthedRequest, res: Response) => {
   const { search } = req.query as { search?: string };
   const conditions = ['c.isActive = 1'];
@@ -70,14 +87,16 @@ router.get('/customers', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT', 'O
     params.push(req.user!.customerId);
   }
   if (search) {
-    conditions.push('(c.companyName LIKE ? OR c.contactPerson LIKE ? OR c.city LIKE ? OR c.email LIKE ?)');
-    params.push(`%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`);
+    conditions.push('(c.companyName LIKE ? OR c.customerCode LIKE ? OR c.contactPerson LIKE ? OR c.city LIKE ? OR c.email LIKE ? OR c.phone LIKE ?)');
+    params.push(`%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`);
   }
 
   const rows = db
     .prepare(
       `SELECT c.*,
               (SELECT COUNT(*) FROM shipments s WHERE s.customerId = c.id) as shipmentCount,
+              (SELECT COUNT(*) FROM customer_quotations q WHERE q.customerId = c.id) as quotationCount,
+              (SELECT COUNT(*) FROM customer_invoices ci WHERE ci.customerId = c.id AND ci.status != 'CANCELLED') as invoiceCount,
               (SELECT COALESCE(SUM(ci.balanceDue * ci.exchangeRate), 0) FROM customer_invoices ci WHERE ci.customerId = c.id AND ci.status IN ('ISSUED','PARTIALLY_PAID','DISPUTED')) as outstandingUgx
        FROM customers c
        WHERE ${conditions.join(' AND ')}
@@ -88,6 +107,44 @@ router.get('/customers', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT', 'O
   res.json({ data: rows });
 });
 
+router.get('/customers/:id', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE', 'CUSTOMER'), (req: AuthedRequest, res: Response) => {
+  if (req.user!.role === 'CUSTOMER' && req.user!.customerId !== req.params.id) {
+    res.status(403).json({ message: 'You may only view your own customer profile.' });
+    return;
+  }
+  const customer = db.prepare('SELECT * FROM customers WHERE id = ?').get(req.params.id) as Record<string, unknown> | undefined;
+  if (!customer) {
+    res.status(404).json({ message: 'Customer not found' });
+    return;
+  }
+
+  const shipments = db
+    .prepare(
+      `SELECT id, shipmentNumber, trackingNumber, shipmentMode, originCity, originCountry, destCity, destCountry,
+              cargoDescription, status, bookingDate, deliveryDeadline, actualDelivery, agreedCustomerRevenue, currency
+       FROM shipments WHERE customerId = ? ORDER BY createdAt DESC LIMIT 100`
+    )
+    .all(req.params.id);
+
+  const quotations = db
+    .prepare(
+      `SELECT id, quoteNumber, shipmentMode, originCity, destCity, cargoDescription, totalAmount, currency, status, validUntil, createdAt
+       FROM customer_quotations WHERE customerId = ? ORDER BY createdAt DESC LIMIT 100`
+    )
+    .all(req.params.id);
+
+  const invoices = db
+    .prepare(
+      `SELECT ci.id, ci.invoiceNumber, ci.shipmentId, s.trackingNumber, ci.totalAmount, ci.paidAmount, ci.balanceDue, ci.currency, ci.status, ci.invoiceDate, ci.dueDate
+       FROM customer_invoices ci
+       LEFT JOIN shipments s ON s.id = ci.shipmentId
+       WHERE ci.customerId = ? ORDER BY ci.invoiceDate DESC LIMIT 100`
+    )
+    .all(req.params.id);
+
+  res.json({ customer, shipments, quotations, invoices });
+});
+
 router.post('/customers', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS'), (req: AuthedRequest, res: Response) => {
   const parsed = customerSchema.safeParse(req.body);
   if (!parsed.success) {
@@ -95,23 +152,49 @@ router.post('/customers', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT', '
     return;
   }
   const d = parsed.data;
+  const cleanEmail = d.email?.trim() || null;
+  const cleanPhone = d.phone?.trim() || null;
+
+  if (cleanEmail) {
+    const dupEmail = db
+      .prepare('SELECT id, companyName FROM customers WHERE isActive = 1 AND LOWER(email) = LOWER(?)')
+      .get(cleanEmail) as { id: string; companyName: string } | undefined;
+    if (dupEmail) {
+      res.status(409).json({ message: `A customer with email "${cleanEmail}" already exists (${dupEmail.companyName}).` });
+      return;
+    }
+  }
+  if (cleanPhone) {
+    const dupCompanyPhone = db
+      .prepare('SELECT id, companyName FROM customers WHERE isActive = 1 AND LOWER(companyName) = LOWER(?) AND phone = ?')
+      .get(d.companyName, cleanPhone) as { id: string; companyName: string } | undefined;
+    if (dupCompanyPhone) {
+      res.status(409).json({ message: `Customer "${dupCompanyPhone.companyName}" with phone ${cleanPhone} is already registered.` });
+      return;
+    }
+  }
+
   const id = newId();
+  const customerCode = generateNextCustomerCode();
   db.prepare(`
-    INSERT INTO customers (id, companyName, contactPerson, phone, email, tin, registrationNo, address, city, country, billingCurrency, paymentTermsDays, notes)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO customers (id, customerCode, companyName, contactPerson, phone, email, tin, registrationNo, address, city, country, billingCurrency, paymentTermsDays, notes)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
-    id, d.companyName, d.contactPerson || null, d.phone || null, d.email || null, d.tin || null,
+    id, customerCode, d.companyName, d.contactPerson || null, cleanPhone, cleanEmail, d.tin || null,
     d.registrationNo || null, d.address || null, d.city || null, d.country, d.billingCurrency,
     d.paymentTermsDays, d.notes || null
   );
   const created = db.prepare('SELECT * FROM customers WHERE id = ?').get(id) as Record<string, unknown>;
   void mirrorRowToSupabase('customers', created);
-  logAudit({ userId: req.user!.id, action: 'CREATE_CUSTOMER', entity: 'Customer', entityId: id, ipAddress: getClientIp(req), metadata: { companyName: d.companyName } });
+  logAudit({ userId: req.user!.id, action: 'CREATE_CUSTOMER', entity: 'Customer', entityId: id, ipAddress: getClientIp(req), metadata: { companyName: d.companyName, customerCode } });
   res.status(201).json(created);
 });
 
 router.put('/customers/:id', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS'), (req: AuthedRequest, res: Response) => {
-  if (!db.prepare('SELECT id FROM customers WHERE id = ?').get(req.params.id)) {
+  const existing = db.prepare('SELECT id, companyName, phone, email FROM customers WHERE id = ?').get(req.params.id) as
+    | { id: string; companyName: string; phone: string | null; email: string | null }
+    | undefined;
+  if (!existing) {
     res.status(404).json({ message: 'Customer not found' });
     return;
   }
@@ -120,6 +203,29 @@ router.put('/customers/:id', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT'
     res.status(422).json({ message: 'Invalid customer update', errors: parsed.error.flatten() });
     return;
   }
+  const nextEmail = parsed.data.email !== undefined ? parsed.data.email?.trim() || null : existing.email;
+  const nextCompany = parsed.data.companyName ?? existing.companyName;
+  const nextPhone = parsed.data.phone !== undefined ? parsed.data.phone?.trim() || null : existing.phone;
+
+  if (nextEmail) {
+    const dupEmail = db
+      .prepare('SELECT id, companyName FROM customers WHERE isActive = 1 AND id != ? AND LOWER(email) = LOWER(?)')
+      .get(req.params.id, nextEmail) as { id: string; companyName: string } | undefined;
+    if (dupEmail) {
+      res.status(409).json({ message: `Another customer (${dupEmail.companyName}) already uses email "${nextEmail}".` });
+      return;
+    }
+  }
+  if (nextPhone) {
+    const dupCompanyPhone = db
+      .prepare('SELECT id FROM customers WHERE isActive = 1 AND id != ? AND LOWER(companyName) = LOWER(?) AND phone = ?')
+      .get(req.params.id, nextCompany, nextPhone);
+    if (dupCompanyPhone) {
+      res.status(409).json({ message: 'Another customer record with the same name and phone already exists.' });
+      return;
+    }
+  }
+
   const entries = Object.entries(parsed.data).filter(([, v]) => v !== undefined);
   if (entries.length > 0) {
     const sets = entries.map(([k]) => `${k} = ?`).join(', ');
@@ -156,8 +262,12 @@ const transporterSchema = z.object({
 });
 
 router.get('/transporters', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE', 'TRANSPORTER_ADMIN'), (req: AuthedRequest, res: Response) => {
-  const { search, verificationStatus } = req.query as { search?: string; verificationStatus?: string };
-  const conditions = ['t.isActive = 1'];
+  const { search, verificationStatus, includeInactive } = req.query as {
+    search?: string;
+    verificationStatus?: string;
+    includeInactive?: string;
+  };
+  const conditions = includeInactive === '1' ? ['1 = 1'] : ['t.isActive = 1'];
   const params: unknown[] = [];
 
   if (req.user!.role === 'TRANSPORTER_ADMIN') {
@@ -230,7 +340,7 @@ router.put('/transporters/:id', authenticate, authorize('SUPER_ADMIN', 'MANAGEME
     res.status(404).json({ message: 'Transporter not found' });
     return;
   }
-  const parsed = transporterSchema.partial().safeParse(req.body);
+  const parsed = transporterSchema.extend({ isActive: z.boolean().optional() }).partial().safeParse(req.body);
   if (!parsed.success) {
     res.status(422).json({ message: 'Invalid transporter update', errors: parsed.error.flatten() });
     return;
@@ -239,7 +349,7 @@ router.put('/transporters/:id', authenticate, authorize('SUPER_ADMIN', 'MANAGEME
   if (entries.length > 0) {
     const sets = entries.map(([k]) => `${k} = ?`).join(', ');
     db.prepare(`UPDATE transporters SET ${sets}, updatedAt = datetime('now') WHERE id = ?`).run(
-      ...entries.map(([, v]) => (v === '' ? null : v)),
+      ...entries.map(([k, v]) => (k === 'isActive' ? (v ? 1 : 0) : v === '' ? null : v)),
       req.params.id
     );
   }
@@ -534,9 +644,50 @@ router.post('/vehicles', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT', 'O
   }
 });
 
+router.put('/vehicles/:id', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'TRANSPORTER_ADMIN'), (req: AuthedRequest, res: Response) => {
+  const existing = db.prepare('SELECT id, transporterId FROM vehicles WHERE id = ?').get(req.params.id) as
+    | { id: string; transporterId: string }
+    | undefined;
+  if (!existing) {
+    res.status(404).json({ message: 'Vehicle not found' });
+    return;
+  }
+  if (req.user!.role === 'TRANSPORTER_ADMIN' && req.user!.transporterId !== existing.transporterId) {
+    res.status(403).json({ message: 'You may only update your own vehicles.' });
+    return;
+  }
+  const parsed = vehicleSchema
+    .omit({ transporterId: true })
+    .extend({ isActive: z.boolean().optional() })
+    .partial()
+    .safeParse(req.body);
+  if (!parsed.success) {
+    res.status(422).json({ message: 'Invalid vehicle update', errors: parsed.error.flatten() });
+    return;
+  }
+  const entries = Object.entries(parsed.data).filter(([, v]) => v !== undefined);
+  if (entries.length > 0) {
+    const sets = entries.map(([k]) => `${k} = ?`).join(', ');
+    try {
+      db.prepare(`UPDATE vehicles SET ${sets}, updatedAt = datetime('now') WHERE id = ?`).run(
+        ...entries.map(([k, v]) => (k === 'isActive' ? (v ? 1 : 0) : k === 'registrationNo' && typeof v === 'string' ? v.toUpperCase() : v === '' ? null : v)),
+        req.params.id
+      );
+    } catch {
+      res.status(409).json({ message: 'A vehicle with this registration number is already registered.' });
+      return;
+    }
+  }
+  const updated = db.prepare('SELECT * FROM vehicles WHERE id = ?').get(req.params.id) as Record<string, unknown>;
+  void mirrorRowToSupabase('vehicles', updated);
+  logAudit({ userId: req.user!.id, action: 'UPDATE_VEHICLE', entity: 'Vehicle', entityId: req.params.id, ipAddress: getClientIp(req) });
+  res.json(updated);
+});
+
 // ── TRANSPORTER-EMPLOYED DRIVERS ─────────────────────────────────────────────
 const driverSchema = z.object({
   transporterId: z.string().min(1),
+  vehicleId: z.string().optional().nullable(),
   name: z.string().trim().min(2).max(120),
   phone: z.string().trim().min(7).max(30),
   licenseNo: z.string().trim().min(3).max(60),
@@ -545,12 +696,16 @@ const driverSchema = z.object({
   nationalIdOrPassport: z.string().trim().max(60).optional().nullable(),
   country: z.string().trim().max(80).default('Uganda'),
   emergencyContact: z.string().trim().max(80).optional().nullable(),
-  status: z.enum(['AVAILABLE', 'ON_TRIP', 'OFF_DUTY']).default('AVAILABLE'),
+  status: z.enum(['AVAILABLE', 'ON_TRIP', 'OFF_DUTY', 'INACTIVE']).default('AVAILABLE'),
 });
 
 router.get('/drivers', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'TRANSPORTER_ADMIN'), (req: AuthedRequest, res: Response) => {
-  const { transporterId, search } = req.query as { transporterId?: string; search?: string };
-  const conditions = ['d.isActive = 1'];
+  const { transporterId, search, includeInactive } = req.query as {
+    transporterId?: string;
+    search?: string;
+    includeInactive?: string;
+  };
+  const conditions = includeInactive === '1' ? ['1 = 1'] : ['d.isActive = 1'];
   const params: unknown[] = [];
 
   if (req.user!.role === 'TRANSPORTER_ADMIN') {
@@ -568,9 +723,16 @@ router.get('/drivers', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT', 'OPE
   const rows = db
     .prepare(
       `SELECT d.*, t.businessName as transporterName,
-              (SELECT COUNT(*) FROM shipment_legs l WHERE l.driverId = d.id) as assignedLegsCount
+              v.registrationNo as vehicleReg, v.type as vehicleType,
+              (SELECT COUNT(*) FROM shipment_legs l WHERE l.driverId = d.id) as assignedLegsCount,
+              (SELECT s.trackingNumber
+               FROM shipment_legs l
+               JOIN shipments s ON s.id = l.shipmentId
+               WHERE l.driverId = d.id AND l.status IN ('ASSIGNED', 'COLLECTED', 'IN_TRANSIT', 'DELAYED')
+               ORDER BY l.updatedAt DESC LIMIT 1) as currentTrackingNumber
        FROM drivers d
        JOIN transporters t ON t.id = d.transporterId
+       LEFT JOIN vehicles v ON v.id = d.vehicleId
        WHERE ${conditions.join(' AND ')}
        ORDER BY d.name ASC`
     )
@@ -593,13 +755,22 @@ router.post('/drivers', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT', 'OP
     res.status(404).json({ message: 'Selected transporter does not exist.' });
     return;
   }
+  if (d.vehicleId) {
+    const veh = db.prepare('SELECT id, transporterId FROM vehicles WHERE id = ?').get(d.vehicleId) as
+      | { id: string; transporterId: string }
+      | undefined;
+    if (!veh || veh.transporterId !== d.transporterId) {
+      res.status(400).json({ message: 'Assigned vehicle must belong to the selected transporter.' });
+      return;
+    }
+  }
   const id = newId();
   try {
     db.prepare(`
-      INSERT INTO drivers (id, transporterId, name, phone, licenseNo, licenseClass, licenseExpiry, nationalIdOrPassport, country, emergencyContact, status)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO drivers (id, transporterId, vehicleId, name, phone, licenseNo, licenseClass, licenseExpiry, nationalIdOrPassport, country, emergencyContact, status)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
-      id, d.transporterId, d.name, d.phone, d.licenseNo, d.licenseClass || null, d.licenseExpiry || null,
+      id, d.transporterId, d.vehicleId || null, d.name, d.phone, d.licenseNo, d.licenseClass || null, d.licenseExpiry || null,
       d.nationalIdOrPassport || null, d.country, d.emergencyContact || null, d.status
     );
     const createdDriver = db.prepare('SELECT * FROM drivers WHERE id = ?').get(id) as Record<string, unknown>;
@@ -609,6 +780,55 @@ router.post('/drivers', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT', 'OP
   } catch {
     res.status(409).json({ message: 'A driver with this phone or driving permit number already exists.' });
   }
+});
+
+router.put('/drivers/:id', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'TRANSPORTER_ADMIN'), (req: AuthedRequest, res: Response) => {
+  const existing = db.prepare('SELECT id, transporterId FROM drivers WHERE id = ?').get(req.params.id) as
+    | { id: string; transporterId: string }
+    | undefined;
+  if (!existing) {
+    res.status(404).json({ message: 'Driver not found' });
+    return;
+  }
+  if (req.user!.role === 'TRANSPORTER_ADMIN' && req.user!.transporterId !== existing.transporterId) {
+    res.status(403).json({ message: 'You may only update drivers belonging to your transporter company.' });
+    return;
+  }
+  const parsed = driverSchema
+    .omit({ transporterId: true })
+    .extend({ isActive: z.boolean().optional() })
+    .partial()
+    .safeParse(req.body);
+  if (!parsed.success) {
+    res.status(422).json({ message: 'Invalid driver update', errors: parsed.error.flatten() });
+    return;
+  }
+  if (parsed.data.vehicleId) {
+    const veh = db.prepare('SELECT id, transporterId FROM vehicles WHERE id = ?').get(parsed.data.vehicleId) as
+      | { id: string; transporterId: string }
+      | undefined;
+    if (!veh || veh.transporterId !== existing.transporterId) {
+      res.status(400).json({ message: 'Assigned vehicle must belong to the driver’s transporter.' });
+      return;
+    }
+  }
+  const entries = Object.entries(parsed.data).filter(([, v]) => v !== undefined);
+  if (entries.length > 0) {
+    const sets = entries.map(([k]) => `${k} = ?`).join(', ');
+    try {
+      db.prepare(`UPDATE drivers SET ${sets}, updatedAt = datetime('now') WHERE id = ?`).run(
+        ...entries.map(([k, v]) => (k === 'isActive' ? (v ? 1 : 0) : v === '' ? null : v)),
+        req.params.id
+      );
+    } catch {
+      res.status(409).json({ message: 'A driver with this phone or licence number already exists.' });
+      return;
+    }
+  }
+  const updatedDriver = db.prepare('SELECT * FROM drivers WHERE id = ?').get(req.params.id) as Record<string, unknown>;
+  void mirrorRowToSupabase('drivers', updatedDriver);
+  logAudit({ userId: req.user!.id, action: 'UPDATE_DRIVER', entity: 'Driver', entityId: req.params.id, ipAddress: getClientIp(req) });
+  res.json(updatedDriver);
 });
 
 // ── ROUTES, GOODS TYPES & FREIGHT RATES ──────────────────────────────────────

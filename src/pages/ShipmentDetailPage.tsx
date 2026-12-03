@@ -1,26 +1,111 @@
-import { ArrowLeft, CheckCircle2, Download, FileText, MapPin, Plus, ShieldCheck, Upload } from 'lucide-react';
+import {
+  ArrowLeft,
+  CheckCircle2,
+  Clock,
+  CreditCard,
+  Download,
+  Edit3,
+  Eye,
+  EyeOff,
+  FileText,
+  LayoutGrid,
+  MapPin,
+  Package,
+  Plus,
+  Receipt,
+  Truck,
+  Upload,
+} from 'lucide-react';
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { CorridorMap } from '../components/CorridorMap';
-import { PiloTabHero } from '../components/PiloTabHero';
 import { SignaturePad } from '../components/SignaturePad';
-import { AlertBanner, Button, FormField, Modal, SectionCard, StatusText } from '../components/ui';
-import { useAuth } from '../context/AuthContext';
-import { api, ApiError, getRealtimeSocket } from '../lib/api';
 import {
+  AlertBanner,
+  Button,
+  EmptyState,
+  FormField,
+  KpiMetric,
+  Modal,
+  PageHeader,
+  SectionCard,
+  StatusText,
+  TabBar,
+} from '../components/ui';
+import { useAuth } from '../context/AuthContext';
+import { api, ApiError, openAuthenticatedFile } from '../lib/api';
+import {
+  CURRENCIES,
   CUSTOMS_STATUS_META,
   DOCUMENT_TYPE_LABELS,
+  EXPENSE_CATEGORY_LABELS,
   formatDate,
   formatDateTime,
+  formatMoney,
   formatUgx,
-  LEG_MODES,
   LEG_STATUS_META,
+  PAYMENT_METHOD_LABELS,
+  PAYMENT_STATUS_META,
   SHIPMENT_STATUS_META,
+  todayIsoDate,
 } from '../lib/format';
 
-interface ShipmentDetailResponse {
-  shipment: Record<string, unknown>;
-  items: Array<{ id: string; description: string; hsCode?: string; quantity: number; packageType?: string; weightKg?: number }>;
+type DetailTab = 'overview' | 'timeline' | 'transport' | 'documents' | 'financials' | 'delivery';
+
+interface ShipmentDetailPayload {
+  shipment: {
+    id: string;
+    shipmentNumber: string;
+    trackingNumber: string;
+    customerId: string;
+    customerCode?: string | null;
+    customerName: string;
+    goodsTypeName: string | null;
+    shipmentMode: string;
+    cargoScope: string;
+    cargoDescription: string;
+    packagingInfo: string | null;
+    specialInstructions: string | null;
+    originCity: string;
+    originCountry: string;
+    originPortAirport: string | null;
+    destCity: string;
+    destCountry: string;
+    destPortAirport: string | null;
+    deliveryAddress: string | null;
+    consigneeName: string | null;
+    consigneePhone: string | null;
+    waybillOrBlNo: string | null;
+    weightKg: number | null;
+    weightUnit: string;
+    volumeCbm: number | null;
+    packageCount: number;
+    agreedCustomerRevenue?: number | null;
+    additionalCharges?: number | null;
+    convertedRevenueUgx?: number | null;
+    currency: string;
+    bookingDate: string;
+    deliveryDeadline: string | null;
+    actualDelivery: string | null;
+    transporterId: string | null;
+    transporterName: string | null;
+    driverId: string | null;
+    driverName: string | null;
+    vehicleReg: string | null;
+    status: string;
+    paymentStatus: string | null;
+    notes: string | null;
+  };
+  customer: {
+    id: string;
+    customerCode: string | null;
+    companyName: string;
+    contactPerson: string | null;
+    phone: string | null;
+    email: string | null;
+    address: string | null;
+    country: string | null;
+  };
   legs: Array<{
     id: string;
     legSequence: number;
@@ -29,221 +114,336 @@ interface ShipmentDetailResponse {
     originCountry: string;
     destLocation: string;
     destCountry: string;
-    transporterId?: string | null;
-    transporterName?: string | null;
-    externalCarrierName?: string | null;
-    vehicleReg?: string | null;
-    driverName?: string | null;
-    driverPhone?: string | null;
+    transporterId: string | null;
+    transporterName: string | null;
+    vehicleId: string | null;
+    vehicleReg: string | null;
+    driverId: string | null;
+    driverName: string | null;
+    driverPhone: string | null;
     status: string;
-    estimatedArrival?: string | null;
-    actualArrival?: string | null;
-    convertedCostUgx?: number | null;
+    plannedDeparture: string | null;
+    estimatedArrival: string | null;
+    actualDeparture: string | null;
+    actualArrival: string | null;
   }>;
   customsCases: Array<{
     id: string;
     caseNumber: string;
     clearanceLocation: string;
-    declarationRef?: string | null;
-    regimeType: string;
+    borderPostOrPort: string | null;
+    declarationNo: string | null;
+    clearingAgentId: string | null;
+    clearingAgentName: string | null;
+    dutiesTaxesAmount: number;
+    currency: string;
     status: string;
-    clearingAgentName?: string | null;
-    convertedTotalUgx: number;
+    notes: string | null;
   }>;
   documents: Array<{
     id: string;
     docType: string;
     title: string;
-    referenceNo?: string | null;
+    referenceNo: string | null;
     originalName: string;
-    expiryDate?: string | null;
+    sizeBytes: number;
     isCustomerVisible: number;
+    uploadedByName: string | null;
     createdAt: string;
   }>;
   trackingEvents: Array<{
     id: string;
+    previousStatus: string | null;
     status: string;
     location: string;
-    city?: string | null;
-    country?: string | null;
-    latitude?: number | null;
-    longitude?: number | null;
     isIncident: number;
-    notes?: string | null;
+    notes: string | null;
+    recordedByName: string | null;
     recordedAt: string;
-    recordedByName?: string | null;
-  }>;
-  gpsLocations: Array<{
-    id: string;
-    latitude: number;
-    longitude: number;
-    speedKmh?: number | null;
-    recordedAt: string;
-    driverName?: string | null;
-    vehicleReg?: string | null;
   }>;
   deliveryConfirmations: Array<{
     id: string;
     recipientName: string;
-    recipientPhone?: string | null;
-    recipientIdNumber?: string | null;
-    signatureDataUrl?: string | null;
-    conditionNotes?: string | null;
+    recipientPhone: string | null;
+    recipientIdNumber: string | null;
+    deliveryLocation: string | null;
+    signatureDataUrl: string | null;
+    conditionNotes: string | null;
+    confirmedByName: string | null;
     deliveredAt: string;
-    confirmedByName?: string | null;
+  }>;
+  invoices: Array<{
+    id: string;
+    invoiceNumber: string;
+    dueDate: string;
+    totalAmount: number;
+    paidAmount: number;
+    balanceDue: number;
+    currency: string;
+    status: string;
+  }>;
+  payments: Array<{
+    id: string;
+    invoiceNumber: string;
+    receiptNumber: string;
+    amount: number;
+    currency: string;
+    paymentMethod: string;
+    paymentDate: string;
+    referenceNumber?: string | null;
+  }>;
+  expenses: Array<{
+    id: string;
+    category: string;
+    description: string;
+    vendorName?: string | null;
+    amount: number;
+    currency: string;
+    expenseDate: string;
   }>;
   economics: {
     billedRevenueUgx: number;
     agreedRevenueUgx: number;
     cashReceivedUgx: number;
-    transporterAccruedUgx: number;
-    transporterPaidUgx: number;
-    clearingAccruedUgx: number;
-    handlingAccruedUgx: number;
-    otherExpensesAccruedUgx: number;
     totalAccruedCostsUgx: number;
-    totalPaidCostsUgx: number;
     grossContributionAccruedUgx: number;
-    grossMarginPct: number;
-    cashContributionUgx: number;
   } | null;
 }
+
+interface TransporterOpt {
+  id: string;
+  businessName: string;
+  verificationStatus: string;
+}
+
+interface DriverOpt {
+  id: string;
+  transporterId: string;
+  name: string;
+  vehicleId: string | null;
+  vehicleReg: string | null;
+}
+
+interface VehicleOpt {
+  id: string;
+  transporterId: string;
+  registrationNo: string;
+  type: string;
+}
+
+const MANUAL_STATUS_OPTIONS = [
+  'BOOKING_RECEIVED',
+  'CARGO_COLLECTED',
+  'IN_TRANSIT',
+  'CUSTOMS_PROCESSING',
+  'OUT_FOR_DELIVERY',
+  'DELAYED',
+  'CANCELLED',
+] as const;
+
+const SHIPMENT_DOC_TYPES = [
+  'BILL_OF_LADING',
+  'AIRWAY_BILL',
+  'COMMERCIAL_INVOICE',
+  'PACKING_LIST',
+  'CARGO_MANIFEST',
+  'CERTIFICATE_OF_ORIGIN',
+  'PERMIT_LICENCE',
+  'CUSTOMS_DECLARATION',
+  'CUSTOMS_RELEASE',
+  'DELIVERY_NOTE',
+  'POD',
+  'CARGO_PHOTO',
+  'OTHER',
+] as const;
 
 export function ShipmentDetailPage() {
   const { id } = useParams<{ id: string }>();
   const { hasRole } = useAuth();
-  const canOperate = hasRole('SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS');
-  const canUpload = hasRole('SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE', 'CLEARING_AGENT', 'TRANSPORTER_ADMIN', 'DRIVER');
-  const canConfirmPod = hasRole('SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'TRANSPORTER_ADMIN', 'DRIVER');
+  const canEditOps = hasRole('SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS');
+  const canViewFinance = hasRole('SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE');
 
-  const [data, setData] = useState<ShipmentDetailResponse | null>(null);
+  const [detail, setDetail] = useState<ShipmentDetailPayload | null>(null);
+  const [tab, setTab] = useState<DetailTab>('overview');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
 
-  // Modals
-  const [trackOpen, setTrackOpen] = useState(false);
-  const [legOpen, setLegOpen] = useState(false);
-  const [docOpen, setDocOpen] = useState(false);
-  const [podOpen, setPodOpen] = useState(false);
+  // Reference lists for Transport Details tab
+  const [transporters, setTransporters] = useState<TransporterOpt[]>([]);
+  const [drivers, setDrivers] = useState<DriverOpt[]>([]);
+  const [vehicles, setVehicles] = useState<VehicleOpt[]>([]);
 
-  // Tracking form
-  const [trStatus, setTrStatus] = useState('IN_TRANSIT');
-  const [trLocation, setTrLocation] = useState('');
-  const [trCountry, setTrCountry] = useState('Uganda');
-  const [trNotes, setTrNotes] = useState('');
-  const [trIncident, setTrIncident] = useState(false);
+  // Status update state (Tracking Timeline tab)
+  const [nextStatus, setNextStatus] = useState<string>('IN_TRANSIT');
+  const [checkpointLocation, setCheckpointLocation] = useState('');
+  const [checkpointNotes, setCheckpointNotes] = useState('');
+  const [checkpointIncident, setCheckpointIncident] = useState(false);
+  const [updatingStatus, setUpdatingStatus] = useState(false);
 
-  // Add leg form
-  const [legMode, setLegMode] = useState('ROAD');
-  const [legOrigin, setLegOrigin] = useState('');
-  const [legOriginCountry, setLegOriginCountry] = useState('Kenya');
-  const [legDest, setLegDest] = useState('');
-  const [legDestCountry, setLegDestCountry] = useState('Uganda');
-  const [legCarrier, setLegCarrier] = useState('');
+  // Transport assignment form
+  const [assignTransporterId, setAssignTransporterId] = useState('');
+  const [assignDriverId, setAssignDriverId] = useState('');
+  const [assignVehicleId, setAssignVehicleId] = useState('');
+  const [assignVehicleReg, setAssignVehicleReg] = useState('');
+  const [assignCost, setAssignCost] = useState('');
+  const [assignCurrency, setAssignCurrency] = useState('UGX');
+  const [assignNotes, setAssignNotes] = useState('');
+  const [savingTransport, setSavingTransport] = useState(false);
 
-  // Upload doc form
-  const [docType, setDocType] = useState('COMMERCIAL_INVOICE');
+  // Document upload form
+  const [docType, setDocType] = useState<string>('BILL_OF_LADING');
   const [docTitle, setDocTitle] = useState('');
-  const [docRef, setDocRef] = useState('');
-  const [docExpiry, setDocExpiry] = useState('');
+  const [docRefNo, setDocRefNo] = useState('');
   const [docVisible, setDocVisible] = useState(true);
   const [docFile, setDocFile] = useState<File | null>(null);
+  const [uploadingDoc, setUploadingDoc] = useState(false);
 
-  // POD form
-  const [podLegId, setPodLegId] = useState('');
-  const [podRecipient, setPodRecipient] = useState('');
-  const [podPhone, setPodPhone] = useState('+256');
-  const [podIdNo, setPodIdNo] = useState('');
-  const [podNotes, setPodNotes] = useState('');
-  const [podSignature, setPodSignature] = useState<string | null>(null);
-  const [podMarkFinal, setPodMarkFinal] = useState(true);
+  // Customs inline update form
+  const [customsEditId, setCustomsEditId] = useState<string | null>(null);
+  const [customsStatus, setCustomsStatus] = useState('DOCUMENTS_PENDING');
+  const [customsDeclNo, setCustomsDeclNo] = useState('');
+  const [customsLocation, setCustomsLocation] = useState('');
+  const [customsDuties, setCustomsDuties] = useState('');
+  const [savingCustoms, setSavingCustoms] = useState(false);
+
+  // Direct expense modal (Financial Info tab)
+  const [expModalOpen, setExpModalOpen] = useState(false);
+  const [expCategory, setExpCategory] = useState('BORDER_FEES');
+  const [expDesc, setExpDesc] = useState('');
+  const [expPayee, setExpPayee] = useState('');
+  const [expAmount, setExpAmount] = useState('');
+  const [expCurrency, setExpCurrency] = useState('UGX');
+  const [expDate, setExpDate] = useState(todayIsoDate());
+
+  // POD Delivery Confirmation form
+  const [recipientName, setRecipientName] = useState('');
+  const [recipientPhone, setRecipientPhone] = useState('');
+  const [recipientIdNumber, setRecipientIdNumber] = useState('');
+  const [deliveryLocation, setDeliveryLocation] = useState('');
+  const [conditionNotes, setConditionNotes] = useState('');
+  const [signatureDataUrl, setSignatureDataUrl] = useState<string | null>(null);
+  const [submittingPod, setSubmittingPod] = useState(false);
+
+  // Edit Shipment modal
+  const [editOpen, setEditOpen] = useState(false);
+  const [editCargoDesc, setEditCargoDesc] = useState('');
+  const [editPackaging, setEditPackaging] = useState('');
+  const [editInstructions, setEditInstructions] = useState('');
+  const [editDeadline, setEditDeadline] = useState('');
+  const [editFreight, setEditFreight] = useState('');
+  const [editAdditional, setEditAdditional] = useState('');
+  const [editWaybill, setEditWaybill] = useState('');
 
   const loadDetail = useCallback(async () => {
     if (!id) return;
+    setLoading(true);
     try {
-      const res = await api.get<ShipmentDetailResponse>(`/shipments/${id}`);
-      setData(res);
-      if (res.legs.length > 0 && !podLegId) {
-        setPodLegId(res.legs[res.legs.length - 1].id);
+      const res = await api.get<ShipmentDetailPayload>(`/shipments/${id}`);
+      setDetail(res);
+      setAssignTransporterId(res.shipment.transporterId || '');
+      setAssignDriverId(res.shipment.driverId || '');
+      setAssignVehicleReg(res.shipment.vehicleReg || '');
+      setDeliveryLocation(res.shipment.deliveryAddress || res.shipment.destCity || '');
+      if (res.customsCases[0]) {
+        setCustomsEditId(res.customsCases[0].id);
+        setCustomsStatus(res.customsCases[0].status);
+        setCustomsDeclNo(res.customsCases[0].declarationNo || '');
+        setCustomsLocation(res.customsCases[0].clearanceLocation || '');
+        setCustomsDuties(String(res.customsCases[0].dutiesTaxesAmount || 0));
       }
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Unable to load shipment details.');
     } finally {
       setLoading(false);
     }
-  }, [id, podLegId]);
+  }, [id]);
 
   useEffect(() => {
     void loadDetail();
-    const socket = getRealtimeSocket();
-    if (!socket || !id) return;
-    socket.emit('join_shipment', id);
-    const refresh = () => void loadDetail();
-    socket.on('shipment_updated', refresh);
-    socket.on('gps_update', refresh);
-    return () => {
-      socket.emit('leave_shipment', id);
-      socket.off('shipment_updated', refresh);
-      socket.off('gps_update', refresh);
-    };
-  }, [id, loadDetail]);
+  }, [loadDetail]);
 
-  const handleAddTracking = async (e: FormEvent) => {
+  useEffect(() => {
+    Promise.all([
+      api.get<{ data: TransporterOpt[] }>('/transporters?verificationStatus=VERIFIED'),
+      api.get<{ data: DriverOpt[] }>('/drivers'),
+      api.get<{ data: VehicleOpt[] }>('/vehicles'),
+    ])
+      .then(([t, d, v]) => {
+        setTransporters(t.data || []);
+        setDrivers(d.data || []);
+        setVehicles(v.data || []);
+      })
+      .catch(() => {});
+  }, []);
+
+  const handleStatusUpdate = async (e: FormEvent) => {
     e.preventDefault();
     if (!id) return;
     setError(null);
+    setSuccess(null);
+    setUpdatingStatus(true);
     try {
-      await api.post(`/shipments/${id}/tracking`, {
-        status: trStatus,
-        location: trLocation,
-        country: trCountry,
-        notes: trNotes || null,
-        isIncident: trIncident,
-        isPublic: true,
-      });
-      setTrackOpen(false);
-      setTrLocation('');
-      setTrNotes('');
-      setTrIncident(false);
-      setSuccess('Tracking milestone recorded.');
-      await loadDetail();
+      if (nextStatus === 'CANCELLED') {
+        await api.patch(`/shipments/${id}/status`, {
+          status: 'CANCELLED',
+          location: checkpointLocation || 'Bainz Operations Control',
+          reason: checkpointNotes.trim() || 'Shipment cancelled by operations.',
+        });
+      } else {
+        await api.post(`/shipments/${id}/tracking`, {
+          status: nextStatus,
+          location: checkpointLocation.trim(),
+          isIncident: checkpointIncident || nextStatus === 'DELAYED',
+          notes: checkpointNotes.trim() || undefined,
+          isPublic: true,
+        });
+      }
+      setCheckpointLocation('');
+      setCheckpointNotes('');
+      setCheckpointIncident(false);
+      setSuccess('Shipment status & timeline updated.');
+      void loadDetail();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Failed to log milestone.');
+      setError(err instanceof ApiError ? err.message : 'Unable to update shipment status.');
+    } finally {
+      setUpdatingStatus(false);
     }
   };
 
-  const handleAddLeg = async (e: FormEvent) => {
+  const handleSaveTransport = async (e: FormEvent) => {
     e.preventDefault();
-    if (!id) return;
+    if (!id || !assignTransporterId) return;
     setError(null);
+    setSuccess(null);
+    setSavingTransport(true);
     try {
-      await api.post(`/shipments/${id}/legs`, {
-        transportMode: legMode,
-        originLocation: legOrigin,
-        originCountry: legOriginCountry,
-        destLocation: legDest,
-        destCountry: legDestCountry,
-        externalCarrierName: legCarrier || null,
+      await api.patch(`/shipments/${id}/transport`, {
+        transporterId: assignTransporterId,
+        driverId: assignDriverId || null,
+        vehicleId: assignVehicleId || null,
+        vehicleReg: assignVehicleReg || null,
+        agreedCost: Number(assignCost || 0),
+        currency: assignCurrency,
+        notes: assignNotes || null,
       });
-      setLegOpen(false);
-      setLegOrigin('');
-      setLegDest('');
-      setLegCarrier('');
-      setSuccess('Transport leg appended to shipment journey.');
-      await loadDetail();
+      setAssignNotes('');
+      setSuccess('Transporter, driver & vehicle assignment saved.');
+      void loadDetail();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Failed to add leg.');
+      setError(err instanceof ApiError ? err.message : 'Unable to assign transport.');
+    } finally {
+      setSavingTransport(false);
     }
   };
 
-  const handleUpdateLegStatus = async (legId: string, status: string) => {
+  const handleLegStatus = async (legId: string, status: string) => {
     if (!id) return;
     setError(null);
     try {
       await api.patch(`/shipments/${id}/legs/${legId}`, { status });
-      setSuccess(`Leg status updated to ${status.replace(/_/g, ' ')}.`);
-      await loadDetail();
+      setSuccess(`Transport leg updated to ${LEG_STATUS_META[status]?.label || status}.`);
+      void loadDetail();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Unable to update leg status.');
     }
@@ -253,76 +453,165 @@ export function ShipmentDetailPage() {
     e.preventDefault();
     if (!id || !docFile) return;
     setError(null);
-    const fd = new FormData();
-    fd.append('file', docFile);
-    fd.append('docType', docType);
-    fd.append('title', docTitle);
-    if (docRef) fd.append('referenceNo', docRef);
-    if (docExpiry) fd.append('expiryDate', docExpiry);
-    fd.append('isCustomerVisible', String(docVisible));
+    setUploadingDoc(true);
     try {
+      const fd = new FormData();
+      fd.append('file', docFile);
+      fd.append('docType', docType);
+      fd.append('title', docTitle.trim() || docFile.name);
+      if (docRefNo.trim()) fd.append('referenceNo', docRefNo.trim());
+      fd.append('isCustomerVisible', docVisible ? 'true' : 'false');
       await api.upload(`/shipments/${id}/documents`, fd);
-      setDocOpen(false);
-      setDocTitle('');
-      setDocRef('');
-      setDocExpiry('');
       setDocFile(null);
-      setSuccess('Document uploaded and verified.');
-      await loadDetail();
+      setDocTitle('');
+      setDocRefNo('');
+      setSuccess('Document uploaded cleanly.');
+      void loadDetail();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Document upload failed.');
+    } finally {
+      setUploadingDoc(false);
     }
   };
 
-  const handleDownloadDoc = async (docId: string, fileName: string) => {
+  const handleToggleDocVisibility = async (docId: string, currentlyVisible: number) => {
     if (!id) return;
     try {
-      const { url } = await api.fetchAuthorizedBlobUrl(`/shipments/${id}/documents/${docId}/file`);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = fileName;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
+      await api.patch(`/shipments/${id}/documents/${docId}`, { isCustomerVisible: !currentlyVisible });
+      void loadDetail();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Unable to download document.');
+      setError(err instanceof ApiError ? err.message : 'Unable to update document visibility.');
     }
   };
 
-  const handlePodSubmit = async (e: FormEvent) => {
+  const handleSaveCustoms = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!id) return;
+    setSavingCustoms(true);
+    setError(null);
+    try {
+      if (customsEditId) {
+        await api.patch(`/customs/cases/${customsEditId}`, {
+          status: customsStatus,
+          declarationNo: customsDeclNo || null,
+          clearanceLocation: customsLocation || undefined,
+          dutiesTaxesAmount: Number(customsDuties || 0),
+        });
+      } else {
+        await api.post('/customs/cases', {
+          shipmentId: id,
+          clearanceLocation: customsLocation || detail?.shipment.destCity || 'Border Clearance',
+          declarationNo: customsDeclNo || null,
+          dutiesTaxesAmount: Number(customsDuties || 0),
+        });
+      }
+      setSuccess('Customs clearance details saved.');
+      void loadDetail();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Unable to update customs record.');
+    } finally {
+      setSavingCustoms(false);
+    }
+  };
+
+  const handleAddExpense = async (e: FormEvent) => {
     e.preventDefault();
     if (!id) return;
     setError(null);
     try {
-      await api.post(`/shipments/${id}/deliver`, {
-        shipmentLegId: podLegId || null,
-        recipientName: podRecipient,
-        recipientPhone: podPhone || null,
-        recipientIdNumber: podIdNo || null,
-        signatureDataUrl: podSignature,
-        conditionNotes: podNotes || null,
-        markFinalDelivery: podMarkFinal,
+      await api.post('/finance/expenses', {
+        shipmentId: id,
+        category: expCategory,
+        description: expDesc,
+        vendorName: expPayee.trim() || null,
+        amount: Number(expAmount),
+        currency: expCurrency,
+        expenseDate: expDate || todayIsoDate(),
       });
-      setPodOpen(false);
-      setPodRecipient('');
-      setPodNotes('');
-      setPodSignature(null);
-      setSuccess('Digital delivery confirmation recorded.');
-      await loadDetail();
+      setExpModalOpen(false);
+      setExpDesc('');
+      setExpPayee('');
+      setExpAmount('');
+      setSuccess('Direct shipment cost recorded.');
+      void loadDetail();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Failed to record delivery confirmation.');
+      setError(err instanceof ApiError ? err.message : 'Unable to record cost.');
     }
   };
 
-  if (loading) {
-    return <div className="p-8 text-sm text-slate-500">Loading shipment dossier...</div>;
+  const handleConfirmDelivery = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!id) return;
+    setError(null);
+    setSubmittingPod(true);
+    try {
+      await api.post(`/shipments/${id}/deliver`, {
+        recipientName: recipientName.trim(),
+        recipientPhone: recipientPhone.trim() || null,
+        recipientIdNumber: recipientIdNumber.trim() || null,
+        deliveryLocation: deliveryLocation.trim() || null,
+        conditionNotes: conditionNotes.trim() || null,
+        signatureDataUrl,
+        markFinalDelivery: true,
+      });
+      setRecipientName('');
+      setRecipientPhone('');
+      setRecipientIdNumber('');
+      setConditionNotes('');
+      setSignatureDataUrl(null);
+      setSuccess('Delivery Confirmation (POD) recorded and shipment marked Delivered.');
+      void loadDetail();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Unable to record delivery confirmation.');
+    } finally {
+      setSubmittingPod(false);
+    }
+  };
+
+  const openEditModal = () => {
+    if (!detail) return;
+    setEditCargoDesc(detail.shipment.cargoDescription);
+    setEditPackaging(detail.shipment.packagingInfo || '');
+    setEditInstructions(detail.shipment.specialInstructions || '');
+    setEditDeadline(detail.shipment.deliveryDeadline ? detail.shipment.deliveryDeadline.slice(0, 10) : '');
+    setEditFreight(String(detail.shipment.agreedCustomerRevenue ?? 0));
+    setEditAdditional(String(detail.shipment.additionalCharges ?? 0));
+    setEditWaybill(detail.shipment.waybillOrBlNo || '');
+    setEditOpen(true);
+  };
+
+  const handleSaveEdit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!id) return;
+    setError(null);
+    try {
+      await api.put(`/shipments/${id}`, {
+        cargoDescription: editCargoDesc,
+        packagingInfo: editPackaging || null,
+        specialInstructions: editInstructions || null,
+        deliveryDeadline: editDeadline || null,
+        agreedCustomerRevenue: Number(editFreight || 0),
+        additionalCharges: Number(editAdditional || 0),
+        waybillOrBlNo: editWaybill || null,
+      });
+      setEditOpen(false);
+      setSuccess('Shipment details updated.');
+      void loadDetail();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Unable to update shipment.');
+    }
+  };
+
+  if (loading && !detail) {
+    return (
+      <div className="py-12 text-center text-sm text-slate-500">Loading shipment details...</div>
+    );
   }
 
-  if (!data) {
+  if (!detail) {
     return (
       <div className="space-y-4">
-        <Link to="/shipments" className="inline-flex items-center gap-1.5 text-xs font-medium text-[#0B1A2E] hover:underline">
+        <Link to="/shipments" className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0B1A2E] hover:underline">
           <ArrowLeft size={14} /> Back to Shipments
         </Link>
         <AlertBanner type="error" message={error || 'Shipment not found.'} />
@@ -330,544 +619,937 @@ export function ShipmentDetailPage() {
     );
   }
 
-  const s = data.shipment;
-  const st = SHIPMENT_STATUS_META[String(s.status)] || { label: String(s.status), tone: 'neutral' as const };
-  const trail = [
-    ...data.gpsLocations.map((g) => ({
-      lat: Number(g.latitude),
-      lng: Number(g.longitude),
-      label: `Driver GPS${g.vehicleReg ? ` (${g.vehicleReg})` : ''}`,
-      time: formatDateTime(g.recordedAt),
-    })),
-    ...data.trackingEvents
-      .filter((t) => t.latitude != null && t.longitude != null)
-      .map((t) => ({
-        lat: Number(t.latitude),
-        lng: Number(t.longitude),
-        label: t.location,
-        time: formatDateTime(t.recordedAt),
-      })),
-  ];
+  const shp = detail.shipment;
+  const statusMeta = SHIPMENT_STATUS_META[shp.status] || { label: shp.status, tone: 'neutral' as const };
+  const payMeta = shp.paymentStatus
+    ? PAYMENT_STATUS_META[shp.paymentStatus] || { label: shp.paymentStatus, tone: 'neutral' as const }
+    : null;
 
-  const completedLegs = data.legs.filter((l) => l.status === 'COMPLETED').length;
-  const legProgressPct = data.legs.length > 0 ? Math.round((completedLegs / data.legs.length) * 100) : 0;
+  const filteredDrivers = assignTransporterId ? drivers.filter((d) => d.transporterId === assignTransporterId) : [];
+  const filteredVehicles = assignTransporterId ? vehicles.filter((v) => v.transporterId === assignTransporterId) : [];
 
   return (
-    <div className="space-y-4">
-      <div className="space-y-2.5">
-        <Link to="/shipments" className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 hover:text-[#0B1A2E]">
-          <ArrowLeft size={14} /> Back to Cargo &amp; Shipments
+    <div className="space-y-5">
+      <div>
+        <Link
+          to="/shipments"
+          className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white border border-black/[0.06] text-xs font-semibold text-[#0B1A2E] hover:bg-[#E6ECF4] transition-colors"
+        >
+          <ArrowLeft size={13} /> Back to Shipments
         </Link>
-
-        <PiloTabHero
-          title={`${String(s.trackingNumber)} · ${String(s.originCity)} → ${String(s.destCity)}`}
-          subtitle={`${String(s.customerName)} · ${String(s.shipmentMode)} (${String(s.cargoScope).replace(/_/g, ' ')})`}
-          focusOrigin={String(s.originCity)}
-          focusDest={String(s.destCity)}
-          mapTrail={trail}
-          focusCta={canOperate ? { label: 'Log Milestone', onClick: () => setTrackOpen(true) } : undefined}
-          primaryAction={
-            canConfirmPod && s.status !== 'DELIVERED'
-              ? {
-                  title: 'Confirm delivery (POD)',
-                  subtitle: 'Capture recipient signature & handover',
-                  onClick: () => setPodOpen(true),
-                }
-              : canUpload
-                ? {
-                    title: 'Upload cargo document',
-                    subtitle: `${data.documents.length} file(s) attached to dossier`,
-                    onClick: () => setDocOpen(true),
-                  }
-                : {
-                    title: 'Delivery completed',
-                    subtitle: `${data.deliveryConfirmations.length} POD confirmation(s) saved`,
-                    to: `/track?code=${encodeURIComponent(String(s.trackingNumber))}`,
-                  }
-          }
-          leftMetric={{
-            value: `${completedLegs}/${data.legs.length}`,
-            label: 'Legs Completed',
-            subtext: `${data.trackingEvents.length} milestones`,
-          }}
-          rightMetric={{
-            value: data.economics
-              ? formatUgx(data.economics.grossContributionAccruedUgx)
-              : `${legProgressPct}% Done`,
-            label: data.economics ? 'Gross Contribution' : 'Journey Progress',
-            subtext: data.economics
-              ? `Margin ${data.economics.grossMarginPct}% · ${legProgressPct}% legs`
-              : `${data.customsCases.length} customs case(s)`,
-            progressPct: legProgressPct,
-          }}
-        />
       </div>
+
+      <PageHeader
+        title={`${shp.trackingNumber} · ${shp.originCity} → ${shp.destCity}`}
+        subtitle={`${shp.shipmentNumber} · ${shp.customerName} · Booked ${formatDate(shp.bookingDate)}`}
+        action={
+          <div className="flex flex-wrap items-center gap-2.5">
+            <StatusText label={statusMeta.label} tone={statusMeta.tone} />
+            {canEditOps && (
+              <Button variant="secondary" size="sm" onClick={openEditModal}>
+                <Edit3 size={14} /> Edit Details
+              </Button>
+            )}
+          </div>
+        }
+      />
 
       <AlertBanner type="error" message={error} onClose={() => setError(null)} />
       <AlertBanner type="success" message={success} onClose={() => setSuccess(null)} />
 
-      {/* Top Summary Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3 bg-white border border-black/[0.06] rounded-3xl p-4 text-xs shadow-[0_2px_10px_rgba(11,26,46,0.03)]">
-        <div>
-          <p className="text-slate-500">Current Status</p>
-          <div className="mt-1">
-            <StatusText label={st.label} tone={st.tone} />
-          </div>
-        </div>
-        <div>
-          <p className="text-slate-500">Waybill / B/L / AWB</p>
-          <p className="font-mono font-semibold text-slate-900 mt-1">{String(s.waybillOrBlNo || '—')}</p>
-        </div>
-        <div>
-          <p className="text-slate-500">Weight / Volume</p>
-          <p className="font-mono font-semibold text-slate-900 mt-1">
-            {s.weightKg ? `${Number(s.weightKg).toLocaleString()} ${String(s.weightUnit || 'kg')}` : '—'}
-            {s.volumeCbm ? ` · ${String(s.volumeCbm)} CBM` : ''}
-          </p>
-        </div>
-        <div>
-          <p className="text-slate-500">Customs / Border</p>
-          <p className="font-semibold text-slate-900 mt-1">{String(s.customsClearanceLocation || s.borderPost || '—')}</p>
-        </div>
-        <div>
-          <p className="text-slate-500">Delivery Deadline</p>
-          <p className="font-mono font-semibold text-slate-900 mt-1">
-            {s.actualDelivery ? `Delivered ${formatDate(String(s.actualDelivery))}` : formatDate(String(s.deliveryDeadline || ''))}
-          </p>
-        </div>
-      </div>
+      {/* 6 Required Shipment Detail Tabs */}
+      <TabBar
+        activeId={tab}
+        onChange={setTab}
+        tabs={[
+          { id: 'overview', label: 'Overview', icon: LayoutGrid },
+          { id: 'timeline', label: 'Tracking Timeline', icon: Clock, count: detail.trackingEvents.length },
+          { id: 'transport', label: 'Transport Details', icon: Truck },
+          { id: 'documents', label: 'Documents', icon: FileText, count: detail.documents.length },
+          { id: 'financials', label: 'Financial Information', icon: CreditCard },
+          { id: 'delivery', label: 'Delivery Confirmation', icon: CheckCircle2, count: detail.deliveryConfirmations.length },
+        ]}
+      />
 
-      {/* Accrued vs Cash Gross Contribution (Internal Staff Only) */}
-      {data.economics && (
-        <SectionCard
-          title="Shipment Gross Contribution (Accrued vs. Cash)"
-          subtitle="True freight-forwarding profitability distinguishing billed vs. received and accrued vs. paid direct costs"
-        >
-          <div className="grid grid-cols-2 lg:grid-cols-5 gap-4 text-xs">
-            <div className="p-4 rounded-2xl bg-[#F3F6FA] border border-black/[0.05]">
-              <p className="text-slate-500">Customer Revenue (Billed)</p>
-              <p className="font-mono text-base font-bold text-[#0B1A2E] mt-1">
-                {formatUgx(data.economics.billedRevenueUgx || data.economics.agreedRevenueUgx)}
-              </p>
-              <p className="text-[11px] text-slate-500 mt-0.5">Cash received: {formatUgx(data.economics.cashReceivedUgx)}</p>
-            </div>
-            <div className="p-4 rounded-2xl bg-[#F3F6FA] border border-black/[0.05]">
-              <p className="text-slate-500">Transporter Cost</p>
-              <p className="font-mono text-base font-bold text-[#0B1A2E] mt-1">{formatUgx(data.economics.transporterAccruedUgx)}</p>
-              <p className="text-[11px] text-slate-500 mt-0.5">Paid out: {formatUgx(data.economics.transporterPaidUgx)}</p>
-            </div>
-            <div className="p-4 rounded-2xl bg-[#F3F6FA] border border-black/[0.05]">
-              <p className="text-slate-500">Clearing, Handling &amp; Other</p>
-              <p className="font-mono text-base font-bold text-[#0B1A2E] mt-1">
-                {formatUgx(
-                  data.economics.clearingAccruedUgx + data.economics.handlingAccruedUgx + data.economics.otherExpensesAccruedUgx
-                )}
-              </p>
-              <p className="text-[11px] text-slate-500 mt-0.5">
-                Clearing: {formatUgx(data.economics.clearingAccruedUgx)}
-              </p>
-            </div>
-            <div className="p-4 rounded-2xl bg-[#0B1A2E] text-white">
-              <p className="text-white/60 font-medium">Gross Contribution (Accrued)</p>
-              <p className="font-mono text-base font-bold text-[#FF6B00] mt-1">
-                {formatUgx(data.economics.grossContributionAccruedUgx)}
-              </p>
-              <p className="text-[11px] text-white/70 font-mono mt-0.5">Margin: {data.economics.grossMarginPct}%</p>
-            </div>
-            <div className="p-4 rounded-2xl bg-[#E6ECF4]">
-              <p className="text-slate-600">Net Cash Position</p>
-              <p className={`font-mono text-base font-bold mt-1 ${data.economics.cashContributionUgx >= 0 ? 'text-[#0B1A2E]' : 'text-amber-700'}`}>
-                {formatUgx(data.economics.cashContributionUgx)}
-              </p>
-              <p className="text-[11px] text-slate-500 mt-0.5">Received minus paid costs</p>
-            </div>
-          </div>
-        </SectionCard>
-      )}
+      {/* 1. OVERVIEW */}
+      {tab === 'overview' && (
+        <div className="space-y-4">
+          <CorridorMap
+            points={[
+              {
+                id: shp.id,
+                trackingNumber: shp.trackingNumber,
+                originCity: shp.originCity,
+                destCity: shp.destCity,
+                status: shp.status,
+                vehicleReg: shp.vehicleReg,
+              },
+            ]}
+            focusOrigin={shp.originCity}
+            focusDest={shp.destCity}
+            height={220}
+            mobileHeight={180}
+          />
 
-      <div className="grid lg:grid-cols-12 gap-6">
-        {/* Left: Multi-Leg Journey, Customs, Documents, POD */}
-        <div className="lg:col-span-7 space-y-6">
-          <SectionCard
-            title="Ordered Transport Legs"
-            subtitle="Multi-stage coordination across shipping lines, airlines, and verified independent transporters"
-            action={
-              canOperate && (
-                <Button size="sm" variant="secondary" onClick={() => setLegOpen(true)}>
-                  <Plus size={13} /> Add Leg
-                </Button>
-              )
-            }
-          >
-            <div className="space-y-3">
-              {data.legs.map((leg) => {
-                const lm = LEG_STATUS_META[leg.status] || { label: leg.status, tone: 'neutral' as const };
-                return (
-                  <div key={leg.id} className="p-4 rounded-2xl border border-black/[0.06] bg-[#F3F6FA]/70 space-y-2.5">
-                    <div className="flex flex-wrap items-start justify-between gap-2">
-                      <div>
-                        <p className="text-sm font-semibold text-[#0B1A2E]">
-                          <span className="font-mono text-[#0B1A2E] mr-2">Leg {leg.legSequence}</span>
-                          {leg.originLocation} → {leg.destLocation}
-                        </p>
-                        <p className="text-xs text-slate-600 mt-0.5">
-                          Mode: <span className="font-mono font-medium">{leg.transportMode}</span> · Partner:{' '}
-                          <span className="font-medium text-slate-900">
-                            {leg.transporterName || leg.externalCarrierName || 'Awaiting Transporter Procurement'}
-                          </span>
-                        </p>
-                        {(leg.vehicleReg || leg.driverName) && (
-                          <p className="text-xs text-slate-500 mt-0.5 font-mono">
-                            Vehicle: {leg.vehicleReg || '—'} · Driver: {leg.driverName || '—'} {leg.driverPhone ? `(${leg.driverPhone})` : ''}
-                          </p>
-                        )}
-                      </div>
-                      <div className="flex flex-col items-end gap-1.5">
-                        <StatusText label={lm.label} tone={lm.tone} />
-                        {leg.convertedCostUgx ? (
-                          <span className="text-[11px] font-mono text-slate-500">Cost: {formatUgx(leg.convertedCostUgx)}</span>
-                        ) : null}
-                      </div>
+          <SectionCard noPadding>
+            <div className="grid grid-cols-1 lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x divide-slate-100">
+              <div className="p-4 sm:p-5 space-y-4">
+                <div>
+                  <h3 className="font-display text-sm font-bold text-[#0B1A2E] mb-2.5">Identification &amp; Customer</h3>
+                  <dl className="grid grid-cols-2 gap-x-4 gap-y-2.5 text-xs">
+                    <div>
+                      <dt className="text-slate-500">Shipment Reference</dt>
+                      <dd className="font-mono font-bold text-[#0B1A2E] mt-0.5">{shp.shipmentNumber}</dd>
                     </div>
-
-                    {canOperate && leg.status !== 'COMPLETED' && (
-                      <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-200/80">
-                        <span className="text-[11px] text-slate-500">Update leg status:</span>
-                        {(['ASSIGNED', 'COLLECTED', 'IN_TRANSIT', 'ARRIVED', 'DELAYED', 'COMPLETED'] as const).map((nextSt) => (
-                          <button
-                            key={nextSt}
-                            type="button"
-                            disabled={leg.status === nextSt}
-                            onClick={() => handleUpdateLegStatus(leg.id, nextSt)}
-                            className={`px-3 py-1 rounded-full text-[11px] font-semibold border transition-colors cursor-pointer ${
-                              leg.status === nextSt
-                                ? 'bg-[#0B1A2E] text-[#FF6B00] border-[#0B1A2E]'
-                                : 'bg-white text-slate-700 border-black/[0.08] hover:bg-[#E6ECF4]'
-                            }`}
-                          >
-                            {nextSt.replace(/_/g, ' ')}
-                          </button>
-                        ))}
+                    <div>
+                      <dt className="text-slate-500">Booking Date</dt>
+                      <dd className="font-mono text-slate-800 mt-0.5">{formatDate(shp.bookingDate)}</dd>
+                    </div>
+                    <div>
+                      <dt className="text-slate-500">Customer</dt>
+                      <dd className="font-semibold text-slate-900 mt-0.5">
+                        {detail.customer.companyName}
+                        {detail.customer.customerCode ? ` (${detail.customer.customerCode})` : ''}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="text-slate-500">Contact</dt>
+                      <dd className="text-slate-700 mt-0.5">{detail.customer.phone || detail.customer.email || '—'}</dd>
+                    </div>
+                    {shp.waybillOrBlNo && (
+                      <div>
+                        <dt className="text-slate-500">Waybill / B/L #</dt>
+                        <dd className="font-mono text-slate-800 mt-0.5">{shp.waybillOrBlNo}</dd>
                       </div>
                     )}
+                  </dl>
+                </div>
+
+                <div className="pt-4 border-t border-slate-100">
+                  <h3 className="font-display text-sm font-bold text-[#0B1A2E] mb-2.5">Cargo Specifications</h3>
+                  <dl className="grid grid-cols-2 gap-x-4 gap-y-2.5 text-xs">
+                    <div className="col-span-2">
+                      <dt className="text-slate-500">Description</dt>
+                      <dd className="font-semibold text-slate-900 mt-0.5">{shp.cargoDescription}</dd>
+                    </div>
+                    <div>
+                      <dt className="text-slate-500">Category</dt>
+                      <dd className="text-slate-800 mt-0.5">{shp.goodsTypeName || 'General Cargo'}</dd>
+                    </div>
+                    <div>
+                      <dt className="text-slate-500">Quantity &amp; Weight</dt>
+                      <dd className="font-mono text-slate-800 mt-0.5">
+                        {shp.packageCount} pkg{shp.packageCount === 1 ? '' : 's'}
+                        {shp.weightKg ? ` · ${shp.weightKg} ${shp.weightUnit}` : ''}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="text-slate-500">Packaging</dt>
+                      <dd className="text-slate-800 mt-0.5">{shp.packagingInfo || 'Standard'}</dd>
+                    </div>
+                    <div>
+                      <dt className="text-slate-500">Special Instructions</dt>
+                      <dd className="text-slate-800 mt-0.5">{shp.specialInstructions || 'None'}</dd>
+                    </div>
+                  </dl>
+                </div>
+              </div>
+
+              <div className="p-4 sm:p-5 space-y-4">
+                <div>
+                  <div className="flex items-center justify-between gap-2 mb-2.5">
+                    <h3 className="font-display text-sm font-bold text-[#0B1A2E]">Transport Summary</h3>
+                    <button
+                      type="button"
+                      onClick={() => setTab('transport')}
+                      className="text-xs font-semibold text-[#0B1A2E] hover:underline cursor-pointer"
+                    >
+                      Manage transport →
+                    </button>
                   </div>
-                );
-              })}
+                  <dl className="grid grid-cols-2 gap-x-4 gap-y-2.5 text-xs">
+                    <div>
+                      <dt className="text-slate-500">Method &amp; Scope</dt>
+                      <dd className="font-semibold text-slate-900 mt-0.5">{shp.shipmentMode} ({shp.cargoScope.replace(/_/g, ' ')})</dd>
+                    </div>
+                    <div>
+                      <dt className="text-slate-500">Expected Delivery</dt>
+                      <dd className="font-mono text-slate-800 mt-0.5">{formatDate(shp.deliveryDeadline)}</dd>
+                    </div>
+                    <div>
+                      <dt className="text-slate-500">Origin</dt>
+                      <dd className="text-slate-800 mt-0.5">{shp.originCity}, {shp.originCountry}</dd>
+                    </div>
+                    <div>
+                      <dt className="text-slate-500">Destination</dt>
+                      <dd className="text-slate-800 mt-0.5">{shp.destCity}, {shp.destCountry}</dd>
+                    </div>
+                    <div>
+                      <dt className="text-slate-500">Assigned Transporter</dt>
+                      <dd className="font-medium text-slate-900 mt-0.5">{shp.transporterName || 'Not yet assigned'}</dd>
+                    </div>
+                    <div>
+                      <dt className="text-slate-500">Driver &amp; Vehicle</dt>
+                      <dd className="text-slate-800 mt-0.5">
+                        {shp.driverName || '—'} {shp.vehicleReg ? `(${shp.vehicleReg})` : ''}
+                      </dd>
+                    </div>
+                  </dl>
+                </div>
+
+                <div className="pt-4 border-t border-slate-100">
+                  <h3 className="font-display text-sm font-bold text-[#0B1A2E] mb-2.5">Financial &amp; Delivery Summary</h3>
+                  <dl className="grid grid-cols-2 gap-x-4 gap-y-2.5 text-xs">
+                    <div>
+                      <dt className="text-slate-500">Agreed Freight Charge</dt>
+                      <dd className="font-mono font-bold text-[#0B1A2E] mt-0.5">
+                        {formatMoney(shp.agreedCustomerRevenue || 0, shp.currency)}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="text-slate-500">Additional Charges</dt>
+                      <dd className="font-mono text-slate-800 mt-0.5">
+                        {formatMoney(shp.additionalCharges || 0, shp.currency)}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="text-slate-500">Payment Status</dt>
+                      <dd className="mt-0.5">
+                        {payMeta ? <StatusText label={payMeta.label} tone={payMeta.tone} /> : '—'}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="text-slate-500">Delivered Date</dt>
+                      <dd className="font-mono text-slate-800 mt-0.5">{formatDateTime(shp.actualDelivery)}</dd>
+                    </div>
+                  </dl>
+                </div>
+              </div>
             </div>
           </SectionCard>
+        </div>
+      )}
 
-          {/* Customs Cases */}
-          {data.customsCases.length > 0 && (
+      {/* 2. TRACKING TIMELINE */}
+      {tab === 'timeline' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+          {canEditOps && (
+            <div className="lg:col-span-5">
+              <SectionCard title="Update Shipment Status" icon={MapPin} subtitle="Records previous status, new status, user, and location">
+                <form onSubmit={handleStatusUpdate} className="space-y-3.5">
+                  <FormField label="New Status" required>
+                    <select className="bcl-input" value={nextStatus} onChange={(e) => setNextStatus(e.target.value)}>
+                      {MANUAL_STATUS_OPTIONS.map((st) => (
+                        <option key={st} value={st}>
+                          {SHIPMENT_STATUS_META[st]?.label || st}
+                        </option>
+                      ))}
+                    </select>
+                  </FormField>
+                  <FormField label="Location" required>
+                    <input
+                      className="bcl-input"
+                      value={checkpointLocation}
+                      onChange={(e) => setCheckpointLocation(e.target.value)}
+                      placeholder="e.g. Malaba OSBP Border Post"
+                      required
+                    />
+                  </FormField>
+                  <FormField label="Notes / Reason">
+                    <textarea
+                      rows={3}
+                      className="bcl-input"
+                      value={checkpointNotes}
+                      onChange={(e) => setCheckpointNotes(e.target.value)}
+                      placeholder="Optional checkpoint details or delay reason..."
+                    />
+                  </FormField>
+                  <label className="flex items-center gap-2 text-xs text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={checkpointIncident}
+                      onChange={(e) => setCheckpointIncident(e.target.checked)}
+                    />
+                    <span>Flag as delay / incident alert</span>
+                  </label>
+                  <Button type="submit" variant="accent" disabled={updatingStatus}>
+                    {updatingStatus ? 'Saving...' : 'Save Status Update'}
+                  </Button>
+                  <p className="text-[11px] text-slate-500">
+                    To mark as Delivered, record recipient Proof of Delivery in the Delivery Confirmation tab.
+                  </p>
+                </form>
+              </SectionCard>
+            </div>
+          )}
+
+          <div className={canEditOps ? 'lg:col-span-7' : 'lg:col-span-12'}>
+            <SectionCard title="Shipment History" icon={Clock} subtitle="Complete chronological audit of every status transition">
+              {detail.trackingEvents.length === 0 ? (
+                <EmptyState title="No checkpoints recorded" description="Status updates will appear here chronologically." />
+              ) : (
+                <div className="space-y-3">
+                  {detail.trackingEvents.map((ev) => {
+                    const prevLabel = ev.previousStatus
+                      ? SHIPMENT_STATUS_META[ev.previousStatus]?.label || ev.previousStatus
+                      : null;
+                    const currMeta = SHIPMENT_STATUS_META[ev.status] || { label: ev.status, tone: 'neutral' as const };
+                    return (
+                      <div key={ev.id} className="pb-3 border-b border-slate-100 last:border-b-0 last:pb-0">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            {prevLabel && (
+                              <span className="text-xs text-slate-500">{prevLabel} →</span>
+                            )}
+                            <StatusText label={currMeta.label} tone={currMeta.tone} />
+                          </div>
+                          <span className="font-mono text-xs text-slate-500 tabular-nums">
+                            {formatDateTime(ev.recordedAt)}
+                          </span>
+                        </div>
+                        <p className="text-xs font-medium text-slate-800 mt-1">
+                          Location: {ev.location}
+                          {ev.recordedByName ? ` · Updated by ${ev.recordedByName}` : ''}
+                        </p>
+                        {ev.notes && <p className="text-xs text-slate-600 mt-0.5">{ev.notes}</p>}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </SectionCard>
+          </div>
+        </div>
+      )}
+
+      {/* 3. TRANSPORT DETAILS */}
+      {tab === 'transport' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+          {canEditOps && (
+            <div className="lg:col-span-5">
+              <SectionCard title="Assign Transporter & Driver" icon={Truck} subtitle="Only verified active transporters may be assigned">
+                <form onSubmit={handleSaveTransport} className="space-y-3.5">
+                  <FormField label="Verified Transporter" required>
+                    <select
+                      className="bcl-input"
+                      value={assignTransporterId}
+                      onChange={(e) => {
+                        setAssignTransporterId(e.target.value);
+                        setAssignDriverId('');
+                        setAssignVehicleId('');
+                      }}
+                      required
+                    >
+                      <option value="">Select transporter...</option>
+                      {transporters.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.businessName}
+                        </option>
+                      ))}
+                    </select>
+                  </FormField>
+                  <FormField label="Driver">
+                    <select
+                      className="bcl-input"
+                      value={assignDriverId}
+                      disabled={!assignTransporterId}
+                      onChange={(e) => {
+                        const drvId = e.target.value;
+                        setAssignDriverId(drvId);
+                        const drv = drivers.find((d) => d.id === drvId);
+                        if (drv?.vehicleId) setAssignVehicleId(drv.vehicleId);
+                        if (drv?.vehicleReg) setAssignVehicleReg(drv.vehicleReg);
+                      }}
+                    >
+                      <option value="">Select driver (optional)</option>
+                      {filteredDrivers.map((d) => (
+                        <option key={d.id} value={d.id}>
+                          {d.name} {d.vehicleReg ? `(${d.vehicleReg})` : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </FormField>
+                  <div className="grid sm:grid-cols-2 gap-3">
+                    <FormField label="Registered Vehicle">
+                      <select
+                        className="bcl-input"
+                        value={assignVehicleId}
+                        disabled={!assignTransporterId}
+                        onChange={(e) => {
+                          setAssignVehicleId(e.target.value);
+                          const v = vehicles.find((item) => item.id === e.target.value);
+                          if (v) setAssignVehicleReg(v.registrationNo);
+                        }}
+                      >
+                        <option value="">Select vehicle (optional)</option>
+                        {filteredVehicles.map((v) => (
+                          <option key={v.id} value={v.id}>
+                            {v.registrationNo} ({v.type})
+                          </option>
+                        ))}
+                      </select>
+                    </FormField>
+                    <FormField label="Vehicle Registration">
+                      <input
+                        className="bcl-input font-mono uppercase"
+                        value={assignVehicleReg}
+                        onChange={(e) => setAssignVehicleReg(e.target.value)}
+                        placeholder="e.g. UBH 412K"
+                      />
+                    </FormField>
+                  </div>
+                  <div className="grid sm:grid-cols-2 gap-3">
+                    <FormField label="Agreed Transport Cost">
+                      <input
+                        type="number"
+                        min={0}
+                        className="bcl-input font-mono"
+                        value={assignCost}
+                        onChange={(e) => setAssignCost(e.target.value)}
+                        placeholder="Optional"
+                      />
+                    </FormField>
+                    <FormField label="Currency">
+                      <select className="bcl-input" value={assignCurrency} onChange={(e) => setAssignCurrency(e.target.value)}>
+                        {CURRENCIES.map((c) => (
+                          <option key={c} value={c}>{c}</option>
+                        ))}
+                      </select>
+                    </FormField>
+                  </div>
+                  <FormField label="Dispatch Instructions">
+                    <input
+                      className="bcl-input"
+                      value={assignNotes}
+                      onChange={(e) => setAssignNotes(e.target.value)}
+                      placeholder="Pickup gate or driver instructions"
+                    />
+                  </FormField>
+                  <Button type="submit" variant="accent" disabled={savingTransport}>
+                    <Truck size={15} />
+                    <span>{savingTransport ? 'Assigning...' : 'Save Transport Assignment'}</span>
+                  </Button>
+                </form>
+              </SectionCard>
+            </div>
+          )}
+
+          <div className={canEditOps ? 'lg:col-span-7' : 'lg:col-span-12'}>
+            <SectionCard title="Transport Stages" icon={MapPin} subtitle="Track collection, transit, and arrival status" noPadding>
+              {detail.legs.length === 0 ? (
+                <EmptyState title="No transport stages" description="Assign a transporter to initialize transport stages." />
+              ) : (
+                <div className="divide-y divide-slate-100">
+                  {detail.legs.map((leg) => {
+                    const lm = LEG_STATUS_META[leg.status] || { label: leg.status, tone: 'neutral' as const };
+                    return (
+                      <div key={leg.id} className="p-4 space-y-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <p className="text-xs font-bold text-[#0B1A2E]">
+                              Stage {leg.legSequence} · {leg.transportMode}
+                            </p>
+                            <p className="text-xs text-slate-600 mt-0.5">
+                              {leg.originLocation}, {leg.originCountry} → {leg.destLocation}, {leg.destCountry}
+                            </p>
+                          </div>
+                          <StatusText label={lm.label} tone={lm.tone} />
+                        </div>
+                        <div className="grid sm:grid-cols-3 gap-2 text-xs text-slate-600">
+                          <div>
+                            <span className="text-slate-400 block">Transporter</span>
+                            <span className="font-medium text-slate-800">{leg.transporterName || 'Unassigned'}</span>
+                          </div>
+                          <div>
+                            <span className="text-slate-400 block">Driver</span>
+                            <span className="font-medium text-slate-800">{leg.driverName || 'Unassigned'}</span>
+                          </div>
+                          <div>
+                            <span className="text-slate-400 block">Vehicle</span>
+                            <span className="font-mono text-slate-800">{leg.vehicleReg || shp.vehicleReg || '—'}</span>
+                          </div>
+                        </div>
+                        {canEditOps && leg.status !== 'COMPLETED' && (
+                          <div className="flex flex-wrap gap-1.5 pt-1">
+                            {leg.status !== 'COLLECTED' && (
+                              <Button size="sm" variant="secondary" onClick={() => handleLegStatus(leg.id, 'COLLECTED')}>
+                                Mark Collected
+                              </Button>
+                            )}
+                            {leg.status !== 'IN_TRANSIT' && (
+                              <Button size="sm" variant="secondary" onClick={() => handleLegStatus(leg.id, 'IN_TRANSIT')}>
+                                Mark In Transit
+                              </Button>
+                            )}
+                            {leg.status !== 'ARRIVED' && (
+                              <Button size="sm" variant="secondary" onClick={() => handleLegStatus(leg.id, 'ARRIVED')}>
+                                Mark Arrived
+                              </Button>
+                            )}
+                            {leg.status !== 'DELAYED' && (
+                              <Button size="sm" variant="soft" onClick={() => handleLegStatus(leg.id, 'DELAYED')}>
+                                Flag Delayed
+                              </Button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </SectionCard>
+          </div>
+        </div>
+      )}
+
+      {/* 4. DOCUMENTS (INCLUDES CUSTOMS CLEARANCE) */}
+      {tab === 'documents' && (
+        <div className="space-y-5">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+            {canEditOps && (
+              <div className="lg:col-span-5">
+                <SectionCard title="Upload Shipment Document" icon={Upload} subtitle="PDF, JPEG, PNG, or WebP up to 15 MB">
+                  <form onSubmit={handleUploadDoc} className="space-y-3.5">
+                    <FormField label="Document Type" required>
+                      <select className="bcl-input" value={docType} onChange={(e) => setDocType(e.target.value)}>
+                        {SHIPMENT_DOC_TYPES.map((dt) => (
+                          <option key={dt} value={dt}>
+                            {DOCUMENT_TYPE_LABELS[dt] || dt}
+                          </option>
+                        ))}
+                      </select>
+                    </FormField>
+                    <FormField label="Document Title" required>
+                      <input
+                        className="bcl-input"
+                        value={docTitle}
+                        onChange={(e) => setDocTitle(e.target.value)}
+                        placeholder="e.g. Mombasa Bill of Lading"
+                        required
+                      />
+                    </FormField>
+                    <FormField label="Reference Number">
+                      <input
+                        className="bcl-input font-mono"
+                        value={docRefNo}
+                        onChange={(e) => setDocRefNo(e.target.value)}
+                        placeholder="Optional document reference"
+                      />
+                    </FormField>
+                    <FormField label="Select File" required>
+                      <input
+                        type="file"
+                        accept=".pdf,.png,.jpg,.jpeg,.webp"
+                        onChange={(e) => setDocFile(e.target.files?.[0] || null)}
+                        className="block w-full text-xs text-slate-600"
+                        required
+                      />
+                    </FormField>
+                    <label className="flex items-center gap-2 text-xs text-slate-700">
+                      <input type="checkbox" checked={docVisible} onChange={(e) => setDocVisible(e.target.checked)} />
+                      <span>Visible in customer portal</span>
+                    </label>
+                    <Button type="submit" variant="accent" disabled={uploadingDoc || !docFile}>
+                      <Upload size={14} />
+                      <span>{uploadingDoc ? 'Uploading...' : 'Upload Document'}</span>
+                    </Button>
+                  </form>
+                </SectionCard>
+              </div>
+            )}
+
+            <div className={canEditOps ? 'lg:col-span-7' : 'lg:col-span-12'}>
+              <SectionCard title="Shipment Documents" icon={FileText} subtitle="Download shipping, customs, and delivery files">
+                {detail.documents.length === 0 ? (
+                  <EmptyState
+                    title="No documents uploaded yet"
+                    description="Upload Bills of Lading, Air Waybills, Packing Lists, or Customs Release documents."
+                  />
+                ) : (
+                  <div className="divide-y divide-slate-100">
+                    {detail.documents.map((doc) => (
+                      <div key={doc.id} className="py-3 first:pt-0 last:pb-0 flex flex-wrap items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <FileText size={15} className="text-[#0B1A2E] shrink-0" />
+                            <p className="text-xs font-semibold text-[#0B1A2E] truncate">{doc.title}</p>
+                          </div>
+                          <p className="text-[11px] text-slate-500 mt-0.5">
+                            {DOCUMENT_TYPE_LABELS[doc.docType] || doc.docType}
+                            {doc.referenceNo ? ` · Ref: ${doc.referenceNo}` : ''}
+                            {' · '}
+                            {formatDate(doc.createdAt)}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          {canEditOps && (
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              onClick={() => handleToggleDocVisibility(doc.id, doc.isCustomerVisible)}
+                              title={doc.isCustomerVisible ? 'Visible to customer' : 'Internal only'}
+                            >
+                              {doc.isCustomerVisible ? <Eye size={14} /> : <EyeOff size={14} />}
+                              <span>{doc.isCustomerVisible ? 'Customer Visible' : 'Internal'}</span>
+                            </Button>
+                          )}
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            onClick={() => openAuthenticatedFile(`/api/shipments/${shp.id}/documents/${doc.id}/file`)}
+                          >
+                            <Download size={13} /> Open
+                          </Button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </SectionCard>
+            </div>
+          </div>
+
+          {/* Inline Customs Clearance Section */}
+          <SectionCard title="Customs Documentation & Border Clearance" icon={FileText} subtitle="Manage customs declaration status and duties for this shipment">
+            <form onSubmit={handleSaveCustoms} className="grid sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end">
+              <FormField label="Clearance Location">
+                <input
+                  className="bcl-input"
+                  value={customsLocation}
+                  onChange={(e) => setCustomsLocation(e.target.value)}
+                  placeholder="e.g. Malaba OSBP / Entebbe"
+                />
+              </FormField>
+              <FormField label="Declaration #">
+                <input
+                  className="bcl-input font-mono"
+                  value={customsDeclNo}
+                  onChange={(e) => setCustomsDeclNo(e.target.value)}
+                  placeholder="e.g. URA-C-48921"
+                />
+              </FormField>
+              <FormField label="Assessed Duties (UGX)">
+                <input
+                  type="number"
+                  min={0}
+                  className="bcl-input font-mono"
+                  value={customsDuties}
+                  onChange={(e) => setCustomsDuties(e.target.value)}
+                />
+              </FormField>
+              <FormField label="Customs Status">
+                <select className="bcl-input" value={customsStatus} onChange={(e) => setCustomsStatus(e.target.value)}>
+                  {Object.entries(CUSTOMS_STATUS_META).map(([k, v]) => (
+                    <option key={k} value={k}>
+                      {v.label}
+                    </option>
+                  ))}
+                </select>
+              </FormField>
+              <div>
+                <Button type="submit" disabled={savingCustoms || !canEditOps} className="w-full">
+                  {savingCustoms ? 'Saving...' : customsEditId ? 'Update Customs' : 'Create Customs Case'}
+                </Button>
+              </div>
+            </form>
+          </SectionCard>
+        </div>
+      )}
+
+      {/* 5. FINANCIAL INFORMATION */}
+      {tab === 'financials' && (
+        <div className="space-y-4">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <KpiMetric
+              label="Agreed Freight Charge"
+              value={formatMoney(shp.agreedCustomerRevenue || 0, shp.currency)}
+              icon={Package}
+              surface="light"
+            />
+            <KpiMetric
+              label="Additional Charges"
+              value={formatMoney(shp.additionalCharges || 0, shp.currency)}
+              icon={Plus}
+              surface="soft"
+            />
+            <KpiMetric
+              label="Total Billed (UGX Eq.)"
+              value={formatUgx(detail.economics?.billedRevenueUgx || shp.convertedRevenueUgx || 0)}
+              icon={Receipt}
+              surface="dark"
+            />
+            <div className="rounded-[24px] bg-white border border-black/[0.05] px-4 py-3.5 sm:px-5 sm:py-4 flex items-start justify-between gap-2">
+              <div>
+                <p className="text-xs font-medium text-slate-600">Payment Status</p>
+                <div className="mt-2">
+                  {payMeta ? <StatusText label={payMeta.label} tone={payMeta.tone} /> : <span className="text-xs text-slate-500">—</span>}
+                </div>
+              </div>
+              <span className="w-8 h-8 rounded-full bg-[#E6ECF4] text-[#0B1A2E] flex items-center justify-center shrink-0">
+                <CreditCard size={15} aria-hidden="true" />
+              </span>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             <SectionCard
-              title="Customs Clearance Cases"
+              title="Invoices & Payment Receipts"
+              icon={Receipt}
+              noPadding
               action={
-                <Link to="/customs" className="text-xs font-semibold text-[#0B1A2E] hover:underline">
-                  Manage in Customs Dept
+                <Link to="/finance">
+                  <Button size="sm" variant="secondary">Manage in Quotations &amp; Invoices</Button>
                 </Link>
               }
             >
-              <div className="space-y-2.5">
-                {data.customsCases.map((cc) => {
-                  const cm = CUSTOMS_STATUS_META[cc.status] || { label: cc.status, tone: 'neutral' as const };
-                  return (
-                    <div key={cc.id} className="p-3.5 rounded-2xl border border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+              {detail.invoices.length === 0 ? (
+                <EmptyState
+                  title="No invoice issued yet"
+                  description="Issue a customer invoice from Quotations & Invoices."
+                />
+              ) : (
+                <div className="divide-y divide-slate-100">
+                  {detail.invoices.map((inv) => (
+                    <div key={inv.id} className="px-4 py-3 flex items-center justify-between gap-3 text-xs">
                       <div>
-                        <p className="font-mono font-semibold text-slate-900">
-                          {cc.caseNumber} · {cc.clearanceLocation} ({cc.regimeType})
-                        </p>
-                        <p className="text-slate-600 mt-0.5">
-                          Agent: {cc.clearingAgentName || 'Unassigned'}
-                          {cc.declarationRef ? ` · Decl Ref: ${cc.declarationRef}` : ''}
-                        </p>
+                        <p className="font-mono font-bold text-[#0B1A2E]">{inv.invoiceNumber}</p>
+                        <p className="text-slate-500">Due {formatDate(inv.dueDate)}</p>
                       </div>
-                      <StatusText label={cm.label} tone={cm.tone} />
+                      <div className="text-right font-mono tabular-nums">
+                        <p className="font-bold text-[#0B1A2E]">{formatMoney(inv.totalAmount, inv.currency)}</p>
+                        <p className="text-slate-500">Balance: {formatMoney(inv.balanceDue, inv.currency)}</p>
+                      </div>
                     </div>
-                  );
-                })}
-              </div>
+                  ))}
+                  {detail.payments.length > 0 && (
+                    <div className="px-4 py-3 space-y-1.5">
+                      <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Payment Receipts</p>
+                      {detail.payments.map((p) => (
+                        <div key={p.id} className="flex items-center justify-between text-xs">
+                          <span>
+                            <span className="font-mono font-semibold">{p.receiptNumber}</span> · {PAYMENT_METHOD_LABELS[p.paymentMethod] || p.paymentMethod}
+                          </span>
+                          <span className="font-mono tabular-nums text-emerald-700 font-semibold">
+                            {formatMoney(p.amount, p.currency)} ({formatDate(p.paymentDate)})
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
             </SectionCard>
-          )}
 
-          {/* Document Vault */}
-          <SectionCard
-            title="Cargo & Customs Document Vault"
-            subtitle="PDF, JPEG, PNG, and WebP files with expiry tracking"
-            action={
-              canUpload && (
-                <Button size="sm" variant="secondary" onClick={() => setDocOpen(true)}>
-                  <Upload size={13} /> Upload Doc
-                </Button>
-              )
-            }
-          >
-            {data.documents.length === 0 ? (
-              <p className="text-xs text-slate-500 py-4 text-center">No documents uploaded for this shipment yet.</p>
-            ) : (
-              <div className="divide-y divide-slate-100">
-                {data.documents.map((doc) => (
-                  <div key={doc.id} className="py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
-                    <div className="flex items-start gap-2.5">
-                      <FileText size={16} className="text-[#0B1A2E] mt-0.5 shrink-0" />
+            <SectionCard
+              title="Direct Shipment Expenses"
+              icon={CreditCard}
+              noPadding
+              action={
+                canViewFinance && (
+                  <Button size="sm" variant="soft" onClick={() => setExpModalOpen(true)}>
+                    <Plus size={14} /> Record Cost
+                  </Button>
+                )
+              }
+            >
+              {detail.expenses.length === 0 ? (
+                <EmptyState title="No direct expenses logged" description="Record customs fees, border tolls, or port handling charges." />
+              ) : (
+                <div className="divide-y divide-slate-100 text-xs">
+                  {detail.expenses.map((ex) => (
+                    <div key={ex.id} className="px-4 py-2.5 flex items-center justify-between gap-2">
                       <div>
-                        <p className="font-semibold text-slate-900">{doc.title}</p>
+                        <p className="font-semibold text-slate-900">{ex.description}</p>
                         <p className="text-slate-500">
-                          {DOCUMENT_TYPE_LABELS[doc.docType] || doc.docType}
-                          {doc.referenceNo ? ` · Ref: ${doc.referenceNo}` : ''}
-                          {doc.expiryDate ? ` · Expires ${formatDate(doc.expiryDate)}` : ''}
-                          {!doc.isCustomerVisible ? ' · Internal Only' : ''}
+                          {EXPENSE_CATEGORY_LABELS[ex.category] || ex.category}
+                          {ex.vendorName ? ` · ${ex.vendorName}` : ''} · {formatDate(ex.expenseDate)}
                         </p>
                       </div>
+                      <span className="font-mono tabular-nums font-semibold text-[#0B1A2E]">
+                        {formatMoney(ex.amount, ex.currency)}
+                      </span>
                     </div>
-                    <Button size="sm" variant="secondary" onClick={() => handleDownloadDoc(doc.id, doc.originalName)}>
-                      <Download size={13} /> Download
-                    </Button>
-                  </div>
-                ))}
-              </div>
-            )}
-          </SectionCard>
+                  ))}
+                </div>
+              )}
+            </SectionCard>
+          </div>
+        </div>
+      )}
 
-          {/* Delivery Confirmations (POD) */}
-          {data.deliveryConfirmations.length > 0 && (
-            <SectionCard title="Proof of Delivery (Digital Confirmations)">
-              <div className="space-y-4">
-                {data.deliveryConfirmations.map((pod) => (
-                  <div key={pod.id} className="p-4 rounded-2xl border border-emerald-200 bg-emerald-50/40 flex flex-wrap items-start justify-between gap-4">
-                    <div className="text-xs space-y-1">
-                      <p className="font-semibold text-emerald-900 flex items-center gap-1.5">
-                        <ShieldCheck size={15} /> Received by {pod.recipientName}
-                      </p>
-                      <p className="text-slate-600 font-mono">
-                        Delivered: {formatDateTime(pod.deliveredAt)}
-                        {pod.recipientIdNumber ? ` · ID: ${pod.recipientIdNumber}` : ''}
-                      </p>
-                      {pod.conditionNotes && <p className="text-slate-700">{pod.conditionNotes}</p>}
-                    </div>
-                    {pod.signatureDataUrl && (
-                      <img
-                        src={pod.signatureDataUrl}
-                        alt="Recipient signature"
-                        className="h-16 bg-white border border-slate-200 rounded-xl p-1"
+      {/* 6. DELIVERY CONFIRMATION */}
+      {tab === 'delivery' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+          {canEditOps && (
+            <div className="lg:col-span-6">
+              <SectionCard title="Record Proof of Delivery (POD)" icon={CheckCircle2} subtitle="Completing POD marks this shipment as Delivered">
+                <form onSubmit={handleConfirmDelivery} className="space-y-3.5">
+                  <div className="grid sm:grid-cols-2 gap-3">
+                    <FormField label="Recipient Name" required>
+                      <input
+                        className="bcl-input"
+                        value={recipientName}
+                        onChange={(e) => setRecipientName(e.target.value)}
+                        placeholder="Full name of person receiving cargo"
+                        required
                       />
-                    )}
+                    </FormField>
+                    <FormField label="Recipient Phone">
+                      <input
+                        className="bcl-input font-mono"
+                        value={recipientPhone}
+                        onChange={(e) => setRecipientPhone(e.target.value)}
+                        placeholder="+256..."
+                      />
+                    </FormField>
                   </div>
-                ))}
-              </div>
-            </SectionCard>
+                  <div className="grid sm:grid-cols-2 gap-3">
+                    <FormField label="Delivery Location" required>
+                      <input
+                        className="bcl-input"
+                        value={deliveryLocation}
+                        onChange={(e) => setDeliveryLocation(e.target.value)}
+                        required
+                      />
+                    </FormField>
+                    <FormField label="Recipient ID / Badge">
+                      <input
+                        className="bcl-input font-mono"
+                        value={recipientIdNumber}
+                        onChange={(e) => setRecipientIdNumber(e.target.value)}
+                        placeholder="Optional ID number"
+                      />
+                    </FormField>
+                  </div>
+                  <FormField label="Cargo Condition Notes">
+                    <textarea
+                      rows={2}
+                      className="bcl-input"
+                      value={conditionNotes}
+                      onChange={(e) => setConditionNotes(e.target.value)}
+                      placeholder="All seals intact, zero damaged cartons..."
+                    />
+                  </FormField>
+                  <FormField label="Recipient Signature">
+                    <SignaturePad onChange={setSignatureDataUrl} />
+                  </FormField>
+                  <Button type="submit" variant="accent" disabled={submittingPod}>
+                    <CheckCircle2 size={15} />
+                    <span>{submittingPod ? 'Recording POD...' : 'Confirm Delivery & Mark Delivered'}</span>
+                  </Button>
+                </form>
+              </SectionCard>
+            </div>
           )}
-        </div>
 
-        {/* Right: Map & Tracking Timeline */}
-        <div className="lg:col-span-5 space-y-6">
-          <SectionCard title="Corridor & Real GPS Trail" subtitle="Consent-verified driver GPS pings and recorded checkpoints">
-            <CorridorMap
-              points={[]}
-              focusOrigin={String(s.originCity)}
-              focusDest={String(s.destCity)}
-              trail={trail}
-              height={360}
-              mobileHeight={270}
-            />
-            {data.gpsLocations.length > 0 && (
-              <p className="text-[11px] font-mono text-slate-500 mt-2">
-                Latest real GPS fix: {Number(data.gpsLocations[0].latitude).toFixed(4)}, {Number(data.gpsLocations[0].longitude).toFixed(4)} at{' '}
-                {formatDateTime(data.gpsLocations[0].recordedAt)}
-              </p>
-            )}
-          </SectionCard>
-
-          <SectionCard title="Milestone Timeline">
-            <ol className="space-y-3.5">
-              {data.trackingEvents.map((ev) => {
-                const sm = SHIPMENT_STATUS_META[ev.status] || { label: ev.status, tone: 'neutral' as const };
-                return (
-                  <li key={ev.id} className="text-xs pb-3 border-b border-slate-100 last:border-0 last:pb-0">
-                    <div className="flex items-center justify-between gap-2">
-                      <StatusText label={sm.label} tone={ev.isIncident ? 'danger' : sm.tone} />
-                      <span className="font-mono text-slate-400">{formatDateTime(ev.recordedAt)}</span>
-                    </div>
-                    <p className="font-semibold text-slate-900 mt-1">
-                      {ev.location}
-                      {ev.country ? `, ${ev.country}` : ''}
-                    </p>
-                    {ev.notes && <p className="text-slate-600 mt-0.5">{ev.notes}</p>}
-                  </li>
-                );
-              })}
-            </ol>
-          </SectionCard>
-
-          {data.items.length > 0 && (
-            <SectionCard title="Cargo Line Items">
-              <div className="divide-y divide-slate-100 text-xs">
-                {data.items.map((it) => (
-                  <div key={it.id} className="py-2 flex justify-between gap-2">
-                    <div>
-                      <p className="font-medium text-slate-900">{it.description}</p>
-                      <p className="text-slate-500 font-mono">
-                        Qty: {it.quantity} {it.packageType || 'units'}
-                        {it.hsCode ? ` · HS ${it.hsCode}` : ''}
+          <div className={canEditOps ? 'lg:col-span-6' : 'lg:col-span-12'}>
+            <SectionCard title="Recorded Delivery Confirmations" icon={CheckCircle2} noPadding>
+              {detail.deliveryConfirmations.length === 0 ? (
+                <EmptyState
+                  title="No delivery confirmation recorded yet"
+                  description="Once the cargo arrives, capture the recipient’s details and signature here."
+                />
+              ) : (
+                <div className="divide-y divide-slate-100">
+                  {detail.deliveryConfirmations.map((pod) => (
+                    <div key={pod.id} className="p-4 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <StatusText label="Delivered & Confirmed" tone="success" />
+                        <span className="font-mono text-xs text-slate-500 tabular-nums">
+                          {formatDateTime(pod.deliveredAt)}
+                        </span>
+                      </div>
+                      <p className="text-xs font-semibold text-[#0B1A2E]">
+                        Received by {pod.recipientName}
+                        {pod.recipientPhone ? ` (${pod.recipientPhone})` : ''}
                       </p>
+                      <p className="text-xs text-slate-600">
+                        Location: {pod.deliveryLocation || shp.destCity}
+                        {pod.confirmedByName ? ` · Recorded by ${pod.confirmedByName}` : ''}
+                      </p>
+                      {pod.conditionNotes && <p className="text-xs text-slate-700">{pod.conditionNotes}</p>}
+                      {pod.signatureDataUrl && (
+                        <div className="bg-slate-50 rounded-xl p-2 border border-slate-200 w-fit">
+                          <img src={pod.signatureDataUrl} alt={`Signature of ${pod.recipientName}`} className="max-h-24 object-contain" />
+                        </div>
+                      )}
                     </div>
-                    <span className="font-mono text-slate-700">{it.weightKg ? `${it.weightKg} kg` : '—'}</span>
-                  </div>
-                ))}
-              </div>
+                  ))}
+                </div>
+              )}
             </SectionCard>
-          )}
+          </div>
         </div>
-      </div>
+      )}
 
-      {/* Log Milestone Modal */}
-      <Modal open={trackOpen} onClose={() => setTrackOpen(false)} title="Record Tracking Milestone">
-        <form onSubmit={handleAddTracking} className="space-y-4">
-          <FormField label="Milestone Status" required>
-            <select className="bcl-input" value={trStatus} onChange={(e) => setTrStatus(e.target.value)}>
-              {Object.entries(SHIPMENT_STATUS_META)
-                .filter(([k]) => k !== 'DELIVERED')
-                .map(([k, v]) => (
-                  <option key={k} value={k}>
-                    {v.label}
-                  </option>
-                ))}
-            </select>
+      {/* Edit Shipment Modal */}
+      <Modal open={editOpen} onClose={() => setEditOpen(false)} title="Edit Shipment Details">
+        <form onSubmit={handleSaveEdit} className="space-y-3.5">
+          <FormField label="Cargo Description" required>
+            <input className="bcl-input" value={editCargoDesc} onChange={(e) => setEditCargoDesc(e.target.value)} required />
           </FormField>
           <div className="grid sm:grid-cols-2 gap-3">
-            <FormField label="Location / Checkpoint" required>
-              <input className="bcl-input" value={trLocation} onChange={(e) => setTrLocation(e.target.value)} placeholder="e.g. Malaba OSBP Gate" required />
+            <FormField label="Waybill / B/L #">
+              <input className="bcl-input font-mono" value={editWaybill} onChange={(e) => setEditWaybill(e.target.value)} />
             </FormField>
-            <FormField label="Country">
-              <input className="bcl-input" value={trCountry} onChange={(e) => setTrCountry(e.target.value)} />
+            <FormField label="Expected Delivery Date">
+              <input type="date" className="bcl-input font-mono" value={editDeadline} onChange={(e) => setEditDeadline(e.target.value)} />
             </FormField>
           </div>
-          <FormField label="Milestone Notes">
-            <textarea className="bcl-input min-h-[80px]" value={trNotes} onChange={(e) => setTrNotes(e.target.value)} placeholder="Observed status, seal number, or border clearance details..." />
+          <FormField label="Packaging Information">
+            <input className="bcl-input" value={editPackaging} onChange={(e) => setEditPackaging(e.target.value)} />
           </FormField>
-          <label className="flex items-center gap-2 text-xs text-slate-700">
-            <input type="checkbox" checked={trIncident} onChange={(e) => setTrIncident(e.target.checked)} />
-            Flag as Delay / Exception Incident (notifies Operations &amp; Customer)
-          </label>
+          <FormField label="Special Handling Instructions">
+            <input className="bcl-input" value={editInstructions} onChange={(e) => setEditInstructions(e.target.value)} />
+          </FormField>
+          <div className="grid sm:grid-cols-2 gap-3">
+            <FormField label={`Agreed Freight (${shp.currency})`}>
+              <input type="number" min={0} step="0.01" className="bcl-input font-mono" value={editFreight} onChange={(e) => setEditFreight(e.target.value)} />
+            </FormField>
+            <FormField label={`Additional Charges (${shp.currency})`}>
+              <input type="number" min={0} step="0.01" className="bcl-input font-mono" value={editAdditional} onChange={(e) => setEditAdditional(e.target.value)} />
+            </FormField>
+          </div>
           <div className="flex justify-end gap-2 pt-2">
-            <Button type="button" variant="secondary" onClick={() => setTrackOpen(false)}>Cancel</Button>
-            <Button type="submit">Save Milestone</Button>
+            <Button type="button" variant="secondary" onClick={() => setEditOpen(false)}>Cancel</Button>
+            <Button type="submit" variant="accent">Save Changes</Button>
           </div>
         </form>
       </Modal>
 
-      {/* Add Transport Leg Modal */}
-      <Modal open={legOpen} onClose={() => setLegOpen(false)} title="Add Transport Leg">
-        <form onSubmit={handleAddLeg} className="space-y-4">
-          <div className="grid sm:grid-cols-2 gap-3">
-            <FormField label="Mode" required>
-              <select className="bcl-input" value={legMode} onChange={(e) => setLegMode(e.target.value)}>
-                {LEG_MODES.map((m) => (
-                  <option key={m} value={m}>{m}</option>
-                ))}
-              </select>
-            </FormField>
-            <FormField label="External Carrier (Sea/Air line)">
-              <input className="bcl-input" value={legCarrier} onChange={(e) => setLegCarrier(e.target.value)} placeholder="Optional e.g. Maersk / Emirates SkyCargo" />
-            </FormField>
-          </div>
-          <div className="grid sm:grid-cols-2 gap-3">
-            <FormField label="Origin Location" required>
-              <input className="bcl-input" value={legOrigin} onChange={(e) => setLegOrigin(e.target.value)} required />
-            </FormField>
-            <FormField label="Origin Country" required>
-              <input className="bcl-input" value={legOriginCountry} onChange={(e) => setLegOriginCountry(e.target.value)} required />
-            </FormField>
-          </div>
-          <div className="grid sm:grid-cols-2 gap-3">
-            <FormField label="Destination Location" required>
-              <input className="bcl-input" value={legDest} onChange={(e) => setLegDest(e.target.value)} required />
-            </FormField>
-            <FormField label="Destination Country" required>
-              <input className="bcl-input" value={legDestCountry} onChange={(e) => setLegDestCountry(e.target.value)} required />
-            </FormField>
-          </div>
-          <div className="flex justify-end gap-2 pt-2">
-            <Button type="button" variant="secondary" onClick={() => setLegOpen(false)}>Cancel</Button>
-            <Button type="submit">Append Leg</Button>
-          </div>
-        </form>
-      </Modal>
-
-      {/* Upload Document Modal */}
-      <Modal open={docOpen} onClose={() => setDocOpen(false)} title="Upload Shipment Document">
-        <form onSubmit={handleUploadDoc} className="space-y-4">
-          <FormField label="Document Type" required>
-            <select className="bcl-input" value={docType} onChange={(e) => setDocType(e.target.value)}>
-              {Object.entries(DOCUMENT_TYPE_LABELS).map(([k, v]) => (
+      {/* Record Direct Cost Modal */}
+      <Modal open={expModalOpen} onClose={() => setExpModalOpen(false)} title="Record Direct Shipment Cost">
+        <form onSubmit={handleAddExpense} className="space-y-3.5">
+          <FormField label="Cost Category">
+            <select className="bcl-input" value={expCategory} onChange={(e) => setExpCategory(e.target.value)}>
+              {Object.entries(EXPENSE_CATEGORY_LABELS).map(([k, v]) => (
                 <option key={k} value={k}>{v}</option>
               ))}
             </select>
           </FormField>
-          <FormField label="Document Title" required>
-            <input className="bcl-input" value={docTitle} onChange={(e) => setDocTitle(e.target.value)} placeholder="e.g. Commercial Invoice #INV-992" required />
+          <FormField label="Description" required>
+            <input className="bcl-input" value={expDesc} onChange={(e) => setExpDesc(e.target.value)} required />
           </FormField>
-          <div className="grid sm:grid-cols-2 gap-3">
-            <FormField label="Reference Number">
-              <input className="bcl-input font-mono" value={docRef} onChange={(e) => setDocRef(e.target.value)} />
-            </FormField>
-            <FormField label="Expiry Date (for Permits/Insurance)">
-              <input type="date" className="bcl-input font-mono" value={docExpiry} onChange={(e) => setDocExpiry(e.target.value)} />
-            </FormField>
-          </div>
-          <FormField label="Attach File (PDF, JPEG, PNG, WebP — max 15MB)" required>
-            <input type="file" accept=".pdf,image/jpeg,image/png,image/webp" onChange={(e) => setDocFile(e.target.files?.[0] || null)} required className="text-xs" />
+          <FormField label="Payee / Authority" required>
+            <input className="bcl-input" value={expPayee} onChange={(e) => setExpPayee(e.target.value)} required />
           </FormField>
-          <label className="flex items-center gap-2 text-xs text-slate-700">
-            <input type="checkbox" checked={docVisible} onChange={(e) => setDocVisible(e.target.checked)} />
-            Visible to Customer in Customer Portal
-          </label>
-          <div className="flex justify-end gap-2 pt-2">
-            <Button type="button" variant="secondary" onClick={() => setDocOpen(false)}>Cancel</Button>
-            <Button type="submit">Upload Document</Button>
-          </div>
-        </form>
-      </Modal>
-
-      {/* Digital POD Confirmation Modal */}
-      <Modal open={podOpen} onClose={() => setPodOpen(false)} title="Digital Delivery Confirmation (POD)">
-        <form onSubmit={handlePodSubmit} className="space-y-4">
-          {data.legs.length > 0 && (
-            <FormField label="Transport Leg Completed">
-              <select className="bcl-input" value={podLegId} onChange={(e) => setPodLegId(e.target.value)}>
-                {data.legs.map((l) => (
-                  <option key={l.id} value={l.id}>
-                    Leg {l.legSequence}: {l.originLocation} → {l.destLocation} ({l.status})
-                  </option>
-                ))}
+          <div className="grid sm:grid-cols-3 gap-3">
+            <FormField label="Amount" required>
+              <input type="number" min={1} step="0.01" className="bcl-input font-mono" value={expAmount} onChange={(e) => setExpAmount(e.target.value)} required />
+            </FormField>
+            <FormField label="Currency">
+              <select className="bcl-input" value={expCurrency} onChange={(e) => setExpCurrency(e.target.value)}>
+                {CURRENCIES.map((c) => <option key={c} value={c}>{c}</option>)}
               </select>
             </FormField>
-          )}
-          <div className="grid sm:grid-cols-2 gap-3">
-            <FormField label="Recipient Full Name" required>
-              <input className="bcl-input" value={podRecipient} onChange={(e) => setPodRecipient(e.target.value)} placeholder="Person receiving cargo" required />
-            </FormField>
-            <FormField label="Recipient Phone">
-              <input className="bcl-input font-mono" value={podPhone} onChange={(e) => setPodPhone(e.target.value)} />
+            <FormField label="Expense Date" required>
+              <input type="date" className="bcl-input font-mono" value={expDate} onChange={(e) => setExpDate(e.target.value)} required />
             </FormField>
           </div>
-          <FormField label="Recipient National ID / Staff ID">
-            <input className="bcl-input font-mono" value={podIdNo} onChange={(e) => setPodIdNo(e.target.value)} />
-          </FormField>
-          <FormField label="Cargo Condition & Handover Notes">
-            <textarea className="bcl-input min-h-[70px]" value={podNotes} onChange={(e) => setPodNotes(e.target.value)} placeholder="All packages intact, seal verified..." />
-          </FormField>
-          <div>
-            <p className="text-xs font-medium text-slate-700 mb-1.5">Recipient Digital Signature</p>
-            <SignaturePad onChange={setPodSignature} />
-          </div>
-          {canOperate && (
-            <label className="flex items-center gap-2 text-xs text-slate-700">
-              <input type="checkbox" checked={podMarkFinal} onChange={(e) => setPodMarkFinal(e.target.checked)} />
-              Mark overall shipment as Final Delivery Completed
-            </label>
-          )}
           <div className="flex justify-end gap-2 pt-2">
-            <Button type="button" variant="secondary" onClick={() => setPodOpen(false)}>Cancel</Button>
-            <Button type="submit">Confirm Delivery &amp; Save POD</Button>
+            <Button type="button" variant="secondary" onClick={() => setExpModalOpen(false)}>Cancel</Button>
+            <Button type="submit" variant="accent">Save Cost</Button>
           </div>
         </form>
       </Modal>

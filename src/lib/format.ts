@@ -6,12 +6,20 @@ export const SHIPMENT_STATUS_META: Record<string, { label: string; tone: StatusT
   CARGO_COLLECTED: { label: 'Cargo Collected', tone: 'info' },
   DISPATCHED: { label: 'Dispatched', tone: 'info' },
   IN_TRANSIT: { label: 'In Transit', tone: 'info' },
-  CUSTOMS_PROCESSING: { label: 'Customs Processing', tone: 'warning' },
+  CUSTOMS_PROCESSING: { label: 'At Customs', tone: 'warning' },
   DESTINATION_ARRIVAL: { label: 'Arrived at Destination Hub', tone: 'info' },
   OUT_FOR_DELIVERY: { label: 'Out for Delivery', tone: 'info' },
   DELIVERED: { label: 'Delivered', tone: 'success' },
   DELAYED: { label: 'Delayed', tone: 'warning' },
   EXCEPTION_REPORTED: { label: 'Exception Reported', tone: 'danger' },
+  CANCELLED: { label: 'Cancelled', tone: 'danger' },
+};
+
+export const PAYMENT_STATUS_META: Record<string, { label: string; tone: StatusTone }> = {
+  NO_INVOICE: { label: 'Not Invoiced', tone: 'neutral' },
+  UNPAID: { label: 'Unpaid', tone: 'warning' },
+  PARTIALLY_PAID: { label: 'Partially Paid', tone: 'info' },
+  PAID: { label: 'Paid', tone: 'success' },
 };
 
 export const LEG_STATUS_META: Record<string, { label: string; tone: StatusTone }> = {
@@ -89,6 +97,7 @@ export const DOCUMENT_TYPE_LABELS: Record<string, string> = {
   CUSTOMS_DECLARATION: 'Customs Declaration',
   CUSTOMS_RELEASE: 'Customs Release Order',
   INSPECTION_REPORT: 'Inspection Report',
+  DELIVERY_NOTE: 'Delivery Note',
   POD: 'Proof of Delivery (POD)',
   CARGO_PHOTO: 'Cargo / Inspection Photo',
   OTHER: 'Supporting Document',
@@ -123,12 +132,21 @@ export const PAYMENT_METHOD_LABELS: Record<string, string> = {
   CHEQUE: 'Cheque',
 };
 
+export const CORE_ROLE_LABELS: Record<string, string> = {
+  SUPER_ADMIN: 'Administrator',
+  MANAGEMENT: 'Management',
+  OPERATIONS: 'Operations',
+  FINANCE: 'Finance',
+  DRIVER: 'Driver',
+  CUSTOMER: 'Customer',
+};
+
 export const ROLE_LABELS: Record<string, string> = {
-  SUPER_ADMIN: 'Super Administrator',
+  SUPER_ADMIN: 'Administrator',
   MANAGEMENT: 'Management',
   OPERATIONS: 'Operations Officer',
   FINANCE: 'Finance Officer',
-  CLEARING_AGENT: 'Clearing Agent',
+  CLEARING_AGENT: 'Operations (Customs)',
   TRANSPORTER_ADMIN: 'Transporter Partner',
   DRIVER: 'Driver',
   CUSTOMER: 'Customer',

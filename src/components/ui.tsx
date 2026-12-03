@@ -10,6 +10,73 @@ export function getTimeGreeting(): string {
   return 'Good evening';
 }
 
+const INVALID_GREETING_NAMES = new Set(['public', 'public user', 'anonymous', 'user', 'guest', 'unknown']);
+
+export function getGreetingName(rawName?: string | null, fallback = 'Team'): string {
+  const cleaned = (rawName || '').trim();
+  if (!cleaned) return fallback;
+  if (INVALID_GREETING_NAMES.has(cleaned.toLowerCase())) return fallback;
+  const first = cleaned.split(/\s+/)[0] || '';
+  if (!first || INVALID_GREETING_NAMES.has(first.toLowerCase())) return fallback;
+  return first;
+}
+
+export function TabBar<T extends string>({
+  tabs,
+  activeId,
+  onChange,
+}: {
+  tabs: ReadonlyArray<{ id: T; label: string; icon?: LucideIcon; count?: number }>;
+  activeId: T;
+  onChange: (id: T) => void;
+}) {
+  return (
+    <div
+      className="inline-flex max-w-full items-center gap-1 overflow-x-auto p-1 rounded-full bg-[#E6ECF4] no-print"
+      role="tablist"
+    >
+      {tabs.map((tab) => {
+        const active = tab.id === activeId;
+        const Icon = tab.icon;
+        return (
+          <button
+            key={tab.id}
+            type="button"
+            role="tab"
+            aria-selected={active}
+            onClick={() => onChange(tab.id)}
+            className={`min-h-[34px] pl-2 pr-3.5 py-1 rounded-full text-xs font-semibold whitespace-nowrap shrink-0 transition-all cursor-pointer inline-flex items-center gap-2 ${
+              active
+                ? 'bg-[#0B1A2E] text-white shadow-sm'
+                : 'text-[#0B1A2E]/75 hover:text-[#0B1A2E] hover:bg-white/75'
+            } ${!Icon ? 'pl-3.5' : ''}`}
+          >
+            {Icon && (
+              <span
+                className={`w-5 h-5 rounded-full flex items-center justify-center shrink-0 transition-colors ${
+                  active ? 'bg-[#FF6B00] text-[#0B1A2E]' : 'bg-white text-[#0B1A2E]'
+                }`}
+              >
+                <Icon size={11} aria-hidden="true" />
+              </span>
+            )}
+            <span>{tab.label}</span>
+            {typeof tab.count === 'number' && (
+              <span
+                className={`font-mono text-[11px] tabular-nums ${
+                  active ? 'text-[#FF6B00]' : 'text-slate-500'
+                }`}
+              >
+                {tab.count}
+              </span>
+            )}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 export function Button({
   variant = 'primary',
   size = 'md',
@@ -29,13 +96,13 @@ export function Button({
     ghost: 'bg-transparent text-slate-600 hover:bg-[#E6ECF4] hover:text-[#0B1A2E] border border-transparent',
   };
   const sizes = {
-    sm: 'px-3.5 py-1.5 text-xs min-h-[36px]',
-    md: 'px-5 py-2.5 text-sm min-h-[42px]',
+    sm: 'px-3.5 py-1.5 text-xs min-h-[34px]',
+    md: 'px-4.5 py-2 text-xs sm:text-sm min-h-[38px]',
   };
   return (
     <button
       {...props}
-      className={`inline-flex items-center justify-center gap-2 font-medium rounded-full transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0B1A2E] focus-visible:ring-offset-2 disabled:opacity-50 disabled:cursor-not-allowed ${variants[variant]} ${sizes[size]} ${className}`}
+      className={`inline-flex items-center justify-center gap-1.5 font-medium rounded-full transition-all active:scale-[0.98] whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0B1A2E] focus-visible:ring-offset-2 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer ${variants[variant]} ${sizes[size]} ${className}`}
     >
       {children}
     </button>
@@ -45,6 +112,7 @@ export function Button({
 export function SectionCard({
   title,
   subtitle,
+  icon: Icon,
   action,
   children,
   className = '',
@@ -52,23 +120,31 @@ export function SectionCard({
 }: {
   title?: string;
   subtitle?: string;
+  icon?: LucideIcon;
   action?: ReactNode;
   children: ReactNode;
   className?: string;
   noPadding?: boolean;
 }) {
   return (
-    <section className={`bg-white border border-black/[0.06] rounded-3xl overflow-hidden ${className}`}>
+    <section className={`bg-white border border-black/[0.05] rounded-[24px] overflow-hidden ${className}`}>
       {(title || action) && (
-        <div className="flex flex-wrap items-center justify-between gap-2.5 px-4 py-3.5 sm:px-6 sm:py-4 border-b border-slate-100">
-          <div className="min-w-0">
-            {title && <h2 className="font-display text-base font-bold text-[#0B1A2E]">{title}</h2>}
-            {subtitle && <p className="text-xs text-slate-500 mt-0.5">{subtitle}</p>}
+        <div className="flex flex-wrap items-center justify-between gap-2.5 px-4 py-3.5 sm:px-5 border-b border-slate-100">
+          <div className="flex items-center gap-2.5 min-w-0">
+            {Icon && (
+              <span className="w-8 h-8 rounded-full bg-[#E6ECF4] text-[#0B1A2E] flex items-center justify-center shrink-0">
+                <Icon size={15} aria-hidden="true" />
+              </span>
+            )}
+            <div className="min-w-0">
+              {title && <h2 className="font-display text-sm font-bold text-[#0B1A2E]">{title}</h2>}
+              {subtitle && <p className="text-xs text-slate-500 mt-0.5">{subtitle}</p>}
+            </div>
           </div>
           {action && <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full sm:shrink-0">{action}</div>}
         </div>
       )}
-      <div className={noPadding ? '' : 'p-4 sm:p-6'}>{children}</div>
+      <div className={noPadding ? '' : 'p-4 sm:p-5'}>{children}</div>
     </section>
   );
 }
@@ -118,12 +194,12 @@ export function PageHeader({
   action?: ReactNode;
 }) {
   return (
-    <div className="flex flex-wrap items-end justify-between gap-3 sm:gap-4 pb-1 sm:pb-2">
+    <div className="flex flex-wrap items-end justify-between gap-3">
       <div className="min-w-0">
         <h1 className="font-display text-2xl sm:text-3xl font-bold text-[#0B1A2E] tracking-tight">{title}</h1>
-        {subtitle && <p className="text-sm text-slate-500 mt-1">{subtitle}</p>}
+        {subtitle && <p className="text-xs sm:text-sm text-slate-500 mt-0.5">{subtitle}</p>}
       </div>
-      {action && <div className="flex flex-wrap items-center gap-2 sm:gap-2.5">{action}</div>}
+      {action && <div className="flex flex-wrap items-center gap-2">{action}</div>}
     </div>
   );
 }
@@ -132,23 +208,33 @@ export function KpiMetric({
   label,
   value,
   subtext,
+  icon: Icon,
   tone = 'default',
   surface = 'light',
 }: {
   label: string;
   value: string | number;
   subtext?: string;
+  icon?: LucideIcon;
   tone?: 'default' | 'success' | 'warning' | 'danger';
   surface?: 'light' | 'soft' | 'dark' | 'lime';
 }) {
   const surfaceStyles = {
-    light: 'bg-white border border-black/[0.06] text-[#0B1A2E]',
+    light: 'bg-white border border-black/[0.05] text-[#0B1A2E]',
     soft: 'bg-[#E6ECF4] border border-transparent text-[#0B1A2E]',
     dark: 'bg-[#0B1A2E] border border-white/10 text-white',
     lime: 'bg-[#FF6B00] border border-transparent text-[#0B1A2E]',
   };
   const labelColor = surface === 'dark' ? 'text-slate-400' : 'text-slate-600';
   const subColor = surface === 'dark' ? 'text-slate-400' : 'text-slate-500';
+  const iconWrap =
+    surface === 'dark'
+      ? 'bg-white/10 text-[#FF6B00]'
+      : surface === 'soft'
+        ? 'bg-white text-[#0B1A2E]'
+        : surface === 'lime'
+          ? 'bg-[#0B1A2E] text-[#FF6B00]'
+          : 'bg-[#E6ECF4] text-[#0B1A2E]';
 
   const valueTone =
     surface === 'dark'
@@ -166,13 +252,85 @@ export function KpiMetric({
         }[tone];
 
   return (
-    <div className={`rounded-3xl px-4 py-4 sm:px-5 sm:py-5 min-w-0 transition-colors ${surfaceStyles[surface]}`}>
-      <p className={`text-xs font-medium ${labelColor}`}>{label}</p>
-      <p className={`mt-1.5 sm:mt-2 font-display text-lg sm:text-2xl xl:text-[26px] font-bold tabular-nums tracking-tight leading-tight break-words ${valueTone}`}>
-        {value}
-      </p>
-      {subtext && <p className={`mt-1 sm:mt-1.5 text-[11px] sm:text-xs ${subColor}`}>{subtext}</p>}
+    <div className={`rounded-[24px] px-4 py-3.5 sm:px-5 sm:py-4 min-w-0 transition-colors ${surfaceStyles[surface]}`}>
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0">
+          <p className={`text-xs font-medium ${labelColor}`}>{label}</p>
+          <p className={`mt-1 font-display text-xl sm:text-2xl font-bold tabular-nums tracking-tight leading-tight break-words ${valueTone}`}>
+            {value}
+          </p>
+          {subtext && <p className={`mt-0.5 text-[11px] ${subColor}`}>{subtext}</p>}
+        </div>
+        {Icon && (
+          <span className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 ${iconWrap}`}>
+            <Icon size={15} aria-hidden="true" />
+          </span>
+        )}
+      </div>
     </div>
+  );
+}
+
+export function ActionBannerCard({
+  title,
+  subtitle,
+  to,
+  onClick,
+  variant = 'accent',
+  icon: Icon,
+}: {
+  title: string;
+  subtitle?: string;
+  to?: string;
+  onClick?: () => void;
+  variant?: 'accent' | 'dark';
+  icon?: LucideIcon;
+}) {
+  const palette =
+    variant === 'dark'
+      ? 'bg-[#0B1A2E] hover:bg-[#142A47] text-white'
+      : 'bg-[#FF6B00] hover:bg-[#E65F00] text-[#0B1A2E]';
+  const subPalette = variant === 'dark' ? 'text-slate-300' : 'text-[#0B1A2E]/75';
+  const arrowCircle =
+    variant === 'dark' ? 'bg-[#FF6B00] text-[#0B1A2E]' : 'bg-[#0B1A2E] text-white';
+
+  const content = (
+    <div className="flex items-center justify-between gap-4 w-full">
+      <div className="flex items-center gap-3 min-w-0">
+        {Icon && (
+          <span
+            className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 ${
+              variant === 'dark' ? 'bg-white/10 text-[#FF6B00]' : 'bg-[#0B1A2E]/10 text-[#0B1A2E]'
+            }`}
+          >
+            <Icon size={17} aria-hidden="true" />
+          </span>
+        )}
+        <div className="min-w-0">
+          <p className="font-display text-base sm:text-lg font-bold tracking-tight truncate">{title}</p>
+          {subtitle && <p className={`text-xs truncate ${subPalette}`}>{subtitle}</p>}
+        </div>
+      </div>
+      <span className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 transition-transform group-hover:translate-x-0.5 ${arrowCircle}`}>
+        <ArrowRight size={17} aria-hidden="true" />
+      </span>
+    </div>
+  );
+
+  const shell = `group block w-full text-left rounded-[26px] px-5 py-3.5 sm:px-6 sm:py-4 transition-all active:scale-[0.99] cursor-pointer ${palette}`;
+
+  if (to) {
+    return (
+      <Link to={to} className={shell}>
+        {content}
+      </Link>
+    );
+  }
+
+  return (
+    <button type="button" onClick={onClick} className={shell}>
+      {content}
+    </button>
   );
 }
 
@@ -269,7 +427,7 @@ export function AlertBanner({
     warning: 'bg-amber-50 border-amber-200 text-amber-900',
   };
   return (
-    <div className={`flex items-start justify-between gap-3 px-4 py-3 text-sm border rounded-2xl ${styles[type]}`}>
+    <div className={`flex items-start justify-between gap-3 px-4 py-2.5 text-xs sm:text-sm border rounded-xl ${styles[type]}`}>
       <span>{message}</span>
       {onClose && (
         <button type="button" onClick={onClose} className="opacity-70 hover:opacity-100 shrink-0">
@@ -281,19 +439,22 @@ export function AlertBanner({
 }
 
 export function EmptyState({
+  icon: Icon,
   title,
   description,
   action,
 }: {
+  icon?: LucideIcon;
   title: string;
   description: string;
   action?: ReactNode;
 }) {
   return (
-    <div className="py-12 px-6 text-center">
+    <div className="py-10 px-6 text-center">
+      {Icon && <Icon size={22} className="mx-auto mb-2 text-slate-400" />}
       <p className="text-sm font-semibold text-slate-800">{title}</p>
       <p className="text-xs text-slate-500 mt-1 max-w-md mx-auto">{description}</p>
-      {action && <div className="mt-4 flex justify-center">{action}</div>}
+      {action && <div className="mt-3.5 flex justify-center">{action}</div>}
     </div>
   );
 }
@@ -304,8 +465,8 @@ export function SkeletonTable({ rows = 5, cols = 6 }: { rows?: number; cols?: nu
       {Array.from({ length: rows }).map((_, r) => (
         <tr key={r} className="border-b border-slate-100">
           {Array.from({ length: cols }).map((__, c) => (
-            <td key={c} className="px-4 py-3">
-              <div className="h-4 bg-slate-100 rounded animate-pulse w-3/4" />
+            <td key={c} className="px-4 py-2.5">
+              <div className="h-3.5 bg-slate-100 rounded w-3/4" />
             </td>
           ))}
         </tr>
@@ -334,52 +495,50 @@ export function PortalBottomDock({
 }) {
   const PrimaryIcon = primaryAction?.icon;
   return (
-    <div className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-[#0B1A2E]/98 backdrop-blur-xl text-white border-t border-white/12 pb-[env(safe-area-inset-bottom)] no-print">
+    <div className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur-xl text-[#0B1A2E] border-t border-black/[0.06] pb-[env(safe-area-inset-bottom)] no-print">
       <nav
         aria-label="Portal sections"
-        className="max-w-lg mx-auto px-2 h-[60px] flex items-center justify-between gap-1"
+        className="max-w-lg mx-auto px-3 h-[68px] flex items-center justify-around gap-1.5"
       >
-        <div className="flex items-center justify-around gap-0.5 flex-1 min-w-0">
-          {items.map(({ id, label, icon: Icon, disabled }) => {
-            const active = activeId === id;
-            return (
-              <button
-                key={id}
-                type="button"
-                disabled={disabled}
-                onClick={() => onSelect(id)}
-                aria-label={label}
-                className={`min-h-[44px] rounded-2xl flex flex-col items-center justify-center gap-0.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer px-2 disabled:opacity-40 disabled:cursor-not-allowed ${
+        {items.map(({ id, label, icon: Icon, disabled }) => {
+          const active = activeId === id;
+          return (
+            <button
+              key={id}
+              type="button"
+              disabled={disabled}
+              onClick={() => onSelect(id)}
+              aria-label={label}
+              className="flex flex-col items-center justify-center gap-0.5 min-h-[44px] disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+            >
+              <span
+                className={`w-10 h-10 rounded-full flex items-center justify-center transition-all ${
                   active
-                    ? 'text-[#FF6B00] font-bold'
-                    : 'text-slate-300 hover:bg-white/12 hover:text-white'
+                    ? 'bg-[#FF6B00] text-[#0B1A2E] shadow-sm'
+                    : 'bg-[#E6ECF4] text-[#0B1A2E] hover:bg-[#DCE4F0]'
                 }`}
               >
-                <span
-                  className={`w-8 h-6 rounded-full flex items-center justify-center ${
-                    active ? 'bg-[#FF6B00] text-[#0B1A2E]' : ''
-                  }`}
-                >
-                  <Icon size={15} className="shrink-0" />
-                </span>
-                <span className="text-[10px] leading-none">{label}</span>
-              </button>
-            );
-          })}
-        </div>
+                <Icon size={17} className="shrink-0" />
+              </span>
+              <span className={`text-[10px] leading-none font-semibold ${active ? 'text-[#0B1A2E]' : 'text-slate-500'}`}>
+                {label}
+              </span>
+            </button>
+          );
+        })}
 
         {primaryAction && PrimaryIcon && (
-          <div className="flex items-center pl-2 border-l border-white/12 shrink-0">
-            <button
-              type="button"
-              onClick={primaryAction.onClick}
-              aria-label={primaryAction.label}
-              className="h-10 px-3 rounded-full bg-[#FF6B00] hover:bg-[#E65F00] text-[#0B1A2E] text-xs font-bold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <PrimaryIcon size={15} className="shrink-0" />
-              <span>{primaryAction.label}</span>
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={primaryAction.onClick}
+            aria-label={primaryAction.label}
+            className="flex flex-col items-center justify-center gap-0.5 min-h-[44px] cursor-pointer"
+          >
+            <span className="w-10 h-10 rounded-full bg-[#0B1A2E] hover:bg-[#142A47] text-[#FF6B00] shadow-sm flex items-center justify-center transition-transform active:scale-95">
+              <PrimaryIcon size={17} className="shrink-0" />
+            </span>
+            <span className="text-[10px] leading-none font-semibold text-[#0B1A2E]">{primaryAction.label}</span>
+          </button>
         )}
       </nav>
     </div>
@@ -429,9 +588,9 @@ export function PortalShell({
       {/* Persistent Tablet & Desktop Portal Sidebar (768px+) */}
       <aside
         aria-label={`${portalLabel} navigation`}
-        className="hidden md:flex md:flex-col md:w-60 lg:w-[260px] shrink-0 sticky top-0 h-screen bg-[#0B1A2E] text-white border-r border-white/10 no-print"
+        className="hidden md:flex md:flex-col md:w-56 lg:w-60 shrink-0 sticky top-0 h-screen bg-[#0B1A2E] text-white border-r border-white/10 no-print"
       >
-        <div className="h-14 px-4 flex items-center gap-2.5 border-b border-white/10 shrink-0">
+        <div className="h-13 px-4 flex items-center gap-2.5 border-b border-white/10 shrink-0">
           <BrandMark logoUrl={logoUrl} companyName={companyName} size="sm" />
           <div className="min-w-0">
             <p className="font-display font-bold text-sm text-white truncate">{companyName}</p>
@@ -440,24 +599,25 @@ export function PortalShell({
         </div>
 
         {primaryAction && PrimaryIcon && (
-          <div className="p-3.5 pb-2 shrink-0">
+          <div className="p-3 pb-1.5 shrink-0">
             <button
               type="button"
               onClick={primaryAction.onClick}
-              className="w-full min-h-[42px] px-4 rounded-2xl bg-[#FF6B00] hover:bg-[#E65F00] text-[#0B1A2E] text-xs font-bold inline-flex items-center justify-center gap-2 shadow-sm transition-colors cursor-pointer"
+              className="w-full min-h-[42px] pl-4 pr-1.5 py-1.5 rounded-full bg-[#FF6B00] hover:bg-[#E65F00] text-[#0B1A2E] text-xs font-bold inline-flex items-center justify-between gap-2 shadow-sm transition-colors cursor-pointer"
             >
-              <PrimaryIcon size={16} className="shrink-0" />
               <span className="truncate">{primaryAction.label}</span>
+              <span className="w-7 h-7 rounded-full bg-[#0B1A2E] text-white flex items-center justify-center shrink-0">
+                <PrimaryIcon size={14} />
+              </span>
             </button>
           </div>
         )}
 
         <nav
           aria-label="Portal sections"
-          className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-3.5 py-2 space-y-4"
+          className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-3 py-2 space-y-3"
         >
           <div className="space-y-1">
-            <p className="px-2 pb-1 text-[11px] font-medium text-slate-400">Navigation</p>
             {items.map(({ id, label, icon: Icon, disabled }) => {
               const active = activeId === id;
               return (
@@ -466,34 +626,41 @@ export function PortalShell({
                   type="button"
                   disabled={disabled}
                   onClick={() => onSelect(id)}
-                  className={`w-full min-h-[42px] flex items-center gap-3 px-3.5 rounded-2xl text-left transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                  className={`w-full min-h-[40px] flex items-center gap-2.5 pl-1.5 pr-3.5 rounded-full text-left transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
                     active
                       ? 'bg-[#FF6B00] text-[#0B1A2E] font-bold shadow-sm'
                       : 'text-slate-200 hover:bg-white/[0.08] hover:text-white font-medium'
                   }`}
                 >
-                  <Icon size={17} className="shrink-0" />
+                  <span
+                    className={`w-7 h-7 rounded-full flex items-center justify-center shrink-0 transition-colors ${
+                      active ? 'bg-[#0B1A2E] text-[#FF6B00]' : 'bg-white/[0.09] text-slate-200'
+                    }`}
+                  >
+                    <Icon size={14} />
+                  </span>
                   <span className="text-[13px] truncate">{label}</span>
                 </button>
               );
             })}
           </div>
 
-          <div className="pt-3 border-t border-white/10 space-y-1">
-            <p className="px-2 pb-1 text-[11px] font-medium text-slate-400">Tools</p>
+          <div className="pt-2.5 border-t border-white/10 space-y-1">
             <Link
               to="/track"
-              className="min-h-[42px] flex items-center gap-3 px-3.5 rounded-2xl text-slate-200 hover:bg-white/[0.08] hover:text-white font-medium transition-colors"
+              className="min-h-[40px] flex items-center gap-2.5 pl-1.5 pr-3.5 rounded-full text-slate-200 hover:bg-white/[0.08] hover:text-white font-medium transition-colors"
             >
-              <Compass size={17} className="shrink-0" />
-              <span className="text-[13px] truncate">Public Tracker</span>
+              <span className="w-7 h-7 rounded-full bg-white/[0.09] text-slate-200 flex items-center justify-center shrink-0">
+                <Compass size={14} />
+              </span>
+              <span className="text-[13px] truncate">Track Shipment</span>
             </Link>
           </div>
         </nav>
 
-        <div className="p-3 border-t border-white/10 shrink-0">
-          <div className="flex items-center gap-2.5 p-2 rounded-2xl bg-white/[0.04]">
-            <span className="w-9 h-9 rounded-full bg-white/12 text-[#FF6B00] font-display font-bold text-xs flex items-center justify-center shrink-0">
+        <div className="p-2.5 border-t border-white/10 shrink-0">
+          <div className="flex items-center gap-2.5 p-2 rounded-xl bg-white/[0.04]">
+            <span className="w-8 h-8 rounded-full bg-white/12 text-[#FF6B00] font-display font-bold text-xs flex items-center justify-center shrink-0">
               {initials}
             </span>
             <div className="min-w-0 flex-1">
@@ -513,7 +680,7 @@ export function PortalShell({
               : 'bg-[#F3F6FA]/95 backdrop-blur-md border-black/[0.06]'
           }`}
         >
-          <div className={`${maxWidthClass} mx-auto px-3 sm:px-6 h-12 sm:h-14 flex items-center justify-between gap-2 sm:gap-3`}>
+          <div className={`${maxWidthClass} mx-auto px-3 sm:px-6 h-12 flex items-center justify-between gap-2 sm:gap-3`}>
             <div className="flex items-center gap-2 min-w-0 md:hidden">
               <BrandMark logoUrl={logoUrl} companyName={companyName} size="sm" />
               <span className="font-display font-bold text-sm truncate">
@@ -532,7 +699,7 @@ export function PortalShell({
           </div>
         </header>
 
-        <main className={`${maxWidthClass} w-full mx-auto px-3.5 sm:px-6 py-4 sm:py-6 pb-[calc(5.25rem+env(safe-area-inset-bottom))] md:pb-8 space-y-4 flex-1`}>
+        <main className={`${maxWidthClass} w-full mx-auto px-4 sm:px-6 py-4 sm:py-6 pb-[calc(5rem+env(safe-area-inset-bottom))] md:pb-8 space-y-5 flex-1`}>
           {children}
         </main>
       </div>
@@ -580,25 +747,25 @@ export function SearchBar({
 }) {
   const sizes = {
     sm: {
-      shell: `h-[40px] pl-1.5 ${submitLabel ? 'pr-1.5' : 'pr-2'} gap-2`,
-      badge: 'w-7 h-7',
-      icon: 13,
+      shell: `h-9 pl-1.5 ${submitLabel ? 'pr-1' : 'pr-3'} gap-2`,
+      iconWrap: 'w-6 h-6',
+      icon: 12,
       input: 'text-xs',
-      btn: 'h-[30px] px-3 text-xs',
+      btn: 'h-7 px-3 text-xs',
     },
     md: {
-      shell: `h-[46px] pl-1.5 ${submitLabel ? 'pr-1.5' : 'pr-2.5'} gap-2.5`,
-      badge: 'w-8 h-8',
-      icon: 15,
-      input: 'text-sm',
-      btn: 'h-[34px] px-3.5 text-xs',
+      shell: `h-10 pl-1.5 ${submitLabel ? 'pr-1' : 'pr-3.5'} gap-2`,
+      iconWrap: 'w-7 h-7',
+      icon: 13,
+      input: 'text-xs sm:text-sm',
+      btn: 'h-8 px-3.5 text-xs',
     },
     lg: {
-      shell: `h-[52px] sm:h-[56px] pl-2 ${submitLabel ? 'pr-1.5' : 'pr-3'} gap-2.5 sm:gap-3`,
-      badge: 'w-9 h-9',
-      icon: 16,
-      input: 'text-sm sm:text-base',
-      btn: 'h-[40px] sm:h-[44px] px-3.5 sm:px-4 text-xs sm:text-sm',
+      shell: `h-11 pl-2 ${submitLabel ? 'pr-1.5' : 'pr-4'} gap-2.5`,
+      iconWrap: 'w-7 h-7',
+      icon: 14,
+      input: 'text-sm',
+      btn: 'h-8 px-4 text-xs',
     },
   }[size];
 
@@ -610,8 +777,8 @@ export function SearchBar({
   const inner = (
     <>
       <span
+        className={`${sizes.iconWrap} rounded-full bg-[#E6ECF4] text-[#0B1A2E] group-focus-within:bg-[#0B1A2E] group-focus-within:text-[#FF6B00] flex items-center justify-center shrink-0 transition-colors`}
         aria-hidden="true"
-        className={`${sizes.badge} rounded-full bg-[#0B1A2E]/[0.07] text-[#0B1A2E] group-focus-within:bg-[#0B1A2E] group-focus-within:text-[#FF6B00] flex items-center justify-center shrink-0 transition-colors duration-150`}
       >
         <Search size={sizes.icon} />
       </span>
@@ -636,9 +803,9 @@ export function SearchBar({
           type="button"
           onClick={() => onChange('')}
           aria-label="Clear search"
-          className="w-7 h-7 rounded-full flex items-center justify-center text-slate-400 hover:text-[#0B1A2E] hover:bg-black/[0.06] transition-colors shrink-0 cursor-pointer"
+          className="w-6 h-6 rounded-full flex items-center justify-center text-slate-400 hover:text-[#0B1A2E] hover:bg-black/[0.06] transition-colors shrink-0 cursor-pointer"
         >
-          <X size={14} />
+          <X size={13} />
         </button>
       )}
 
@@ -649,23 +816,17 @@ export function SearchBar({
           className={`inline-flex items-center justify-center gap-1.5 rounded-full transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${sizes.btn} ${
             submitVariant === 'accent'
               ? 'bg-[#FF6B00] hover:bg-[#E65F00] text-[#0B1A2E] font-bold'
-              : 'bg-[#0B1A2E] hover:bg-[#142A47] text-[#FF6B00] font-semibold'
+              : 'bg-[#0B1A2E] hover:bg-[#142A47] text-white font-semibold'
           }`}
         >
           <span>{loading && submitBusyLabel ? submitBusyLabel : submitLabel}</span>
-          {submitVariant === 'accent' ? (
-            <span className="hidden min-[380px]:inline-flex w-6 h-6 rounded-full bg-[#0B1A2E] text-white items-center justify-center shrink-0">
-              <ArrowRight size={12} />
-            </span>
-          ) : (
-            <ArrowRight size={13} className="shrink-0" />
-          )}
+          <ArrowRight size={12} className="shrink-0" />
         </button>
       )}
     </>
   );
 
-  const shellClass = `group flex items-center rounded-full bg-[#F3F6FA] hover:bg-[#E9EFF7] focus-within:bg-white border border-black/[0.08] focus-within:border-[#0B1A2E] shadow-[inset_0_1px_2px_rgba(11,26,46,0.03)] focus-within:shadow-[0_8px_22px_-8px_rgba(11,26,46,0.16),0_0_0_3px_rgba(255,107,0,0.45)] transition-all duration-150 min-w-0 ${sizes.shell} ${className}`;
+  const shellClass = `group flex items-center rounded-full bg-white border border-black/[0.08] focus-within:border-[#0B1A2E] focus-within:ring-2 focus-within:ring-[#FF6B00]/30 transition-all duration-150 min-w-0 ${sizes.shell} ${className}`;
 
   if (onSubmit) {
     return (

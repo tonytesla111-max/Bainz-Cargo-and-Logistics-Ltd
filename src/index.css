@@ -47,21 +47,21 @@
 @layer components {
   .bcl-input {
     width: 100%;
-    min-height: 42px;
-    padding: 0.55rem 0.875rem;
-    font-size: 0.875rem;
+    min-height: 38px;
+    padding: 0.4375rem 0.875rem;
+    font-size: 0.8125rem;
     line-height: 1.25rem;
     color: #0B1A2E;
     background-color: #ffffff;
     border: 1px solid #d2dae6;
-    border-radius: 0.75rem;
+    border-radius: 0.875rem;
     transition: border-color 150ms ease, box-shadow 150ms ease;
   }
 
   .bcl-input:focus {
     outline: none;
     border-color: #0B1A2E;
-    box-shadow: 0 0 0 3px rgba(255, 107, 0, 0.35);
+    box-shadow: 0 0 0 2.5px rgba(255, 107, 0, 0.32);
   }
 
   .bcl-input:disabled {

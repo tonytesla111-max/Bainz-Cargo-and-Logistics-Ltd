@@ -48,18 +48,24 @@ export function Layout({ children }: { children: ReactNode }) {
 
   const activeSectionTitle = useMemo(() => {
     if (location.pathname.startsWith('/profile') || location.pathname.startsWith('/settings')) {
-      return 'Profile & Settings';
+      return 'Settings';
     }
     if (location.pathname.startsWith('/track')) {
-      return 'Public Tracker';
+      return 'Track Shipment';
     }
     if (location.pathname.startsWith('/shipments/')) {
-      return 'Shipment Dossier';
+      return 'Shipment Details';
+    }
+    if (location.pathname.startsWith('/reports')) {
+      return 'Operational Reports';
+    }
+    if (location.pathname.startsWith('/quotations')) {
+      return 'Quotations & Invoices';
     }
     const matched = WORKSPACE_NAV_ITEMS.find((item) =>
       item.to === '/' ? location.pathname === '/' : location.pathname.startsWith(item.to)
     );
-    return matched?.label || 'Operations Console';
+    return matched?.label || 'Cargo Operations';
   }, [location.pathname]);
 
   const loadNotifications = useCallback(async () => {
@@ -100,7 +106,7 @@ export function Layout({ children }: { children: ReactNode }) {
       <DesktopSidebar />
 
       <div className="flex-1 min-w-0 flex flex-col">
-        <header className="sticky top-0 z-30 h-13 sm:h-14 bg-[#F3F6FA]/95 backdrop-blur-md border-b border-black/[0.06] px-3 sm:px-6 lg:px-8 flex items-center justify-between gap-2 sm:gap-4 no-print">
+        <header className="sticky top-0 z-30 h-12 bg-[#F3F6FA]/95 backdrop-blur-md border-b border-black/[0.06] px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-3 no-print">
           {/* Mobile (<768px): Hamburger + Brand */}
           <div className="flex items-center gap-2.5 min-w-0 md:hidden">
             <button
@@ -217,7 +223,7 @@ export function Layout({ children }: { children: ReactNode }) {
 
         <SidebarNav open={sidebarOpen} onClose={closeSidebar} />
 
-        <main className="flex-1 p-3.5 sm:p-6 lg:p-7 pb-[calc(5.25rem+env(safe-area-inset-bottom))] md:pb-8 max-w-[1360px] w-full mx-auto space-y-5">
+        <main className="flex-1 p-4 sm:p-6 lg:px-8 lg:py-6 pb-[calc(5.25rem+env(safe-area-inset-bottom))] md:pb-8 max-w-[1280px] w-full mx-auto space-y-5">
           {children}
         </main>
       </div>

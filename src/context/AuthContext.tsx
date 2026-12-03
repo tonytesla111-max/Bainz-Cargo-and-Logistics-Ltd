@@ -186,10 +186,6 @@ export function getHomePathForRole(role?: UserRole | null): string {
   switch (role) {
     case 'CUSTOMER':
       return '/customer';
-    case 'TRANSPORTER_ADMIN':
-      return '/transporter';
-    case 'CLEARING_AGENT':
-      return '/agency';
     case 'DRIVER':
       return '/driver';
     default:

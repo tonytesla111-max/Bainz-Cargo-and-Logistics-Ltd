@@ -8,14 +8,10 @@ import { AuthProvider, useAuth, type UserRole } from './context/AuthContext';
 const AuthCallbackPage = lazy(() =>
   import('./pages/AuthCallbackPage').then((m) => ({ default: m.AuthCallbackPage }))
 );
-const ClearingAgencyPortalPage = lazy(() =>
-  import('./pages/ClearingAgencyPortalPage').then((m) => ({ default: m.ClearingAgencyPortalPage }))
-);
 const CustomerPortalPage = lazy(() =>
   import('./pages/CustomerPortalPage').then((m) => ({ default: m.CustomerPortalPage }))
 );
 const CustomersQuotationsPage = lazy(() => import('./pages/CustomersQuotationsPage').then((m) => ({ default: m.CustomersQuotationsPage })));
-const CustomsDocsPage = lazy(() => import('./pages/CustomsDocsPage').then((m) => ({ default: m.CustomsDocsPage })));
 const DashboardPage = lazy(() => import('./pages/DashboardPage').then((m) => ({ default: m.DashboardPage })));
 const DriverPortalPage = lazy(() => import('./pages/DriverPortalPage').then((m) => ({ default: m.DriverPortalPage })));
 const FinancePage = lazy(() => import('./pages/FinancePage').then((m) => ({ default: m.FinancePage })));
@@ -26,9 +22,6 @@ const ReportsAuditPage = lazy(() => import('./pages/ReportsAuditPage').then((m) 
 const SettingsUsersPage = lazy(() => import('./pages/SettingsUsersPage').then((m) => ({ default: m.SettingsUsersPage })));
 const ShipmentDetailPage = lazy(() => import('./pages/ShipmentDetailPage').then((m) => ({ default: m.ShipmentDetailPage })));
 const ShipmentsPage = lazy(() => import('./pages/ShipmentsPage').then((m) => ({ default: m.ShipmentsPage })));
-const TransporterPortalPage = lazy(() =>
-  import('./pages/TransporterPortalPage').then((m) => ({ default: m.TransporterPortalPage }))
-);
 const TransportersProcurementPage = lazy(() =>
   import('./pages/TransportersProcurementPage').then((m) => ({ default: m.TransportersProcurementPage }))
 );
@@ -122,22 +115,8 @@ export default function App() {
                   </RoleGuard>
                 }
               />
-              <Route
-                path="/transporter/*"
-                element={
-                  <RoleGuard roles={['TRANSPORTER_ADMIN']} useInternalShell={false}>
-                    <TransporterPortalPage />
-                  </RoleGuard>
-                }
-              />
-              <Route
-                path="/agency/*"
-                element={
-                  <RoleGuard roles={['CLEARING_AGENT']} useInternalShell={false}>
-                    <ClearingAgencyPortalPage />
-                  </RoleGuard>
-                }
-              />
+              <Route path="/transporter/*" element={<CatchAllRedirect />} />
+              <Route path="/agency/*" element={<CatchAllRedirect />} />
               <Route
                 path="/driver/*"
                 element={
@@ -180,14 +159,7 @@ export default function App() {
                   </RoleGuard>
                 }
               />
-              <Route
-                path="/customs"
-                element={
-                  <RoleGuard roles={['SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE', 'CLEARING_AGENT']}>
-                    <CustomsDocsPage />
-                  </RoleGuard>
-                }
-              />
+              <Route path="/customs" element={<Navigate to="/shipments" replace />} />
               <Route
                 path="/finance"
                 element={
@@ -207,7 +179,7 @@ export default function App() {
               <Route
                 path="/reports"
                 element={
-                  <RoleGuard roles={['SUPER_ADMIN', 'MANAGEMENT', 'FINANCE']}>
+                  <RoleGuard roles={['SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE']}>
                     <ReportsAuditPage />
                   </RoleGuard>
                 }

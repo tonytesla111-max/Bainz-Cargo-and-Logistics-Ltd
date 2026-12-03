@@ -28,62 +28,51 @@ const TUTORIAL_CONTENT: Record<
   { heading: string; intro: string; steps: TutorialStep[] }
 > = {
   INTERNAL: {
-    heading: 'Bainz Operations HQ — Platform Walkthrough',
-    intro: 'Understand how Bainz coordinates multimodal freight, verified transporters, customs clearance, and dual-ledger profitability.',
+    heading: 'Bainz Cargo & Logistics — Operations Guide',
+    intro: 'Manage customer bookings, shipment status, transporters & drivers, documents, quotations, invoices, and payments from one workspace.',
     steps: [
       {
-        title: '1. Freight Forwarding Operating Model',
+        title: '1. Operational Dashboard',
         summary:
-          'Bainz Cargo & Logistics Ltd owns customer relationships, bookings, customs workflows, tracking, and billing — while contracting independent verified transporters and clearing agencies.',
+          'Monitor live shipment counts, delayed cargo alerts, upcoming deliveries, pending quotations, and outstanding invoices.',
         bullets: [
-          'Manage Air, Sea, Road, and Multimodal shipments across East Africa and global corridors.',
-          'Switch into Customer, Transporter, Clearing Agency, or Driver views anytime from the View Switcher.',
+          'Use Quick Actions to book a shipment, add a customer, create a quotation, or record a payment.',
+          'Open Operational Reports from the dashboard anytime for shipment and revenue summaries.',
         ],
-        actionLabel: 'Open Management Dashboard',
+        actionLabel: 'Open Dashboard',
         actionRoute: '/',
       },
       {
-        title: '2. Quotations & Multi-Leg Cargo Booking',
+        title: '2. Shipments & Central Shipment Details',
         summary:
-          'Price customer quotation requests in UGX or USD (locked at booking exchange rate) and convert accepted quotes into multi-leg shipments with one click.',
+          'Every booking generates a unique shipment reference and tracking number with a central 6-tab detail workspace.',
         bullets: [
-          'Every shipment automatically generates a unique public tracking number.',
-          'Track Sea, Air, Road, and Last-Mile legs independently under one shipment dossier.',
+          'Update cargo status (Booking Received through Delivered, Delayed, or Cancelled) with full timestamped history.',
+          'Manage transport assignment, documents, customs clearance, financials, and digital Proof of Delivery inside one page.',
         ],
-        actionLabel: 'Go to Customers & Quotes',
+        actionLabel: 'Open Shipments',
+        actionRoute: '/shipments',
+      },
+      {
+        title: '3. Customers & Transporters',
+        summary:
+          'Maintain a clean directory of registered customers and verified East African transporters, drivers, and vehicles.',
+        bullets: [
+          'Verify transporter compliance documents before assigning trucks and drivers directly to shipments.',
+          'Click any customer to review their shipments, quotations, and invoice payment history.',
+        ],
+        actionLabel: 'Open Customers',
         actionRoute: '/customers',
       },
       {
-        title: '3. Transporter Compliance Gate & Competitive RFQs',
+        title: '4. Quotations, Invoices & Payments',
         summary:
-          'Independent transporters must upload Business Registration, Tax Clearance, and Goods-in-Transit Insurance before Management verifies them for cargo.',
+          'Create itemized freight quotations, convert accepted quotes to bookings or invoices, and record UGX or USD payments.',
         bullets: [
-          'Publish RFQs to verified transporters and compare competitive quotes side by side.',
-          'Management records an explicit approval rationale before awarding a contract.',
+          'Track Unpaid, Partially Paid, and Paid invoice balances automatically.',
+          'Print A4 quotations and tax invoices directly for customers.',
         ],
-        actionLabel: 'Go to Transporters & RFQs',
-        actionRoute: '/procurement',
-      },
-      {
-        title: '4. Customs Clearance & Expiry Monitoring',
-        summary:
-          'Coordinate with Clearing Agencies at Malaba OSBP, Entebbe Airport, Mombasa, and Dar es Salaam with shared document vaults and 30-day expiry alerts.',
-        bullets: [
-          'Track declarations, border processing, inspection holds, duties, and release orders.',
-          'Monitor expiring permits, vehicle fitness certificates, and GIT insurance.',
-        ],
-        actionLabel: 'Go to Customs & Compliance',
-        actionRoute: '/customs',
-      },
-      {
-        title: '5. Dual-Ledger Profit & Digital POD',
-        summary:
-          'Separate Customer Accounts Receivable from Transporter Accounts Payable and Direct Clearing/Port Expenses to measure true shipment contribution.',
-        bullets: [
-          'Capture digital recipient signatures and delivery photos on final handover.',
-          'Compare Accrued Gross Contribution vs Cash Received in UGX.',
-        ],
-        actionLabel: 'Go to Finance & Ledgers',
+        actionLabel: 'Open Quotations & Invoices',
         actionRoute: '/finance',
       },
     ],

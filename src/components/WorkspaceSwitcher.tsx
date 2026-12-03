@@ -44,23 +44,15 @@ function GoogleMark() {
 
 function getWorkspaceLabel(w: WorkspacePersona): string {
   if (w.role === 'CUSTOMER') return w.customerName || w.name;
-  if (w.role === 'TRANSPORTER_ADMIN') return w.transporterName || w.name;
-  if (w.role === 'CLEARING_AGENT') return w.clearingAgentName || w.name;
   if (w.role === 'DRIVER') return w.driverProfileName || w.name;
   return w.name;
 }
 
 function getWorkspaceSubtitle(w: WorkspacePersona): string {
-  if (w.role === 'TRANSPORTER_ADMIN') {
-    return w.transporterVerificationStatus === 'VERIFIED' ? 'Transporter · Verified' : 'Transporter · Pending';
-  }
   if (w.role === 'CUSTOMER') return `Customer · ${w.name}`;
-  if (w.role === 'CLEARING_AGENT') return `Clearing Agency · ${w.name}`;
-  if (w.role === 'DRIVER') return 'Driver View';
+  if (w.role === 'DRIVER') return 'Driver Portal';
   return ROLE_LABELS[w.role] || w.role;
 }
-
-type OnboardType = 'CUSTOMER' | 'TRANSPORTER' | 'AGENCY' | null;
 
 export function SupabaseAuthModal({
   open,
@@ -299,23 +291,12 @@ export function WorkspaceSwitcher({
     supabaseConfig,
     logout,
     switchWorkspace,
-    createQuickCustomer,
-    createQuickTransporter,
-    createQuickAgency,
   } = useAuth();
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [switching, setSwitching] = useState(false);
-  const [onboardType, setOnboardType] = useState<OnboardType>(null);
-  const [err, setErr] = useState<string | null>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
-
-  const [orgName, setOrgName] = useState('');
-  const [contactName, setContactName] = useState('');
-  const [phone, setPhone] = useState('+256');
-  const [country, setCountry] = useState('Uganda');
-  const [locationExtra, setLocationExtra] = useState('');
 
   useEffect(() => {
     const onOutside = (e: MouseEvent) => {
@@ -338,63 +319,12 @@ export function WorkspaceSwitcher({
     }
   };
 
-  const openOnboard = (type: OnboardType) => {
-    setOpen(false);
-    setErr(null);
-    setOrgName('');
-    setContactName('');
-    setPhone('+256');
-    setCountry('Uganda');
-    setLocationExtra('');
-    setOnboardType(type);
-  };
-
-  const handleOnboard = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!onboardType) return;
-    setErr(null);
-    try {
-      let created;
-      if (onboardType === 'CUSTOMER') {
-        created = await createQuickCustomer({
-          companyName: orgName,
-          name: contactName,
-          phone,
-          country,
-          city: locationExtra || undefined,
-        });
-      } else if (onboardType === 'TRANSPORTER') {
-        created = await createQuickTransporter({
-          businessName: orgName,
-          name: contactName,
-          phone,
-          country,
-          operatingRegions: locationExtra || undefined,
-        });
-      } else {
-        created = await createQuickAgency({
-          companyName: orgName,
-          name: contactName,
-          phone,
-          country,
-          borderPosts: locationExtra || undefined,
-        });
-      }
-      setOnboardType(null);
-      navigate(getHomePathForRole(created.role), { replace: true });
-    } catch (error) {
-      setErr(error instanceof ApiError ? error.message : 'Unable to create workspace.');
-    }
-  };
-
   const internalWs = workspaces.filter((w) => ['SUPER_ADMIN', 'OPERATIONS', 'MANAGEMENT', 'FINANCE'].includes(w.role));
   const customerWs = workspaces.filter((w) => w.role === 'CUSTOMER');
-  const transporterWs = workspaces.filter((w) => w.role === 'TRANSPORTER_ADMIN');
-  const agencyWs = workspaces.filter((w) => w.role === 'CLEARING_AGENT');
   const driverWs = workspaces.filter((w) => w.role === 'DRIVER');
 
   const currentOrg =
-    user?.customerName || user?.transporterName || user?.clearingAgentName || user?.name || 'Operations HQ';
+    user?.customerName || user?.name || 'Operations';
 
   const triggerClass =
     variant === 'sidebar'
@@ -523,92 +453,15 @@ export function WorkspaceSwitcher({
               </button>
             </div>
             <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain divide-y divide-slate-100">
-              {renderGroup('Operations HQ', LayoutDashboard, internalWs)}
+              {renderGroup('Operations Staff', LayoutDashboard, internalWs)}
               {renderGroup('Customers', Building2, customerWs)}
-              {renderGroup('Transporters', Truck, transporterWs)}
-              {renderGroup('Clearing Agencies', FileCheck2, agencyWs)}
               {renderGroup('Drivers', UserCheck, driverWs)}
-            </div>
-            <div className="p-3 border-t border-slate-100 bg-[#F3F6FA] space-y-2 shrink-0">
-              <p className="px-1 text-[11px] font-medium text-slate-500">Add New Workspace</p>
-              <div className="grid grid-cols-1 min-[360px]:grid-cols-3 gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => openOnboard('CUSTOMER')}
-                  className="flex items-center justify-center gap-1 px-2 py-1.5 min-h-[34px] rounded-full text-[11px] font-semibold text-[#0B1A2E] bg-white border border-black/10 hover:bg-[#FF6B00]"
-                >
-                  <Plus size={11} /> Customer
-                </button>
-                <button
-                  type="button"
-                  onClick={() => openOnboard('TRANSPORTER')}
-                  className="flex items-center justify-center gap-1 px-2 py-1.5 min-h-[34px] rounded-full text-[11px] font-semibold text-[#0B1A2E] bg-white border border-black/10 hover:bg-[#FF6B00]"
-                >
-                  <Plus size={11} /> Transporter
-                </button>
-                <button
-                  type="button"
-                  onClick={() => openOnboard('AGENCY')}
-                  className="flex items-center justify-center gap-1 px-2 py-1.5 min-h-[34px] rounded-full text-[11px] font-semibold text-[#0B1A2E] bg-white border border-black/10 hover:bg-[#FF6B00]"
-                >
-                  <Plus size={11} /> Agency
-                </button>
-              </div>
             </div>
           </div>
         </>
       )}
 
       <SupabaseAuthModal open={authModalOpen} onClose={() => setAuthModalOpen(false)} />
-
-      <Modal
-        open={Boolean(onboardType)}
-        onClose={() => setOnboardType(null)}
-        title={
-          onboardType === 'CUSTOMER'
-            ? 'New Customer Workspace'
-            : onboardType === 'TRANSPORTER'
-              ? 'New Transporter Workspace'
-              : 'New Clearing Agency Workspace'
-        }
-      >
-        <form onSubmit={handleOnboard} className="space-y-4">
-          <AlertBanner type="error" message={err} onClose={() => setErr(null)} />
-          <FormField label={onboardType === 'TRANSPORTER' ? 'Transport Business Name' : 'Company / Agency Name'} required>
-            <input className="bcl-input" value={orgName} onChange={(e) => setOrgName(e.target.value)} required />
-          </FormField>
-          <div className="grid sm:grid-cols-2 gap-3">
-            <FormField label="Contact Person" required>
-              <input className="bcl-input" value={contactName} onChange={(e) => setContactName(e.target.value)} required />
-            </FormField>
-            <FormField label="Phone (+256)" required>
-              <input className="bcl-input font-mono" value={phone} onChange={(e) => setPhone(e.target.value)} required />
-            </FormField>
-          </div>
-          <div className="grid sm:grid-cols-2 gap-3">
-            <FormField label="Country">
-              <input className="bcl-input" value={country} onChange={(e) => setCountry(e.target.value)} />
-            </FormField>
-            <FormField
-              label={
-                onboardType === 'CUSTOMER'
-                  ? 'City'
-                  : onboardType === 'TRANSPORTER'
-                    ? 'Operating Regions'
-                    : 'Assigned Border Posts'
-              }
-            >
-              <input className="bcl-input" value={locationExtra} onChange={(e) => setLocationExtra(e.target.value)} />
-            </FormField>
-          </div>
-          <div className="flex justify-end gap-2">
-            <Button type="button" variant="secondary" onClick={() => setOnboardType(null)}>
-              Cancel
-            </Button>
-            <Button type="submit">Create &amp; Open Portal</Button>
-          </div>
-        </form>
-      </Modal>
     </div>
   );
 }

@@ -1,14 +1,12 @@
 import {
-  BarChart3,
   Building2,
   Compass,
-  FileCheck2,
-  Handshake,
   LayoutDashboard,
   Package,
   Plus,
   Receipt,
-  User,
+  Settings,
+  Truck,
   X,
   type LucideIcon,
 } from 'lucide-react';
@@ -29,16 +27,15 @@ export interface DockNavItem {
 
 export const WORKSPACE_NAV_ITEMS: DockNavItem[] = [
   { to: '/', label: 'Dashboard', shortLabel: 'Home', icon: LayoutDashboard, roles: ['SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE'] },
-  { to: '/shipments', label: 'Cargo & Shipments', shortLabel: 'Cargo', icon: Package, roles: ['SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE', 'CLEARING_AGENT'] },
-  { to: '/procurement', label: 'Transporters & RFQs', shortLabel: 'Partners', icon: Handshake, roles: ['SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE'] },
-  { to: '/customs', label: 'Customs & Docs', shortLabel: 'Customs', icon: FileCheck2, roles: ['SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE', 'CLEARING_AGENT'] },
-  { to: '/finance', label: 'Finance & Ledgers', shortLabel: 'Finance', icon: Receipt, roles: ['SUPER_ADMIN', 'MANAGEMENT', 'FINANCE', 'OPERATIONS'] },
-  { to: '/customers', label: 'Customers & Quotes', shortLabel: 'Clients', icon: Building2, roles: ['SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE'] },
-  { to: '/reports', label: 'Reports & Audit', shortLabel: 'Reports', icon: BarChart3, roles: ['SUPER_ADMIN', 'MANAGEMENT', 'FINANCE'] },
+  { to: '/shipments', label: 'Shipments', shortLabel: 'Shipments', icon: Package, roles: ['SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE'] },
+  { to: '/customers', label: 'Customers', shortLabel: 'Customers', icon: Building2, roles: ['SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE'] },
+  { to: '/procurement', label: 'Transporters & Drivers', shortLabel: 'Transport', icon: Truck, roles: ['SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE'] },
+  { to: '/finance', label: 'Quotations & Invoices', shortLabel: 'Billing', icon: Receipt, roles: ['SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE'] },
+  { to: '/settings', label: 'Settings', shortLabel: 'Settings', icon: Settings, roles: ['SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE'] },
 ];
 
 export function getMobileDockItems(visibleNav: DockNavItem[]): DockNavItem[] {
-  const preferred = ['/', '/shipments', '/finance', '/customs', '/customers'];
+  const preferred = ['/', '/shipments', '/finance'];
   const picked: DockNavItem[] = [];
   for (const path of preferred) {
     const found = visibleNav.find((n) => n.to === path);
@@ -49,6 +46,7 @@ export function getMobileDockItems(visibleNav: DockNavItem[]): DockNavItem[] {
   }
   for (const item of visibleNav) {
     if (picked.length === 3) break;
+    if (item.to === '/settings') continue;
     if (!picked.some((p) => p.to === item.to)) picked.push(item);
   }
   return picked;
@@ -65,24 +63,18 @@ export function usePrimaryCreateAction() {
     }
     if (hasRole('SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS')) {
       return {
-        label: 'Book Cargo',
+        label: 'New Shipment',
         onTrigger: () => navigate('/shipments?new=1'),
       };
     }
     if (hasRole('FINANCE')) {
       return {
-        label: 'Issue Invoice',
-        onTrigger: () => navigate('/finance?new=ar_invoice'),
-      };
-    }
-    if (hasRole('CLEARING_AGENT')) {
-      return {
-        label: 'Customs Case',
-        onTrigger: () => navigate('/customs?new=case'),
+        label: 'Create Quotation',
+        onTrigger: () => navigate('/finance?new=quote'),
       };
     }
     return {
-      label: 'Track Cargo',
+      label: 'Track Shipment',
       onTrigger: () => navigate('/track'),
     };
   }, [registeredTabAction, hasRole, navigate]);
@@ -90,41 +82,54 @@ export function usePrimaryCreateAction() {
 
 function SidebarNavLink({ item }: { item: DockNavItem }) {
   const Icon = item.icon;
+  const location = useLocation();
+  const isSettingsAlias = item.to === '/settings' && location.pathname.startsWith('/profile');
+  const isFinanceAlias = item.to === '/finance' && location.pathname.startsWith('/quotations');
+
   return (
     <NavLink
       to={item.to}
       end={item.to === '/'}
-      className={({ isActive }) =>
-        `min-h-[42px] flex items-center gap-3 px-3.5 rounded-2xl transition-colors ${
-          isActive
+      className={({ isActive }) => {
+        const active = isActive || isSettingsAlias || isFinanceAlias;
+        return `min-h-[40px] flex items-center gap-2.5 pl-1.5 pr-3.5 rounded-full transition-colors whitespace-nowrap shrink-0 ${
+          active
             ? 'bg-[#FF6B00] text-[#0B1A2E] font-bold shadow-sm'
             : 'text-slate-200 hover:bg-white/[0.08] hover:text-white font-medium'
-        }`
-      }
+        }`;
+      }}
     >
-      <Icon size={17} className="shrink-0" />
-      <span className="text-[13px] truncate">{item.label}</span>
+      {({ isActive }) => {
+        const active = isActive || isSettingsAlias || isFinanceAlias;
+        return (
+          <>
+            <span
+              className={`w-7 h-7 rounded-full flex items-center justify-center shrink-0 transition-colors ${
+                active ? 'bg-[#0B1A2E] text-[#FF6B00]' : 'bg-white/[0.09] text-slate-200'
+              }`}
+            >
+              <Icon size={14} />
+            </span>
+            <span className="text-[13px] truncate">{item.label}</span>
+          </>
+        );
+      }}
     </NavLink>
   );
 }
 
 /**
  * Persistent Tablet & Desktop Sidebar (768px+).
- * Replaces the bottom bar on tablet and desktop with full workspace navigation,
- * context-aware quick create CTA, Public Tracker, and Profile & Settings.
+ * Renders the 6 core operational navigation items plus Track Shipment.
  */
 export function DesktopSidebar() {
   const { user, branding, hasRole } = useAuth();
-  const location = useLocation();
   const primaryPlusAction = usePrimaryCreateAction();
 
   const visibleNav = useMemo(
     () => WORKSPACE_NAV_ITEMS.filter((item) => hasRole(...item.roles)),
     [hasRole]
   );
-
-  const isProfileActive =
-    location.pathname.startsWith('/profile') || location.pathname.startsWith('/settings');
 
   const userInitials =
     (user?.name || 'Bainz')
@@ -138,10 +143,10 @@ export function DesktopSidebar() {
   return (
     <aside
       aria-label="Primary sidebar navigation"
-      className="hidden md:flex md:flex-col md:w-60 lg:w-[264px] shrink-0 sticky top-0 h-screen bg-[#0B1A2E] text-white border-r border-white/10 no-print"
+      className="hidden md:flex md:flex-col md:w-56 lg:w-60 shrink-0 sticky top-0 h-screen bg-[#0B1A2E] text-white border-r border-white/10 no-print"
     >
       {/* Brand Header */}
-      <div className="h-14 px-4 flex items-center gap-2.5 border-b border-white/10 shrink-0">
+      <div className="h-12 px-4 flex items-center gap-2.5 border-b border-white/10 shrink-0">
         <NavLink to="/" className="flex items-center gap-2.5 min-w-0">
           <BrandMark logoUrl={branding.logoUrl} companyName={branding.companyName} size="sm" />
           <span className="font-display font-bold text-sm text-white truncate">
@@ -151,74 +156,68 @@ export function DesktopSidebar() {
       </div>
 
       {/* Primary Quick Create Action */}
-      <div className="p-3.5 pb-2 shrink-0">
+      <div className="p-3 pb-1.5 shrink-0">
         <button
           type="button"
           onClick={primaryPlusAction.onTrigger}
-          className="w-full min-h-[42px] px-4 rounded-2xl bg-[#FF6B00] hover:bg-[#E65F00] text-[#0B1A2E] text-xs font-bold inline-flex items-center justify-center gap-2 shadow-sm transition-colors cursor-pointer"
+          className="w-full min-h-[42px] pl-4 pr-1.5 py-1.5 rounded-full bg-[#FF6B00] hover:bg-[#E65F00] text-[#0B1A2E] text-xs font-bold inline-flex items-center justify-between gap-2 shadow-sm transition-colors cursor-pointer"
         >
-          <Plus size={16} className="shrink-0" />
           <span className="truncate">{primaryPlusAction.label}</span>
+          <span className="w-7 h-7 rounded-full bg-[#0B1A2E] text-white flex items-center justify-center shrink-0">
+            <Plus size={14} />
+          </span>
         </button>
       </div>
 
-      {/* All Workspaces & Features */}
+      {/* Simplified Navigation */}
       <nav
-        aria-label="Workspaces"
-        className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-3.5 py-2 space-y-4"
+        aria-label="Primary navigation"
+        className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-3 py-2 space-y-1.5"
       >
-        <div className="space-y-1">
-          <p className="px-2 pb-1 text-[11px] font-medium text-slate-400">Workspaces</p>
-          {visibleNav.map((item) => (
-            <SidebarNavLink key={item.to} item={item} />
-          ))}
+        {visibleNav.map((item) => (
+          <SidebarNavLink key={item.to} item={item} />
+        ))}
 
+        <div className="pt-2.5 mt-2.5 border-t border-white/10">
           <NavLink
             to="/track"
             className={({ isActive }) =>
-              `min-h-[42px] flex items-center gap-3 px-3.5 rounded-2xl transition-colors ${
+              `min-h-[40px] flex items-center gap-2.5 pl-1.5 pr-3.5 rounded-full transition-colors whitespace-nowrap shrink-0 ${
                 isActive
                   ? 'bg-[#FF6B00] text-[#0B1A2E] font-bold shadow-sm'
                   : 'text-slate-200 hover:bg-white/[0.08] hover:text-white font-medium'
               }`
             }
           >
-            <Compass size={17} className="shrink-0" />
-            <span className="text-[13px] truncate">Public Tracker</span>
-          </NavLink>
-        </div>
-
-        <div className="pt-3 border-t border-white/10 space-y-1">
-          <p className="px-2 pb-1 text-[11px] font-medium text-slate-400">Account</p>
-          <NavLink
-            to="/profile"
-            className={() =>
-              `min-h-[42px] flex items-center gap-3 px-3.5 rounded-2xl transition-colors ${
-                isProfileActive
-                  ? 'bg-[#FF6B00] text-[#0B1A2E] font-bold shadow-sm'
-                  : 'text-slate-200 hover:bg-white/[0.08] hover:text-white font-medium'
-              }`
-            }
-          >
-            <User size={17} className="shrink-0" />
-            <span className="text-[13px] truncate">Profile &amp; Settings</span>
+            {({ isActive }) => (
+              <>
+                <span
+                  className={`w-7 h-7 rounded-full flex items-center justify-center shrink-0 transition-colors ${
+                    isActive ? 'bg-[#0B1A2E] text-[#FF6B00]' : 'bg-white/[0.09] text-slate-200'
+                  }`}
+                >
+                  <Compass size={14} />
+                </span>
+                <span className="text-[13px] truncate">Track Shipment</span>
+              </>
+            )}
           </NavLink>
         </div>
       </nav>
 
       {/* Footer User */}
-      <div className="p-3 border-t border-white/10 shrink-0">
+      <div className="p-2.5 border-t border-white/10 shrink-0">
         <NavLink
-          to="/profile"
-          className="flex items-center gap-2.5 p-2 rounded-2xl hover:bg-white/[0.08] transition-colors"
+          to="/settings"
+          className="flex items-center gap-2.5 p-2 rounded-xl hover:bg-white/[0.08] transition-colors"
         >
-          <span className="w-9 h-9 rounded-full bg-white/12 text-[#FF6B00] font-display font-bold text-xs flex items-center justify-center shrink-0">
+          <span className="w-8 h-8 rounded-full bg-white/12 text-[#FF6B00] font-display font-bold text-xs flex items-center justify-center shrink-0">
             {userInitials}
           </span>
           <div className="min-w-0 flex-1">
-            <p className="text-xs font-semibold text-white truncate">{user?.name || 'Operations User'}</p>
+            <p className="text-xs font-semibold text-white truncate">{user?.name || 'Operations Team'}</p>
             <p className="text-[11px] text-slate-400 truncate">
-              {user ? ROLE_LABELS[user.role] : 'Staff'}
+              {user ? ROLE_LABELS[user.role] || user.role : 'Staff'}
             </p>
           </div>
         </NavLink>
@@ -228,7 +227,7 @@ export function DesktopSidebar() {
 }
 
 /**
- * Mobile Slide-Out Hamburger Drawer (< 768px) for overflow workspaces not in the bottom dock.
+ * Mobile Slide-Out Hamburger Drawer (< 768px) for items not in the mobile bottom bar.
  */
 export function SidebarNav({
   open,
@@ -245,21 +244,16 @@ export function SidebarNav({
     [hasRole]
   );
 
-  // Overflow tabs that don't fit in the mobile 5-slot bottom bar
   const mobileOverflowNav = useMemo(() => {
     const dockPaths = new Set(getMobileDockItems(visibleNav).map((i) => i.to));
+    dockPaths.add('/settings');
     return visibleNav.filter((item) => !dockPaths.has(item.to));
   }, [visibleNav]);
 
-  const isProfileActive =
-    location.pathname.startsWith('/profile') || location.pathname.startsWith('/settings');
-
-  // Auto-close drawer on route navigation
   useEffect(() => {
     onClose();
   }, [location.pathname, onClose]);
 
-  // Close drawer on Escape
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -295,7 +289,6 @@ export function SidebarNav({
       />
 
       <aside className="relative z-10 w-[280px] max-w-[85vw] h-full bg-[#0B1A2E] text-white border-r border-white/10 shadow-2xl flex flex-col">
-        {/* Brand Header */}
         <div className="h-14 px-4 flex items-center justify-between gap-2 border-b border-white/10 shrink-0">
           <NavLink to="/" className="flex items-center gap-2.5 min-w-0">
             <BrandMark logoUrl={branding.logoUrl} companyName={branding.companyName} size="sm" />
@@ -313,64 +306,51 @@ export function SidebarNav({
           </button>
         </div>
 
-        {/* Overflow Tabs That Don't Fit in the Mobile Bottom Bar */}
         <nav
           aria-label="Additional workspaces"
-          className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-3.5 space-y-4"
+          className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-3.5 space-y-1.5"
         >
-          <div className="space-y-1">
-            <p className="px-2 pb-1 text-[11px] font-medium text-slate-400">More Workspaces</p>
-            <div className="space-y-1">
-              {mobileOverflowNav.map((item) => (
-                <SidebarNavLink key={item.to} item={item} />
-              ))}
-            </div>
+          {mobileOverflowNav.map((item) => (
+            <SidebarNavLink key={item.to} item={item} />
+          ))}
 
-            <NavLink
-              to="/track"
-              className={({ isActive }) =>
-                `min-h-[44px] flex items-center gap-3 px-3.5 rounded-2xl transition-colors ${
-                  isActive
-                    ? 'bg-[#FF6B00] text-[#0B1A2E] font-bold'
-                    : 'text-slate-200 hover:bg-white/[0.08] hover:text-white font-medium'
-                }`
-              }
-            >
-              <Compass size={17} className="shrink-0" />
-              <span className="text-[13px] truncate">Public Tracker</span>
-            </NavLink>
-          </div>
-
-          <div className="pt-3 border-t border-white/10 space-y-1">
-            <NavLink
-              to="/profile"
-              className={() =>
-                `min-h-[44px] flex items-center gap-3 px-3.5 rounded-2xl transition-colors ${
-                  isProfileActive
-                    ? 'bg-[#FF6B00] text-[#0B1A2E] font-bold'
-                    : 'text-slate-200 hover:bg-white/[0.08] hover:text-white font-medium'
-                }`
-              }
-            >
-              <User size={17} className="shrink-0" />
-              <span className="text-[13px] truncate">Profile &amp; Settings</span>
-            </NavLink>
-          </div>
+          <NavLink
+            to="/track"
+            className={({ isActive }) =>
+              `min-h-[42px] flex items-center gap-2.5 pl-1.5 pr-3.5 rounded-full transition-colors whitespace-nowrap shrink-0 ${
+                isActive
+                  ? 'bg-[#FF6B00] text-[#0B1A2E] font-bold'
+                  : 'text-slate-200 hover:bg-white/[0.08] hover:text-white font-medium'
+              }`
+            }
+          >
+            {({ isActive }) => (
+              <>
+                <span
+                  className={`w-7 h-7 rounded-full flex items-center justify-center shrink-0 transition-colors ${
+                    isActive ? 'bg-[#0B1A2E] text-[#FF6B00]' : 'bg-white/[0.09] text-slate-200'
+                  }`}
+                >
+                  <Compass size={14} />
+                </span>
+                <span className="text-[13px] truncate">Track Shipment</span>
+              </>
+            )}
+          </NavLink>
         </nav>
 
-        {/* Footer User */}
         <div className="p-3 border-t border-white/10 shrink-0">
           <NavLink
-            to="/profile"
+            to="/settings"
             className="flex items-center gap-2.5 p-2 rounded-2xl hover:bg-white/[0.08] transition-colors"
           >
             <span className="w-9 h-9 rounded-full bg-white/12 text-[#FF6B00] font-display font-bold text-xs flex items-center justify-center shrink-0">
               {userInitials}
             </span>
             <div className="min-w-0 flex-1">
-              <p className="text-xs font-semibold text-white truncate">{user?.name || 'Operations User'}</p>
+              <p className="text-xs font-semibold text-white truncate">{user?.name || 'Operations Team'}</p>
               <p className="text-[11px] text-slate-400 truncate">
-                {user ? ROLE_LABELS[user.role] : 'Staff'}
+                {user ? ROLE_LABELS[user.role] || user.role : 'Staff'}
               </p>
             </div>
           </NavLink>

@@ -1,828 +1,671 @@
-import { ArrowRightLeft, FileText, LifeBuoy, MapPin, MessageSquare, Plus, Users } from 'lucide-react';
+import { Building2, Edit3, Eye, FileText, Package, Plus, Receipt, Users } from 'lucide-react';
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
-import { PiloTabHero } from '../components/PiloTabHero';
-import { AlertBanner, Button, EmptyState, FormField, Modal, SectionCard, StatusText } from '../components/ui';
+import { Link, useSearchParams } from 'react-router-dom';
+import {
+  AlertBanner,
+  Button,
+  EmptyState,
+  FormField,
+  Modal,
+  PageHeader,
+  SearchBar,
+  SectionCard,
+  StatusText,
+  TabBar,
+} from '../components/ui';
 import { useAuth } from '../context/AuthContext';
 import { api, ApiError } from '../lib/api';
-import { useRegisterTabCreateAction } from '../lib/tabAction';
 import {
-  CARGO_SCOPES,
   CURRENCIES,
   FINANCIAL_STATUS_META,
   formatDate,
   formatMoney,
   formatUgx,
-  SHIPMENT_MODES,
+  SHIPMENT_STATUS_META,
 } from '../lib/format';
+import { useRegisterTabCreateAction } from '../lib/tabAction';
 
 interface CustomerRow {
   id: string;
+  customerCode?: string | null;
   companyName: string;
-  contactPerson: string;
-  phone: string;
+  contactPerson?: string | null;
+  phone?: string | null;
   email?: string | null;
+  address?: string | null;
   city?: string | null;
   country: string;
   tin?: string | null;
   billingCurrency: string;
+  paymentTermsDays?: number;
+  notes?: string | null;
   shipmentCount: number;
+  quotationCount?: number;
+  invoiceCount?: number;
   outstandingUgx: number;
 }
 
-interface QuotationRow {
-  id: string;
-  quoteNumber: string;
-  customerId: string;
-  customerName: string;
-  shipmentMode: string;
-  cargoScope: string;
-  originCity: string;
-  destCity: string;
-  cargoDescription: string;
-  freightAmount: number;
-  customsHandling: number;
-  handlingStorage: number;
-  otherCharges: number;
-  totalAmount: number;
-  currency: string;
-  exchangeRate: number;
-  convertedAmountUgx: number;
-  status: string;
-  createdAt: string;
-}
-
-interface RouteRow {
-  id: string;
-  name: string;
-  originCity: string;
-  originCountry: string;
-  destCity: string;
-  destCountry: string;
-  defaultMode: string;
-  distanceKm?: number | null;
-  estimatedHours?: number | null;
-  borderPost?: string | null;
-}
-
-interface RateRow {
-  id: string;
-  routeName?: string | null;
-  transportMode: string;
-  vehicleType?: string | null;
-  pricingModel?: string | null;
-  rateAmount: number;
-  currency: string;
-  notes?: string | null;
-}
-
-interface TicketRow {
-  id: string;
-  ticketNumber: string;
-  customerName: string;
-  trackingNumber?: string | null;
-  subject: string;
-  category: string;
-  message: string;
-  status: string;
-  resolutionNotes?: string | null;
-  createdAt: string;
+interface CustomerDetailPayload {
+  customer: CustomerRow;
+  shipments: Array<{
+    id: string;
+    shipmentNumber: string;
+    trackingNumber: string;
+    shipmentMode: string;
+    originCity: string;
+    destCity: string;
+    cargoDescription: string;
+    status: string;
+    bookingDate: string;
+    agreedCustomerRevenue?: number | null;
+    currency: string;
+  }>;
+  quotations: Array<{
+    id: string;
+    quoteNumber: string;
+    shipmentMode: string;
+    originCity: string;
+    destCity: string;
+    cargoDescription: string;
+    totalAmount: number;
+    currency: string;
+    status: string;
+    createdAt: string;
+  }>;
+  invoices: Array<{
+    id: string;
+    invoiceNumber: string;
+    shipmentId?: string | null;
+    trackingNumber?: string | null;
+    totalAmount: number;
+    paidAmount: number;
+    balanceDue: number;
+    currency: string;
+    status: string;
+    invoiceDate: string;
+    dueDate?: string | null;
+  }>;
 }
 
 export function CustomersQuotationsPage() {
   const { hasRole } = useAuth();
-  const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const canEdit = hasRole('SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS');
 
-  const [tab, setTab] = useState<'customers' | 'quotations' | 'rates' | 'support'>('customers');
   const [customers, setCustomers] = useState<CustomerRow[]>([]);
-  const [quotations, setQuotations] = useState<QuotationRow[]>([]);
-  const [routes, setRoutes] = useState<RouteRow[]>([]);
-  const [rates, setRates] = useState<RateRow[]>([]);
-  const [tickets, setTickets] = useState<TicketRow[]>([]);
+  const [search, setSearch] = useState('');
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
 
-  const [newCustOpen, setNewCustOpen] = useState(false);
-  const [newQuoteOpen, setNewQuoteOpen] = useState(false);
-  const [priceQuote, setPriceQuote] = useState<QuotationRow | null>(null);
-  const [resolveTicket, setResolveTicket] = useState<TicketRow | null>(null);
+  // Add / Edit Customer modal
+  const [formOpen, setFormOpen] = useState(false);
+  const [editingCustomer, setEditingCustomer] = useState<CustomerRow | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
 
-  // Customer form
   const [cCompany, setCCompany] = useState('');
   const [cContact, setCContact] = useState('');
   const [cPhone, setCPhone] = useState('+256');
   const [cEmail, setCEmail] = useState('');
+  const [cAddress, setCAddress] = useState('');
   const [cCity, setCCity] = useState('Kampala');
   const [cCountry, setCCountry] = useState('Uganda');
   const [cTin, setCTin] = useState('');
+  const [cCurrency, setCCurrency] = useState('UGX');
+  const [cTerms, setCTerms] = useState('14');
+  const [cNotes, setCNotes] = useState('');
 
-  // Quote form
-  const [qCustId, setQCustId] = useState('');
-  const [qMode, setQMode] = useState('ROAD');
-  const [qScope, setQScope] = useState('CROSS_BORDER');
-  const [qOrigin, setQOrigin] = useState('');
-  const [qDest, setQDest] = useState('');
-  const [qCargo, setQCargo] = useState('');
-  const [qFreight, setQFreight] = useState('');
-  const [qCustoms, setQCustoms] = useState('');
-  const [qHandling, setQHandling] = useState('');
-  const [qCurrency, setQCurrency] = useState('UGX');
-  const [qFx, setQFx] = useState('1');
+  // Customer Detail modal
+  const [detailOpen, setDetailOpen] = useState(false);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [detail, setDetail] = useState<CustomerDetailPayload | null>(null);
+  const [detailTab, setDetailTab] = useState<'shipments' | 'quotations' | 'invoices'>('shipments');
 
-  // Price requested quote
-  const [pqFreight, setPqFreight] = useState('0');
-  const [pqCustoms, setPqCustoms] = useState('0');
-  const [pqHandling, setPqHandling] = useState('0');
-  const [pqCurrency, setPqCurrency] = useState('UGX');
-  const [pqFx, setPqFx] = useState('1');
-
-  // Resolve support ticket
-  const [tkStatus, setTkStatus] = useState('RESOLVED');
-  const [tkNotes, setTkNotes] = useState('');
-
-  const loadAll = useCallback(async () => {
+  const loadCustomers = useCallback(async (q?: string) => {
+    setLoading(true);
     try {
-      const [cRes, qRes, rRes, rtRes, tkRes] = await Promise.all([
-        api.get<{ data: CustomerRow[] }>('/customers'),
-        api.get<{ data: QuotationRow[] }>('/procurement/quotations'),
-        api.get<{ data: RouteRow[] }>('/routes'),
-        api.get<{ data: RateRow[] }>('/rates'),
-        api.get<{ data: TicketRow[] }>('/support'),
-      ]);
-      setCustomers(cRes.data || []);
-      setQuotations(qRes.data || []);
-      setRoutes(rRes.data || []);
-      setRates(rtRes.data || []);
-      setTickets(tkRes.data || []);
+      const qs = q?.trim() ? `?search=${encodeURIComponent(q.trim())}` : '';
+      const res = await api.get<{ data: CustomerRow[] }>(`/customers${qs}`);
+      setCustomers(res.data || []);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Unable to load customer operations.');
+      setError(err instanceof ApiError ? err.message : 'Unable to load customer accounts.');
+    } finally {
+      setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    void loadAll();
-  }, [loadAll]);
+    const t = setTimeout(() => {
+      void loadCustomers(search);
+    }, 180);
+    return () => clearTimeout(t);
+  }, [search, loadCustomers]);
+
+  const openCreateModal = useCallback(() => {
+    setEditingCustomer(null);
+    setFormError(null);
+    setCCompany('');
+    setCContact('');
+    setCPhone('+256');
+    setCEmail('');
+    setCAddress('');
+    setCCity('Kampala');
+    setCCountry('Uganda');
+    setCTin('');
+    setCCurrency('UGX');
+    setCTerms('14');
+    setCNotes('');
+    setFormOpen(true);
+  }, []);
+
+  const openEditModal = (cust: CustomerRow) => {
+    setEditingCustomer(cust);
+    setFormError(null);
+    setCCompany(cust.companyName || '');
+    setCContact(cust.contactPerson || '');
+    setCPhone(cust.phone || '');
+    setCEmail(cust.email || '');
+    setCAddress(cust.address || '');
+    setCCity(cust.city || '');
+    setCCountry(cust.country || 'Uganda');
+    setCTin(cust.tin || '');
+    setCCurrency(cust.billingCurrency || 'UGX');
+    setCTerms(String(cust.paymentTermsDays ?? 14));
+    setCNotes(cust.notes || '');
+    setFormOpen(true);
+  };
 
   useEffect(() => {
     const newAction = searchParams.get('new');
     if (!canEdit || !newAction) return;
-    if (newAction === 'customer') {
-      setTab('customers');
-      setNewCustOpen(true);
-    } else if (newAction === 'quote') {
-      setTab('quotations');
-      if (customers[0]?.id && !qCustId) setQCustId(customers[0].id);
-      setNewQuoteOpen(true);
+    if (newAction === 'customer' || newAction === '1') {
+      openCreateModal();
     }
     const next = new URLSearchParams(searchParams);
     next.delete('new');
     setSearchParams(next, { replace: true });
-  }, [canEdit, customers, qCustId, searchParams, setSearchParams]);
+  }, [canEdit, openCreateModal, searchParams, setSearchParams]);
 
   useRegisterTabCreateAction(
-    canEdit
-      ? tab === 'customers'
-        ? { label: 'Add Customer', onTrigger: () => setNewCustOpen(true) }
-        : {
-            label: 'Issue Quote',
-            onTrigger: () => {
-              if (customers[0]?.id && !qCustId) setQCustId(customers[0].id);
-              setNewQuoteOpen(true);
-            },
-          }
-      : null,
-    [canEdit, tab, customers, qCustId]
+    canEdit ? { label: 'Add Customer', onTrigger: openCreateModal } : null,
+    [canEdit, openCreateModal]
   );
 
-  const handleCreateCustomer = async (e: FormEvent) => {
+  const handleSaveCustomer = async (e: FormEvent) => {
     e.preventDefault();
-    setError(null);
+    setFormError(null);
+    setSaving(true);
     try {
-      await api.post('/customers', {
-        companyName: cCompany,
-        contactPerson: cContact,
-        phone: cPhone,
-        email: cEmail || null,
-        city: cCity,
-        country: cCountry,
-        tin: cTin || null,
-      });
-      setNewCustOpen(false);
-      setCCompany('');
-      setCContact('');
-      setSuccess('Customer account registered.');
-      await loadAll();
+      const payload = {
+        companyName: cCompany.trim(),
+        contactPerson: cContact.trim() || null,
+        phone: cPhone.trim() || null,
+        email: cEmail.trim() || null,
+        address: cAddress.trim() || null,
+        city: cCity.trim() || null,
+        country: cCountry.trim() || 'Uganda',
+        tin: cTin.trim() || null,
+        billingCurrency: cCurrency,
+        paymentTermsDays: Number(cTerms || 14),
+        notes: cNotes.trim() || null,
+      };
+      if (editingCustomer) {
+        await api.put(`/customers/${editingCustomer.id}`, payload);
+        setSuccess(`Customer "${payload.companyName}" updated.`);
+      } else {
+        await api.post('/customers', payload);
+        setSuccess(`Customer "${payload.companyName}" registered.`);
+      }
+      setFormOpen(false);
+      await loadCustomers(search);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Unable to create customer.');
+      setFormError(err instanceof ApiError ? err.message : 'Unable to save customer.');
+    } finally {
+      setSaving(false);
     }
   };
 
-  const handleCreateQuote = async (e: FormEvent) => {
-    e.preventDefault();
-    setError(null);
+  const openCustomerDetail = async (custId: string) => {
+    setDetailOpen(true);
+    setDetailLoading(true);
+    setDetailTab('shipments');
     try {
-      await api.post('/procurement/quotations', {
-        customerId: qCustId,
-        shipmentMode: qMode,
-        cargoScope: qScope,
-        originCity: qOrigin,
-        destCity: qDest,
-        cargoDescription: qCargo,
-        freightAmount: Number(qFreight) || 0,
-        customsHandling: Number(qCustoms) || 0,
-        handlingStorage: Number(qHandling) || 0,
-        currency: qCurrency,
-        exchangeRate: qCurrency === 'UGX' ? 1 : Number(qFx) || 1,
-      });
-      setNewQuoteOpen(false);
-      setQCargo('');
-      setSuccess('Customer freight quotation issued and sent.');
-      await loadAll();
+      const res = await api.get<CustomerDetailPayload>(`/customers/${custId}`);
+      setDetail(res);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Failed to issue quotation.');
+      setError(err instanceof ApiError ? err.message : 'Unable to load customer profile.');
+      setDetailOpen(false);
+    } finally {
+      setDetailLoading(false);
     }
   };
 
-  const handlePriceQuote = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!priceQuote) return;
-    setError(null);
-    try {
-      await api.patch(`/procurement/quotations/${priceQuote.id}`, {
-        freightAmount: Number(pqFreight) || 0,
-        customsHandling: Number(pqCustoms) || 0,
-        handlingStorage: Number(pqHandling) || 0,
-        currency: pqCurrency,
-        exchangeRate: pqCurrency === 'UGX' ? 1 : Number(pqFx) || 1,
-        status: 'SENT',
-      });
-      setPriceQuote(null);
-      setSuccess('Quotation priced and sent to Customer Portal.');
-      await loadAll();
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Failed to price quotation.');
-    }
-  };
-
-  const handleConvertQuote = async (qId: string) => {
-    setError(null);
-    try {
-      const sh = await api.post<{ id: string; trackingNumber: string }>(`/procurement/quotations/${qId}/convert`);
-      setSuccess(`Converted into live shipment ${sh.trackingNumber}.`);
-      navigate(`/shipments/${sh.id}`);
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Unable to convert quotation.');
-    }
-  };
-
-  const handleResolveTicket = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!resolveTicket) return;
-    setError(null);
-    try {
-      await api.patch(`/support/${resolveTicket.id}`, {
-        status: tkStatus,
-        resolutionNotes: tkNotes || null,
-      });
-      setResolveTicket(null);
-      setTkNotes('');
-      setSuccess(`Support ticket ${resolveTicket.ticketNumber} updated.`);
-      await loadAll();
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Unable to update ticket.');
-    }
-  };
-
-  const totalCustBalance = customers.reduce((s, c) => s + Number(c.outstandingUgx || 0), 0);
-  const pendingQuotes = quotations.filter((q) => ['REQUESTED', 'SENT'].includes(q.status)).length;
-  const convertedOrAccepted = quotations.filter((q) => ['ACCEPTED', 'CONVERTED'].includes(q.status)).length;
-  const quoteConversionPct = quotations.length > 0 ? Math.round((convertedOrAccepted / quotations.length) * 100) : 0;
-  const openTickets = tickets.filter((t) => t.status !== 'CLOSED').length;
+  const totalOutstandingUgx = customers.reduce((sum, c) => sum + Number(c.outstandingUgx || 0), 0);
 
   return (
-    <div className="space-y-4">
-      <PiloTabHero
-        title="Customers & Quotations"
-        subtitle="Shipper accounts, freight quotes & regional corridor rates"
-        primaryAction={
-          canEdit
-            ? tab === 'customers'
-              ? {
-                  title: 'Add New Customer',
-                  subtitle: `${customers.length} active shipper account(s)`,
-                  onClick: () => setNewCustOpen(true),
-                }
-              : {
-                  title: 'Issue Quotation',
-                  subtitle: `${pendingQuotes} active quote(s) · ${openTickets} open ticket(s)`,
-                  onClick: () => {
-                    setQCustId(customers[0]?.id || '');
-                    setNewQuoteOpen(true);
-                  },
-                }
-            : undefined
+    <div className="space-y-5">
+      <PageHeader
+        title="Customers"
+        subtitle={`${customers.length} registered shippers · Outstanding balances ${formatUgx(totalOutstandingUgx)}`}
+        action={
+          canEdit && (
+            <Button variant="accent" onClick={openCreateModal}>
+              <Plus size={15} />
+              <span>Add Customer</span>
+            </Button>
+          )
         }
-        leftMetric={{
-          value: formatUgx(totalCustBalance),
-          label: 'Open Customer Balances',
-          subtext: `${customers.length} active shippers`,
-        }}
-        rightMetric={{
-          value: `${quoteConversionPct}%`,
-          label: 'Quote Acceptance',
-          subtext: `${convertedOrAccepted} of ${quotations.length} accepted`,
-          progressPct: quoteConversionPct,
-        }}
-        tabs={[
-          { id: 'customers', label: 'Customers', icon: Users, badge: customers.length },
-          { id: 'quotations', label: 'Quotations', icon: FileText, badge: quotations.length },
-          { id: 'rates', label: 'Corridors & Rates', icon: MapPin, badge: rates.length },
-          { id: 'support', label: 'Support Inbox', icon: LifeBuoy, badge: tickets.length },
-        ]}
-        activeTab={tab}
-        onTabChange={(id) => setTab(id as typeof tab)}
       />
 
       <AlertBanner type="error" message={error} onClose={() => setError(null)} />
       <AlertBanner type="success" message={success} onClose={() => setSuccess(null)} />
 
-      {tab === 'customers' && (
-        <SectionCard
-          title="Customer Directory"
-          action={
-            canEdit && (
-              <Button size="sm" variant="secondary" onClick={() => setNewCustOpen(true)}>
-                <Plus size={13} /> Add Customer
-              </Button>
-            )
-          }
-          noPadding
-        >
-          {customers.length === 0 ? (
-            <EmptyState
-              title="No customers registered yet"
-              description="Add your first importer, exporter, or corporate shipper to issue quotes, book cargo, and generate invoices."
-              action={
-                canEdit && (
-                  <Button variant="accent" size="sm" onClick={() => setNewCustOpen(true)}>
-                    <Plus size={14} /> Add First Customer
-                  </Button>
-                )
-              }
-            />
-          ) : (
-            <>
-          <div className="md:hidden divide-y divide-slate-100">
-            {customers.map((c) => (
-              <div key={c.id} className="p-4 space-y-1.5 text-xs">
-                <div className="flex items-start justify-between gap-2">
-                  <p className="font-semibold text-sm text-[#0B1A2E]">{c.companyName}</p>
-                  <span className={`font-mono font-semibold ${c.outstandingUgx > 0 ? 'text-amber-700' : 'text-emerald-700'}`}>
-                    {formatUgx(c.outstandingUgx)}
-                  </span>
-                </div>
-                <p className="text-slate-700">
-                  {c.contactPerson} · <span className="font-mono">{c.phone}</span>
-                </p>
-                <p className="text-slate-500">
-                  {c.city}, {c.country} · <span className="font-mono">{c.shipmentCount} shipments</span>
-                </p>
-              </div>
-            ))}
-          </div>
-          <div className="hidden md:block overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="bg-slate-50 text-slate-500 border-b border-slate-200">
-                <tr>
-                  <th className="px-4 py-3 font-medium">Company</th>
-                  <th className="px-4 py-3 font-medium">Primary Contact</th>
-                  <th className="px-4 py-3 font-medium">Location &amp; TIN</th>
-                  <th className="px-4 py-3 font-medium text-right">Shipments</th>
-                  <th className="px-4 py-3 font-medium text-right">Open Balance (UGX)</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {customers.map((c) => (
-                  <tr key={c.id} className="hover:bg-slate-50">
-                    <td className="px-4 py-3 font-semibold text-sm text-slate-900">{c.companyName}</td>
-                    <td className="px-4 py-3 text-slate-700">
-                      {c.contactPerson} · <span className="font-mono">{c.phone}</span>
-                      {c.email && <p className="text-slate-500">{c.email}</p>}
-                    </td>
-                    <td className="px-4 py-3 text-slate-600">{c.city}, {c.country}{c.tin ? ` · TIN ${c.tin}` : ''}</td>
-                    <td className="px-4 py-3 text-right font-mono">{c.shipmentCount}</td>
-                    <td className={`px-4 py-3 text-right font-mono font-semibold ${c.outstandingUgx > 0 ? 'text-amber-700' : 'text-emerald-700'}`}>
-                      {formatUgx(c.outstandingUgx)}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-            </>
-          )}
-        </SectionCard>
-      )}
+      {/* Search Bar directly on canvas */}
+      <SearchBar
+        value={search}
+        onChange={setSearch}
+        placeholder="Search by customer code, company, contact, or phone..."
+        size="sm"
+        className="max-w-md"
+      />
 
-      {tab === 'quotations' && (
-        <SectionCard
-          title="Customer Freight Quotations"
-          subtitle="Price customer portal requests and convert accepted quotes directly into bookings"
-          action={
-            canEdit && (
-              <Button
-                size="sm"
-                variant="secondary"
-                onClick={() => {
-                  setQCustId(customers[0]?.id || '');
-                  setNewQuoteOpen(true);
-                }}
-              >
-                <Plus size={13} /> Issue Quote
-              </Button>
-            )
-          }
-          noPadding
-        >
-          {quotations.length === 0 ? (
-            <EmptyState
-              title="No freight quotations yet"
-              description={
-                customers.length > 0
-                  ? 'Prepare an itemized freight quote and convert accepted quotes into shipments with one click.'
-                  : 'Register your first customer first, then issue itemized freight quotes.'
-              }
-              action={
-                canEdit && (
-                  <Button
-                    variant="accent"
-                    size="sm"
-                    onClick={() => {
-                      if (customers.length === 0) {
-                        setNewCustOpen(true);
-                      } else {
-                        setQCustId(customers[0].id);
-                        setNewQuoteOpen(true);
-                      }
-                    }}
-                  >
-                    <Plus size={14} /> {customers.length === 0 ? 'Add Customer First' : 'Issue First Quote'}
-                  </Button>
-                )
-              }
-            />
-          ) : (
-            <>
-          <div className="md:hidden divide-y divide-slate-100">
-            {quotations.map((q) => {
-              const st = FINANCIAL_STATUS_META[q.status] || { label: q.status, tone: 'neutral' as const };
-              return (
-                <div key={q.id} className="p-4 space-y-2 text-xs">
-                  <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <p className="font-mono font-bold text-[#0B1A2E]">{q.quoteNumber}</p>
-                      <p className="font-semibold text-slate-800">{q.customerName}</p>
+      <SectionCard title="Customer Accounts" icon={Building2} noPadding>
+        {loading && customers.length === 0 ? (
+          <div className="p-8 text-center text-xs text-slate-500">Loading customer accounts...</div>
+        ) : customers.length === 0 ? (
+          <EmptyState
+            icon={Users}
+            title={search ? 'No matching customers' : 'No customers registered yet'}
+            description={
+              search
+                ? 'Try a different company name, customer code, email, or phone number.'
+                : 'Register your first shipper or consignee account before recording cargo bookings.'
+            }
+            action={
+              canEdit && !search ? (
+                <Button variant="accent" size="sm" onClick={openCreateModal}>
+                  <Plus size={14} /> Add First Customer
+                </Button>
+              ) : undefined
+            }
+          />
+        ) : (
+          <>
+            {/* Mobile Cards */}
+            <div className="md:hidden divide-y divide-slate-100">
+              {customers.map((c) => {
+                const initials = c.companyName
+                  .split(/\s+/)
+                  .slice(0, 2)
+                  .map((p) => p[0] || '')
+                  .join('')
+                  .toUpperCase() || 'C';
+                return (
+                <div key={c.id} className="p-3.5 space-y-1.5 text-xs">
+                  <div className="flex items-start justify-between gap-2.5">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span className="w-8 h-8 rounded-full bg-[#E6ECF4] text-[#0B1A2E] font-display font-bold text-[11px] flex items-center justify-center shrink-0">
+                        {initials}
+                      </span>
+                      <div className="min-w-0">
+                        <p className="font-semibold text-xs text-[#0B1A2E] truncate">{c.companyName}</p>
+                        <p className="font-mono text-[11px] text-slate-400 truncate">{c.customerCode || '—'} · {c.contactPerson || 'No contact'}</p>
+                      </div>
                     </div>
-                    <StatusText label={st.label} tone={st.tone} />
-                  </div>
-                  <p className="text-slate-600">{q.originCity} → {q.destCity} ({q.shipmentMode}) · {q.cargoDescription}</p>
-                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                    <span className="font-mono font-semibold text-[#0B1A2E]">
-                      {q.totalAmount > 0 ? formatMoney(q.totalAmount, q.currency) : 'Awaiting pricing'}
+                    <span className="font-mono font-bold text-[#0B1A2E] tabular-nums shrink-0">
+                      {formatUgx(c.outstandingUgx || 0)}
                     </span>
-                    <div className="flex items-center gap-1.5">
-                      {canEdit && q.status === 'REQUESTED' && (
-                        <Button
-                          size="sm"
-                          onClick={() => {
-                            setPriceQuote(q);
-                            setPqFreight(String(q.freightAmount || 6500000));
-                            setPqCustoms(String(q.customsHandling || 1200000));
-                            setPqHandling(String(q.handlingStorage || 400000));
-                            setPqCurrency(q.currency || 'UGX');
-                            setPqFx(String(q.exchangeRate || 1));
-                          }}
-                        >
-                          Price &amp; Send
-                        </Button>
-                      )}
-                      {canEdit && ['SENT', 'ACCEPTED'].includes(q.status) && (
-                        <Button size="sm" variant="secondary" onClick={() => handleConvertQuote(q.id)}>
-                          <ArrowRightLeft size={13} /> Book Shipment
+                  </div>
+                  <div className="flex items-center justify-between pt-0.5">
+                    <span className="text-slate-500 tabular-nums">
+                      {c.shipmentCount} shipments · {c.phone || '—'}
+                    </span>
+                    <div className="flex items-center gap-1">
+                      <Button size="sm" variant="secondary" onClick={() => openCustomerDetail(c.id)}>
+                        History
+                      </Button>
+                      {canEdit && (
+                        <Button size="sm" variant="ghost" onClick={() => openEditModal(c)}>
+                          <Edit3 size={13} />
                         </Button>
                       )}
                     </div>
                   </div>
                 </div>
-              );
-            })}
-          </div>
-          <div className="hidden md:block overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="bg-slate-50 text-slate-500 border-b border-slate-200">
-                <tr>
-                  <th className="px-4 py-3 font-medium">Quote Ref</th>
-                  <th className="px-4 py-3 font-medium">Customer &amp; Cargo</th>
-                  <th className="px-4 py-3 font-medium">Corridor / Mode</th>
-                  <th className="px-4 py-3 font-medium text-right">Total Quoted</th>
-                  <th className="px-4 py-3 font-medium">Status</th>
-                  <th className="px-4 py-3 font-medium text-right">Action</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {quotations.map((q) => {
-                  const st = FINANCIAL_STATUS_META[q.status] || { label: q.status, tone: 'neutral' as const };
-                  return (
-                    <tr key={q.id}>
-                      <td className="px-4 py-3 font-mono">
-                        <p className="font-semibold text-slate-900">{q.quoteNumber}</p>
-                        <p className="text-slate-500">{formatDate(q.createdAt)}</p>
+                );
+              })}
+            </div>
+
+            {/* Desktop Table */}
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-slate-100 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                  <tr>
+                    <th className="px-4 py-2.5">Customer</th>
+                    <th className="px-4 py-2.5">Contact</th>
+                    <th className="px-4 py-2.5">Location</th>
+                    <th className="px-4 py-2.5 text-right">Shipments</th>
+                    <th className="px-4 py-2.5 text-right">Outstanding</th>
+                    <th className="px-4 py-2.5 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {customers.map((c) => {
+                    const initials = c.companyName
+                      .split(/\s+/)
+                      .slice(0, 2)
+                      .map((p) => p[0] || '')
+                      .join('')
+                      .toUpperCase() || 'C';
+                    return (
+                    <tr key={c.id} className="hover:bg-[#F3F6FA]/60 transition-colors">
+                      <td className="px-4 py-2.5">
+                        <div className="flex items-center gap-2.5">
+                          <span className="w-8 h-8 rounded-full bg-[#E6ECF4] text-[#0B1A2E] font-display font-bold text-[11px] flex items-center justify-center shrink-0">
+                            {initials}
+                          </span>
+                          <div>
+                            <p className="font-semibold text-[#0B1A2E]">{c.companyName}</p>
+                            <p className="font-mono text-[11px] text-slate-400">{c.customerCode || '—'}</p>
+                          </div>
+                        </div>
                       </td>
-                      <td className="px-4 py-3">
-                        <p className="font-semibold text-slate-900">{q.customerName}</p>
-                        <p className="text-slate-600">{q.cargoDescription}</p>
+                      <td className="px-4 py-2.5">
+                        <p className="font-medium text-slate-800">{c.contactPerson || '—'}</p>
+                        <p className="text-slate-500 font-mono">{c.phone || c.email || '—'}</p>
                       </td>
-                      <td className="px-4 py-3">
-                        <p className="font-medium text-slate-800">{q.originCity} → {q.destCity}</p>
-                        <p className="font-mono text-slate-500">{q.shipmentMode} · {q.cargoScope}</p>
+                      <td className="px-4 py-2.5 text-slate-600">
+                        {[c.city, c.country].filter(Boolean).join(', ')}
                       </td>
-                      <td className="px-4 py-3 text-right font-mono font-semibold text-slate-900">
-                        {q.totalAmount > 0 ? formatMoney(q.totalAmount, q.currency) : 'Awaiting pricing'}
+                      <td className="px-4 py-2.5 text-right font-mono tabular-nums text-slate-700">
+                        {c.shipmentCount}
                       </td>
-                      <td className="px-4 py-3"><StatusText label={st.label} tone={st.tone} /></td>
-                      <td className="px-4 py-3 text-right">
-                        <div className="inline-flex items-center gap-1.5">
-                          {canEdit && q.status === 'REQUESTED' && (
-                            <Button
-                              size="sm"
-                              onClick={() => {
-                                setPriceQuote(q);
-                                setPqFreight(String(q.freightAmount || 6500000));
-                                setPqCustoms(String(q.customsHandling || 1200000));
-                                setPqHandling(String(q.handlingStorage || 400000));
-                                setPqCurrency(q.currency || 'UGX');
-                                setPqFx(String(q.exchangeRate || 1));
-                              }}
-                            >
-                              Price &amp; Send
-                            </Button>
-                          )}
-                          {canEdit && ['SENT', 'ACCEPTED'].includes(q.status) && (
-                            <Button size="sm" variant="secondary" onClick={() => handleConvertQuote(q.id)}>
-                              <ArrowRightLeft size={13} /> Book Shipment
+                      <td className="px-4 py-2.5 text-right font-mono tabular-nums">
+                        <span className={Number(c.outstandingUgx) > 0 ? 'font-bold text-amber-700' : 'text-slate-500'}>
+                          {formatUgx(c.outstandingUgx || 0)}
+                        </span>
+                      </td>
+                      <td className="px-4 py-2.5 text-right">
+                        <div className="inline-flex items-center gap-1">
+                          <Button size="sm" variant="secondary" onClick={() => openCustomerDetail(c.id)}>
+                            <Eye size={13} /> History
+                          </Button>
+                          {canEdit && (
+                            <Button size="sm" variant="ghost" onClick={() => openEditModal(c)}>
+                              <Edit3 size={13} />
                             </Button>
                           )}
                         </div>
                       </td>
                     </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </>
+        )}
+      </SectionCard>
+
+      {/* Add / Edit Customer Modal */}
+      <Modal
+        open={formOpen}
+        onClose={() => setFormOpen(false)}
+        title={editingCustomer ? `Edit ${editingCustomer.companyName}` : 'Add Customer'}
+        wide
+      >
+        <form onSubmit={handleSaveCustomer} className="space-y-3.5">
+          <AlertBanner type="error" message={formError} onClose={() => setFormError(null)} />
+          <div className="grid sm:grid-cols-2 gap-3">
+            <FormField label="Company / Customer Name" required>
+              <input
+                className="bcl-input"
+                value={cCompany}
+                onChange={(e) => setCCompany(e.target.value)}
+                placeholder="e.g. Nile Traders Uganda Ltd"
+                required
+              />
+            </FormField>
+            <FormField label="Contact Person">
+              <input
+                className="bcl-input"
+                value={cContact}
+                onChange={(e) => setCContact(e.target.value)}
+                placeholder="Primary contact name"
+              />
+            </FormField>
+            <FormField label="Phone">
+              <input
+                className="bcl-input font-mono"
+                value={cPhone}
+                onChange={(e) => setCPhone(e.target.value)}
+                placeholder="+256 772 000 000"
+              />
+            </FormField>
+            <FormField label="Email Address">
+              <input
+                type="email"
+                className="bcl-input"
+                value={cEmail}
+                onChange={(e) => setCEmail(e.target.value)}
+                placeholder="logistics@company.com"
+              />
+            </FormField>
+            <FormField label="City">
+              <input
+                className="bcl-input"
+                value={cCity}
+                onChange={(e) => setCCity(e.target.value)}
+                placeholder="Kampala"
+              />
+            </FormField>
+            <FormField label="Country">
+              <input
+                className="bcl-input"
+                value={cCountry}
+                onChange={(e) => setCCountry(e.target.value)}
+                placeholder="Uganda"
+              />
+            </FormField>
+            <FormField label="Physical / Billing Address">
+              <input
+                className="bcl-input"
+                value={cAddress}
+                onChange={(e) => setCAddress(e.target.value)}
+                placeholder="Street / Plot / Industrial Area"
+              />
+            </FormField>
+            <FormField label="TIN / Tax ID">
+              <input
+                className="bcl-input font-mono"
+                value={cTin}
+                onChange={(e) => setCTin(e.target.value)}
+                placeholder="100XXXXXXX"
+              />
+            </FormField>
+            <FormField label="Billing Currency">
+              <select className="bcl-input" value={cCurrency} onChange={(e) => setCCurrency(e.target.value)}>
+                {CURRENCIES.map((cur) => (
+                  <option key={cur} value={cur}>{cur}</option>
+                ))}
+              </select>
+            </FormField>
+            <FormField label="Payment Terms (Days)">
+              <input
+                type="number"
+                min={0}
+                max={180}
+                className="bcl-input font-mono"
+                value={cTerms}
+                onChange={(e) => setCTerms(e.target.value)}
+              />
+            </FormField>
           </div>
-            </>
-          )}
-        </SectionCard>
-      )}
+          <FormField label="Account Notes">
+            <textarea
+              rows={2}
+              className="bcl-input"
+              value={cNotes}
+              onChange={(e) => setCNotes(e.target.value)}
+              placeholder="Delivery preferences, billing contacts, or instructions..."
+            />
+          </FormField>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="secondary" onClick={() => setFormOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="accent" disabled={saving}>
+              {saving ? 'Saving...' : editingCustomer ? 'Update Customer' : 'Register Customer'}
+            </Button>
+          </div>
+        </form>
+      </Modal>
 
-      {tab === 'rates' && (
-        <div className="grid lg:grid-cols-2 gap-6">
-          <SectionCard title="International & Regional Corridors" noPadding>
-            <div className="md:hidden divide-y divide-slate-100">
-              {routes.map((r) => (
-                <div key={r.id} className="p-4 space-y-1 text-xs">
-                  <div className="flex items-start justify-between gap-2">
-                    <span className="font-semibold text-slate-900">{r.name}</span>
-                    <span className="font-mono font-semibold text-[#0B1A2E] shrink-0">{r.defaultMode}</span>
-                  </div>
-                  <p className="text-slate-600">{r.borderPost || 'Direct'}{r.distanceKm ? ` · ${r.distanceKm} km` : ''}</p>
-                </div>
-              ))}
+      {/* Customer Detail & History Modal */}
+      <Modal
+        open={detailOpen}
+        onClose={() => setDetailOpen(false)}
+        title={detail ? `${detail.customer.companyName}` : 'Customer Profile'}
+        wide
+      >
+        {detailLoading || !detail ? (
+          <div className="py-10 text-center text-xs text-slate-500">Loading customer history...</div>
+        ) : (
+          <div className="space-y-4">
+            <div className="pb-3.5 border-b border-slate-100 grid sm:grid-cols-2 lg:grid-cols-3 gap-2.5 text-xs">
+              <div>
+                <span className="text-slate-400 block">Customer Code</span>
+                <span className="font-mono font-bold text-[#0B1A2E]">{detail.customer.customerCode || '—'}</span>
+              </div>
+              <div>
+                <span className="text-slate-400 block">Primary Contact</span>
+                <span className="font-medium text-slate-800">{detail.customer.contactPerson || '—'}</span>
+              </div>
+              <div>
+                <span className="text-slate-400 block">Phone &amp; Email</span>
+                <span className="text-slate-800">
+                  {detail.customer.phone || '—'} {detail.customer.email ? `· ${detail.customer.email}` : ''}
+                </span>
+              </div>
+              <div>
+                <span className="text-slate-400 block">Location</span>
+                <span className="text-slate-800">
+                  {[detail.customer.address, detail.customer.city, detail.customer.country].filter(Boolean).join(', ')}
+                </span>
+              </div>
+              <div>
+                <span className="text-slate-400 block">TIN &amp; Currency</span>
+                <span className="font-mono text-slate-800">
+                  {detail.customer.tin || 'No TIN'} · {detail.customer.billingCurrency}
+                </span>
+              </div>
+              <div>
+                <span className="text-slate-400 block">Payment Terms</span>
+                <span className="text-slate-800">{detail.customer.paymentTermsDays ?? 14} days</span>
+              </div>
             </div>
-            <div className="hidden md:block overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="bg-slate-50 text-slate-500 border-b border-slate-200">
-                  <tr>
-                    <th className="px-4 py-2.5">Corridor</th>
-                    <th className="px-4 py-2.5">Mode</th>
-                    <th className="px-4 py-2.5">Border / Distance</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {routes.map((r) => (
-                    <tr key={r.id}>
-                      <td className="px-4 py-2.5 font-semibold text-slate-900">{r.name}</td>
-                      <td className="px-4 py-2.5 font-mono text-slate-700">{r.defaultMode}</td>
-                      <td className="px-4 py-2.5 text-slate-600">{r.borderPost || 'Direct'}{r.distanceKm ? ` · ${r.distanceKm} km` : ''}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </SectionCard>
 
-          <SectionCard title="Standard Freight Rate Cards" noPadding>
-            <div className="md:hidden divide-y divide-slate-100">
-              {rates.map((rt) => (
-                <div key={rt.id} className="p-4 space-y-1 text-xs">
-                  <div className="flex items-start justify-between gap-2">
-                    <span className="font-semibold text-slate-900">{rt.routeName || 'General'}</span>
-                    <span className="font-mono font-semibold text-[#0B1A2E] shrink-0">{formatMoney(rt.rateAmount, rt.currency)}</span>
-                  </div>
-                  <p className="text-slate-500">
-                    {rt.transportMode} · {rt.vehicleType || 'Standard'}
-                    {rt.pricingModel ? ` · ${rt.pricingModel}` : ''}
-                  </p>
-                </div>
-              ))}
-            </div>
-            <div className="hidden md:block overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="bg-slate-50 text-slate-500 border-b border-slate-200">
-                  <tr>
-                    <th className="px-4 py-2.5">Corridor &amp; Mode</th>
-                    <th className="px-4 py-2.5">Equipment</th>
-                    <th className="px-4 py-2.5 text-right">Reference Rate</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {rates.map((rt) => (
-                    <tr key={rt.id}>
-                      <td className="px-4 py-2.5">
-                        <p className="font-semibold text-slate-900">{rt.routeName || 'General'}</p>
-                        <p className="text-slate-500">{rt.transportMode}{rt.pricingModel ? ` · ${rt.pricingModel}` : ''}{rt.notes ? ` · ${rt.notes}` : ''}</p>
-                      </td>
-                      <td className="px-4 py-2.5 font-mono text-slate-700">{rt.vehicleType || 'Standard'}</td>
-                      <td className="px-4 py-2.5 text-right font-mono font-semibold text-slate-900">
-                        {formatMoney(rt.rateAmount, rt.currency)}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </SectionCard>
-        </div>
-      )}
+            <TabBar
+              activeId={detailTab}
+              onChange={setDetailTab}
+              tabs={[
+                { id: 'shipments', label: 'Shipments', icon: Package, count: detail.shipments.length },
+                { id: 'quotations', label: 'Quotations', icon: FileText, count: detail.quotations.length },
+                { id: 'invoices', label: 'Invoices', icon: Receipt, count: detail.invoices.length },
+              ]}
+            />
 
-      {tab === 'support' && (
-        <SectionCard title="Customer Support & Complaints Tickets" noPadding>
-          <div className="divide-y divide-slate-100">
-            {tickets.length === 0 ? (
-              <p className="p-8 text-center text-xs text-slate-500">No customer inquiries or complaints open.</p>
-            ) : (
-              tickets.map((tk) => {
-                const st = FINANCIAL_STATUS_META[tk.status] || { label: tk.status, tone: 'neutral' as const };
-                return (
-                  <div key={tk.id} className="p-4 flex flex-wrap items-start justify-between gap-3 text-xs">
-                    <div className="space-y-1 max-w-2xl">
-                      <p className="font-semibold text-slate-900 flex items-center gap-2">
-                        <MessageSquare size={14} className="text-[#0B1A2E]" />
-                        <span className="font-mono">{tk.ticketNumber}</span> · {tk.subject}
-                      </p>
-                      <p className="text-slate-500">
-                        {tk.customerName} · {tk.category}{tk.trackingNumber ? ` · ${tk.trackingNumber}` : ''} · {formatDate(tk.createdAt)}
-                      </p>
-                      <p className="text-slate-700">{tk.message}</p>
-                      {tk.resolutionNotes && <p className="text-emerald-800 bg-emerald-50 px-2.5 py-1.5 rounded">Resolution: {tk.resolutionNotes}</p>}
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <StatusText label={st.label} tone={st.tone} />
-                      {canEdit && tk.status !== 'CLOSED' && (
-                        <Button size="sm" variant="secondary" onClick={() => { setResolveTicket(tk); setTkStatus('RESOLVED'); setTkNotes(tk.resolutionNotes || ''); }}>
-                          Respond
-                        </Button>
-                      )}
-                    </div>
-                  </div>
-                );
-              })
+            {detailTab === 'shipments' && (
+              <div className="max-h-72 overflow-y-auto divide-y divide-slate-100 border border-black/[0.06] rounded-xl">
+                {detail.shipments.length === 0 ? (
+                  <EmptyState icon={Building2} title="No shipments yet" description="Bookings created for this customer will appear here." />
+                ) : (
+                  detail.shipments.map((s) => {
+                    const meta = SHIPMENT_STATUS_META[s.status] || { label: s.status, tone: 'neutral' as const };
+                    return (
+                      <Link
+                        key={s.id}
+                        to={`/shipments/${s.id}`}
+                        onClick={() => setDetailOpen(false)}
+                        className="flex items-center justify-between gap-3 px-4 py-3 hover:bg-slate-50 text-xs"
+                      >
+                        <div>
+                          <p className="font-mono font-bold text-[#0B1A2E]">
+                            {s.trackingNumber} <span className="font-normal text-slate-500">({s.shipmentNumber})</span>
+                          </p>
+                          <p className="text-slate-600 mt-0.5">
+                            {s.originCity} → {s.destCity} · {s.cargoDescription}
+                          </p>
+                        </div>
+                        <div className="text-right shrink-0 space-y-1">
+                          <StatusText label={meta.label} tone={meta.tone} />
+                          <p className="font-mono text-[11px] text-slate-400">{formatDate(s.bookingDate)}</p>
+                        </div>
+                      </Link>
+                    );
+                  })
+                )}
+              </div>
+            )}
+
+            {detailTab === 'quotations' && (
+              <div className="max-h-72 overflow-y-auto divide-y divide-slate-100 border border-black/[0.06] rounded-xl">
+                {detail.quotations.length === 0 ? (
+                  <EmptyState title="No quotations yet" description="Quotations issued for this customer will appear here." />
+                ) : (
+                  detail.quotations.map((q) => {
+                    const meta = FINANCIAL_STATUS_META[q.status] || { label: q.status, tone: 'neutral' as const };
+                    return (
+                      <div key={q.id} className="flex items-center justify-between gap-3 px-4 py-3 text-xs">
+                        <div>
+                          <p className="font-mono font-bold text-[#0B1A2E]">{q.quoteNumber}</p>
+                          <p className="text-slate-600 mt-0.5">
+                            {q.originCity} → {q.destCity} · {q.cargoDescription}
+                          </p>
+                        </div>
+                        <div className="text-right shrink-0 space-y-1">
+                          <p className="font-mono font-semibold text-[#0B1A2E]">{formatMoney(q.totalAmount, q.currency)}</p>
+                          <StatusText label={meta.label} tone={meta.tone} />
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            )}
+
+            {detailTab === 'invoices' && (
+              <div className="max-h-72 overflow-y-auto divide-y divide-slate-100 border border-black/[0.06] rounded-xl">
+                {detail.invoices.length === 0 ? (
+                  <EmptyState title="No invoices yet" description="Customer invoices will appear here once issued." />
+                ) : (
+                  detail.invoices.map((inv) => {
+                    const meta = FINANCIAL_STATUS_META[inv.status] || { label: inv.status, tone: 'neutral' as const };
+                    return (
+                      <div key={inv.id} className="flex items-center justify-between gap-3 px-4 py-3 text-xs">
+                        <div>
+                          <p className="font-mono font-bold text-[#0B1A2E]">{inv.invoiceNumber}</p>
+                          <p className="text-slate-500">
+                            {inv.trackingNumber ? `Shipment ${inv.trackingNumber} · ` : ''}
+                            Issued {formatDate(inv.invoiceDate)}
+                          </p>
+                        </div>
+                        <div className="text-right shrink-0 space-y-1">
+                          <p className="font-mono font-semibold text-[#0B1A2E]">
+                            {formatMoney(inv.totalAmount, inv.currency)}
+                            {inv.balanceDue > 0 ? ` (Due: ${formatMoney(inv.balanceDue, inv.currency)})` : ''}
+                          </p>
+                          <StatusText label={meta.label} tone={meta.tone} />
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
             )}
           </div>
-        </SectionCard>
-      )}
-
-      {/* New Customer Modal */}
-      <Modal open={newCustOpen} onClose={() => setNewCustOpen(false)} title="Register Customer Account">
-        <form onSubmit={handleCreateCustomer} className="space-y-4">
-          <FormField label="Company Name" required>
-            <input className="bcl-input" value={cCompany} onChange={(e) => setCCompany(e.target.value)} required />
-          </FormField>
-          <div className="grid sm:grid-cols-2 gap-3">
-            <FormField label="Contact Person" required>
-              <input className="bcl-input" value={cContact} onChange={(e) => setCContact(e.target.value)} required />
-            </FormField>
-            <FormField label="Phone" required>
-              <input className="bcl-input font-mono" value={cPhone} onChange={(e) => setCPhone(e.target.value)} required />
-            </FormField>
-          </div>
-          <div className="grid sm:grid-cols-3 gap-3">
-            <FormField label="Email"><input type="email" className="bcl-input" value={cEmail} onChange={(e) => setCEmail(e.target.value)} /></FormField>
-            <FormField label="City"><input className="bcl-input" value={cCity} onChange={(e) => setCCity(e.target.value)} /></FormField>
-            <FormField label="Country"><input className="bcl-input" value={cCountry} onChange={(e) => setCCountry(e.target.value)} /></FormField>
-          </div>
-          <FormField label="TIN (Optional)"><input className="bcl-input font-mono" value={cTin} onChange={(e) => setCTin(e.target.value)} /></FormField>
-          <div className="flex justify-end gap-2">
-            <Button type="button" variant="secondary" onClick={() => setNewCustOpen(false)}>Cancel</Button>
-            <Button type="submit">Save Customer</Button>
-          </div>
-        </form>
-      </Modal>
-
-      {/* New Quotation Modal */}
-      <Modal open={newQuoteOpen} onClose={() => setNewQuoteOpen(false)} title="Issue Freight Quotation">
-        <form onSubmit={handleCreateQuote} className="space-y-4">
-          <FormField label="Customer" required>
-            <select className="bcl-input" value={qCustId} onChange={(e) => setQCustId(e.target.value)} required>
-              {customers.map((c) => <option key={c.id} value={c.id}>{c.companyName}</option>)}
-            </select>
-          </FormField>
-          <div className="grid sm:grid-cols-2 gap-3">
-            <FormField label="Mode">
-              <select className="bcl-input" value={qMode} onChange={(e) => setQMode(e.target.value)}>
-                {SHIPMENT_MODES.map((m) => <option key={m} value={m}>{m}</option>)}
-              </select>
-            </FormField>
-            <FormField label="Scope">
-              <select className="bcl-input" value={qScope} onChange={(e) => setQScope(e.target.value)}>
-                {CARGO_SCOPES.map((sc) => <option key={sc} value={sc}>{sc}</option>)}
-              </select>
-            </FormField>
-          </div>
-          <div className="grid sm:grid-cols-2 gap-3">
-            <FormField label="Origin City" required><input className="bcl-input" value={qOrigin} onChange={(e) => setQOrigin(e.target.value)} required /></FormField>
-            <FormField label="Destination City" required><input className="bcl-input" value={qDest} onChange={(e) => setQDest(e.target.value)} required /></FormField>
-          </div>
-          <FormField label="Cargo Description" required>
-            <input className="bcl-input" value={qCargo} onChange={(e) => setQCargo(e.target.value)} required />
-          </FormField>
-          <div className="grid sm:grid-cols-3 gap-3">
-            <FormField label="Freight Charge"><input type="number" className="bcl-input font-mono" value={qFreight} onChange={(e) => setQFreight(e.target.value)} /></FormField>
-            <FormField label="Customs Handling"><input type="number" className="bcl-input font-mono" value={qCustoms} onChange={(e) => setQCustoms(e.target.value)} /></FormField>
-            <FormField label="Storage / Handling"><input type="number" className="bcl-input font-mono" value={qHandling} onChange={(e) => setQHandling(e.target.value)} /></FormField>
-          </div>
-          <div className="grid sm:grid-cols-2 gap-3">
-            <FormField label="Currency">
-              <select className="bcl-input" value={qCurrency} onChange={(e) => setQCurrency(e.target.value)}>
-                {CURRENCIES.map((c) => <option key={c} value={c}>{c}</option>)}
-              </select>
-            </FormField>
-            <FormField label="FX Rate to UGX">
-              <input type="number" step="0.01" className="bcl-input font-mono" disabled={qCurrency === 'UGX'} value={qCurrency === 'UGX' ? '1' : qFx} onChange={(e) => setQFx(e.target.value)} />
-            </FormField>
-          </div>
-          <div className="flex justify-end gap-2">
-            <Button type="button" variant="secondary" onClick={() => setNewQuoteOpen(false)}>Cancel</Button>
-            <Button type="submit">Send Quotation</Button>
-          </div>
-        </form>
-      </Modal>
-
-      {/* Price Customer Request Modal */}
-      <Modal open={Boolean(priceQuote)} onClose={() => setPriceQuote(null)} title={`Price Quotation Request · ${priceQuote?.quoteNumber || ''}`}>
-        <form onSubmit={handlePriceQuote} className="space-y-4">
-          <div className="grid sm:grid-cols-3 gap-3">
-            <FormField label="Freight Charge"><input type="number" className="bcl-input font-mono" value={pqFreight} onChange={(e) => setPqFreight(e.target.value)} /></FormField>
-            <FormField label="Customs Handling"><input type="number" className="bcl-input font-mono" value={pqCustoms} onChange={(e) => setPqCustoms(e.target.value)} /></FormField>
-            <FormField label="Storage / Handling"><input type="number" className="bcl-input font-mono" value={pqHandling} onChange={(e) => setPqHandling(e.target.value)} /></FormField>
-          </div>
-          <div className="grid sm:grid-cols-2 gap-3">
-            <FormField label="Currency">
-              <select className="bcl-input" value={pqCurrency} onChange={(e) => setPqCurrency(e.target.value)}>
-                {CURRENCIES.map((c) => <option key={c} value={c}>{c}</option>)}
-              </select>
-            </FormField>
-            <FormField label="FX Rate to UGX">
-              <input type="number" step="0.01" className="bcl-input font-mono" disabled={pqCurrency === 'UGX'} value={pqCurrency === 'UGX' ? '1' : pqFx} onChange={(e) => setPqFx(e.target.value)} />
-            </FormField>
-          </div>
-          <div className="flex justify-end gap-2">
-            <Button type="button" variant="secondary" onClick={() => setPriceQuote(null)}>Cancel</Button>
-            <Button type="submit">Send Priced Quote to Customer</Button>
-          </div>
-        </form>
-      </Modal>
-
-      {/* Respond to Support Ticket Modal */}
-      <Modal open={Boolean(resolveTicket)} onClose={() => setResolveTicket(null)} title={`Support Ticket · ${resolveTicket?.ticketNumber || ''}`}>
-        <form onSubmit={handleResolveTicket} className="space-y-4">
-          <FormField label="Status">
-            <select className="bcl-input" value={tkStatus} onChange={(e) => setTkStatus(e.target.value)}>
-              <option value="IN_PROGRESS">IN PROGRESS</option>
-              <option value="RESOLVED">RESOLVED</option>
-              <option value="CLOSED">CLOSED</option>
-            </select>
-          </FormField>
-          <FormField label="Response / Resolution Notes" required>
-            <textarea className="bcl-input min-h-[90px]" value={tkNotes} onChange={(e) => setTkNotes(e.target.value)} required />
-          </FormField>
-          <div className="flex justify-end gap-2">
-            <Button type="button" variant="secondary" onClick={() => setResolveTicket(null)}>Cancel</Button>
-            <Button type="submit">Update Ticket</Button>
-          </div>
-        </form>
+        )}
       </Modal>
     </div>
   );
