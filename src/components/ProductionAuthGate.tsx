@@ -208,6 +208,10 @@ export function ProductionAuthGate() {
             </FormField>
           )}
 
+          {!needsSetup && mode === 'login' && (
+            <p className="rounded-xl border border-slate-100 bg-[#F3F6FA] p-3 text-xs leading-relaxed text-slate-600">Use your own Bainz account. Staff and logistics partners receive their login details from a Bainz administrator. Customers can create a customer portal account using the registration link below. Demo and shared administrator accounts are no longer available.</p>
+          )}
+
           <FormField label="Email Address" required>
             <input type="email" className="bcl-input" value={email} onChange={(e) => setEmail(e.target.value)} required />
           </FormField>
