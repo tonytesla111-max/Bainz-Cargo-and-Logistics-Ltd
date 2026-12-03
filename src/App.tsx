@@ -41,18 +41,6 @@ function StartupScreen() {
   );
 }
 
-function PublicWorkspaceUnavailable() {
-  return (
-    <main className="min-h-screen bg-[#F3F6FA] flex items-center justify-center p-6 text-center">
-      <div className="max-w-md space-y-3">
-        <h1 className="text-lg font-bold text-[#0B1A2E]">Workspace unavailable</h1>
-        <p className="text-sm text-slate-600">The shared workspace could not be opened. Check the server connection and try again.</p>
-        <button type="button" onClick={() => window.location.reload()} className="rounded-xl bg-[#0B1A2E] px-4 py-2 text-sm font-semibold text-white">Retry</button>
-      </div>
-    </main>
-  );
-}
-
 function RoleGuard({ roles, children, useInternalShell = true }: { roles: UserRole[]; children: ReactNode; useInternalShell?: boolean }) {
   const { user, loading, getHomePath } = useAuth();
 
