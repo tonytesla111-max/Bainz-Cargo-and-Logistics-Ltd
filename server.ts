@@ -40,6 +40,22 @@ export async function createApp(options: { attachVite?: boolean } = {}) {
   if (!hydration.ok) {
     console.error('[supabase] Startup restore was incomplete:', hydration.errors);
   }
+  // Retire legacy preview/demo users and revoke their sessions only after
+  // the Supabase restore has completed, so an incomplete restore is never
+  // followed by a full-table sync from a partial local database.
+  const retiredDemoUsers = db.prepare(`
+    UPDATE users
+    SET isActive = 0, tokenVersion = tokenVersion + 1, updatedAt = datetime('now')
+    WHERE password LIKE '!workspace-%' AND isActive = 1
+  `).run();
+  if (retiredDemoUsers.changes > 0) {
+    if (hydration.ok) {
+      await syncAllSqliteToSupabase(db);
+    } else {
+      console.warn('[auth] Demo users were retired locally; Supabase sync skipped because startup restore was incomplete.');
+    }
+    console.info(`[auth] Retired ${retiredDemoUsers.changes} legacy demo account(s).`);
+  }
   if (config.providers.supabaseStorageConfigured) {
     void ensureSupabaseBuckets();
   }

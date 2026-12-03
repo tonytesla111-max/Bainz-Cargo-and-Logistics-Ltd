@@ -199,7 +199,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [branding, setBranding] = useState<BrandingInfo>(DEFAULT_BRANDING);
   const [providers, setProviders] = useState<ProviderStatus>(DEFAULT_PROVIDERS);
   const [supabaseConfig, setSupabaseConfig] = useState<SupabaseClientConfig>(DEFAULT_SUPABASE_CONFIG);
-  const [allowDemoWorkspaces, setAllowDemoWorkspaces] = useState(true);
+  const [allowDemoWorkspaces, setAllowDemoWorkspaces] = useState(false);
   const [needsSetup, setNeedsSetup] = useState(false);
   const [loading, setLoading] = useState(true);
 
@@ -229,9 +229,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const refreshSession = useCallback(async () => {
     try {
-      // Runtime configuration is helpful but must never block authentication.
-      // In particular, a slow Supabase/config lookup must not prevent the
-      // public shared-session endpoint from being attempted.
+      // Load account configuration and the current authenticated session independently.
       const [statusResult, sessionResult] = await Promise.all([
         api.get<{
           needsSetup?: boolean;
@@ -277,15 +275,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             return;
           }
         } catch {
-          // Continue to the shared workspace fallback.
+          // No shared/demo workspace fallback: unauthenticated visitors must sign in.
         }
       }
 
-      // This request is deliberately independent of /auth/status so a
-      // configuration/Supabase status failure cannot strand the visitor.
-      const publicSession = await api.post<{ token: string; user: AuthUser }>('/auth/public-session');
-      setStoredToken(publicSession.token);
-      setUser(publicSession.user);
+      // No public demo account is created or signed in automatically.
+      setUser(null);
       setWorkspaces([]);
     } catch {
       setUser(null);

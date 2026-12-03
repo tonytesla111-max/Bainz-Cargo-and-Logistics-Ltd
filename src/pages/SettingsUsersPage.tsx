@@ -41,6 +41,7 @@ interface UserRow {
   isActive: number;
   customerName?: string | null;
   transporterName?: string | null;
+  clearingAgentName?: string | null;
   driverProfileName?: string | null;
 }
 
@@ -77,9 +78,22 @@ const CORE_ROLES: UserRole[] = [
   'MANAGEMENT',
   'OPERATIONS',
   'FINANCE',
+  'CLEARING_AGENT',
+  'TRANSPORTER_ADMIN',
   'DRIVER',
   'CUSTOMER',
 ];
+
+const ROLE_GUIDANCE: Record<UserRole, string> = {
+  SUPER_ADMIN: 'Full control of the company workspace, security, settings, users, and every logistics module. Assign this only to the system owner.',
+  MANAGEMENT: 'Oversees daily performance, approves operational decisions, monitors shipments, partners, reports, and team activity.',
+  OPERATIONS: 'Creates and coordinates shipments, customers, transport assignments, route progress, documents, and delivery follow-up.',
+  FINANCE: 'Manages quotations, customer invoices, supplier invoices, expenses, receipts, payment allocation, and financial reports.',
+  CLEARING_AGENT: 'External customs partner account. Can access only its linked clearing agency cases, customs documents, duties, and release updates.',
+  TRANSPORTER_ADMIN: 'External transport-company account. Manages its linked fleet, drivers, compliance documents, assigned trips, quotations, and supplier invoices.',
+  DRIVER: 'Mobile trip account linked to one registered driver profile. Views assigned trips, records checkpoints, uploads delivery evidence, and captures proof of delivery.',
+  CUSTOMER: 'Customer portal account linked to one customer organisation. Requests quotations, books and tracks shipments, views documents and invoices, and contacts operations.',
+};
 
 export function SettingsUsersPage() {
   const { user, branding, hasRole, providers, supabaseConfig, allowDemoWorkspaces, logout, refreshSession } = useAuth();
@@ -97,6 +111,8 @@ export function SettingsUsersPage() {
   const [users, setUsers] = useState<UserRow[]>([]);
   const [customers, setCustomers] = useState<RefOption[]>([]);
   const [drivers, setDrivers] = useState<RefOption[]>([]);
+  const [transporters, setTransporters] = useState<RefOption[]>([]);
+  const [clearingAgents, setClearingAgents] = useState<RefOption[]>([]);
 
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
@@ -131,6 +147,8 @@ export function SettingsUsersPage() {
   const [uPass, setUPass] = useState('');
   const [uCustomerId, setUCustomerId] = useState('');
   const [uDriverId, setUDriverId] = useState('');
+  const [uTransporterId, setUTransporterId] = useState('');
+  const [uClearingAgentId, setUClearingAgentId] = useState('');
 
   // Change password state
   const [curPw, setCurPw] = useState('');
@@ -202,14 +220,18 @@ export function SettingsUsersPage() {
       const stg = await api.get<CompanySettings>('/settings');
       setSettings(stg);
       if (canManageUsers) {
-        const [uRes, cRes, dRes] = await Promise.all([
+        const [uRes, cRes, dRes, tRes, aRes] = await Promise.all([
           api.get<{ data: UserRow[] }>('/users'),
           api.get<{ data: Array<{ id: string; companyName: string }> }>('/customers'),
           api.get<{ data: Array<{ id: string; name: string; transporterName: string }> }>('/drivers'),
+          api.get<{ data: Array<{ id: string; businessName: string }> }>('/transporters'),
+          api.get<{ data: Array<{ id: string; companyName: string }> }>('/clearing-agents'),
         ]);
         setUsers(uRes.data || []);
         setCustomers((cRes.data || []).map((x) => ({ id: x.id, label: x.companyName })));
         setDrivers((dRes.data || []).map((x) => ({ id: x.id, label: `${x.name} (${x.transporterName})` })));
+        setTransporters((tRes.data || []).map((x) => ({ id: x.id, label: x.businessName })));
+        setClearingAgents((aRes.data || []).map((x) => ({ id: x.id, label: x.companyName })));
       }
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Unable to load settings.');
@@ -336,11 +358,17 @@ export function SettingsUsersPage() {
         password: uPass,
         customerId: uRole === 'CUSTOMER' ? uCustomerId || null : null,
         driverId: uRole === 'DRIVER' ? uDriverId || null : null,
+        transporterId: uRole === 'TRANSPORTER_ADMIN' ? uTransporterId || null : null,
+        clearingAgentId: uRole === 'CLEARING_AGENT' ? uClearingAgentId || null : null,
       });
       setNewUserOpen(false);
       setUName('');
       setUEmail('');
       setUPass('');
+      setUCustomerId('');
+      setUDriverId('');
+      setUTransporterId('');
+      setUClearingAgentId('');
       setSuccess(`User created with role ${CORE_ROLE_LABELS[uRole] || ROLE_LABELS[uRole]}.`);
       await loadAll();
     } catch (err) {
@@ -567,6 +595,20 @@ export function SettingsUsersPage() {
       {/* TAB 3: TEAM & ROLES */}
       {activeTab === 'team' && canManageUsers && (
         <SectionCard title="Team & User Access" icon={Users} noPadding>
+          <div className="p-4 border-b border-slate-100 space-y-3">
+            <div>
+              <p className="text-sm font-semibold text-[#0B1A2E]">Choose the right account for each person</p>
+              <p className="text-xs text-slate-500 mt-1">Create one named account per staff member or partner contact. External accounts must be linked to the correct customer, transporter, driver, or clearing agency record so access stays restricted to that organisation's work.</p>
+            </div>
+            <div className="grid sm:grid-cols-2 gap-2">
+              {CORE_ROLES.map((role) => (
+                <div key={role} className="rounded-xl border border-slate-100 bg-[#F8FAFC] p-3">
+                  <p className="text-xs font-semibold text-[#0B1A2E]">{CORE_ROLE_LABELS[role] || ROLE_LABELS[role]}</p>
+                  <p className="text-[11px] leading-relaxed text-slate-600 mt-1">{ROLE_GUIDANCE[role]}</p>
+                </div>
+              ))}
+            </div>
+          </div>
           <div className="md:hidden divide-y divide-slate-100">
             {users.map((u) => (
               <div key={u.id} className="p-3.5 space-y-2 text-xs">
@@ -579,7 +621,7 @@ export function SettingsUsersPage() {
                 </div>
                 <p className="text-slate-600">
                   {CORE_ROLE_LABELS[u.role] || ROLE_LABELS[u.role] || u.role} ·{' '}
-                  {u.customerName || u.driverProfileName || 'Bainz Staff'}
+                  {u.customerName || u.transporterName || u.clearingAgentName || u.driverProfileName || 'Bainz Staff'}
                 </p>
                 <div className="flex justify-end">
                   <Button size="sm" variant="secondary" onClick={() => handleToggleUser(u)}>
@@ -611,7 +653,7 @@ export function SettingsUsersPage() {
                       {CORE_ROLE_LABELS[u.role] || ROLE_LABELS[u.role] || u.role}
                     </td>
                     <td className="px-4 py-2.5 text-slate-600">
-                      {u.customerName || u.driverProfileName || 'Bainz Staff'}
+                      {u.customerName || u.transporterName || u.clearingAgentName || u.driverProfileName || 'Bainz Staff'}
                     </td>
                     <td className="px-4 py-2.5">
                       <StatusText label={u.isActive ? 'Active' : 'Inactive'} tone={u.isActive ? 'success' : 'danger'} />
@@ -697,7 +739,7 @@ export function SettingsUsersPage() {
           <div className="grid sm:grid-cols-2 gap-3">
             <FormField label="Role" required>
               <select className="bcl-input" value={uRole} onChange={(e) => setURole(e.target.value as UserRole)}>
-                {CORE_ROLES.map((r) => (
+                {CORE_ROLES.filter((r) => r !== 'SUPER_ADMIN' || isSuperAdmin).map((r) => (
                   <option key={r} value={r}>{CORE_ROLE_LABELS[r] || ROLE_LABELS[r]}</option>
                 ))}
               </select>
@@ -710,6 +752,26 @@ export function SettingsUsersPage() {
               <select className="bcl-input" value={uCustomerId} onChange={(e) => setUCustomerId(e.target.value)} required>
                 <option value="">Select customer...</option>
                 {customers.map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}
+              </select>
+            </FormField>
+          )}
+          <div className="rounded-xl border border-[#FF6B00]/20 bg-[#FFF7ED] p-3 text-xs text-slate-700">
+            <span className="font-semibold text-[#0B1A2E]">{CORE_ROLE_LABELS[uRole] || ROLE_LABELS[uRole]}:</span> {ROLE_GUIDANCE[uRole]}
+          </div>
+
+          {uRole === 'TRANSPORTER_ADMIN' && (
+            <FormField label="Linked Transport Company" required>
+              <select className="bcl-input" value={uTransporterId} onChange={(e) => setUTransporterId(e.target.value)} required>
+                <option value="">Select transport company...</option>
+                {transporters.map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}
+              </select>
+            </FormField>
+          )}
+          {uRole === 'CLEARING_AGENT' && (
+            <FormField label="Linked Clearing Agency" required>
+              <select className="bcl-input" value={uClearingAgentId} onChange={(e) => setUClearingAgentId(e.target.value)} required>
+                <option value="">Select clearing agency...</option>
+                {clearingAgents.map((a) => <option key={a.id} value={a.id}>{a.label}</option>)}
               </select>
             </FormField>
           )}

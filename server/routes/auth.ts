@@ -316,53 +316,9 @@ router.post('/supabase-exchange', authLimiter, async (req: Request, res: Respons
   });
 });
 
-// POST /api/auth/public-session — enter the public shared workspace without a sign-in form.
-// WARNING: this deliberately grants public SUPER_ADMIN access to the shared workspace.
-router.post('/public-session', authLimiter, (req: Request, res: Response) => {
-  const email = 'public-demo@bainz-workspace.local';
-  let user = db.prepare('SELECT id FROM users WHERE email = ?').get(email) as { id: string } | undefined;
-
-  if (!user) {
-    const id = newId();
-    db.prepare(`
-      INSERT INTO users (id, name, email, password, role, isActive, mustChangePassword, tokenVersion)
-      VALUES (?, 'Public Demo Workspace', ?, '!workspace-public-demo', 'SUPER_ADMIN', 1, 0, 0)
-    `).run(id, email);
-    user = { id };
-  }
-
-  const profile = queryUserProfile(user.id);
-  if (!profile || !profile.isActive) {
-    res.status(503).json({ message: 'The public workspace is currently unavailable.' });
-    return;
-  }
-
-  const token = signToken({
-    sub: profile.id,
-    email: profile.email,
-    role: profile.role,
-    tokenVersion: profile.tokenVersion,
-  });
-  setAuthCookie(res, token);
-  res.json({
-    token,
-    user: {
-      id: profile.id,
-      name: profile.name,
-      email: profile.email,
-      role: profile.role,
-      phone: profile.phone,
-      customerId: profile.customerId,
-      customerName: profile.customerName,
-      transporterId: profile.transporterId,
-      transporterName: profile.transporterName,
-      transporterVerificationStatus: profile.transporterVerificationStatus,
-      driverId: profile.driverId,
-      clearingAgentId: profile.clearingAgentId,
-      clearingAgentName: profile.clearingAgentName,
-      mustChangePassword: false,
-    },
-  });
+// Public demo sign-in is intentionally retired. Never mint a shared privileged session.
+router.post('/public-session', authLimiter, (_req: Request, res: Response) => {
+  res.status(410).json({ message: 'Public demo accounts are disabled. Sign in with your own Bainz account.' });
 });
 
 // GET /api/auth/workspaces — Available role & partner workspaces for instant switching in preview/demo mode

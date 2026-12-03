@@ -137,6 +137,8 @@ export const CORE_ROLE_LABELS: Record<string, string> = {
   MANAGEMENT: 'Management',
   OPERATIONS: 'Operations',
   FINANCE: 'Finance',
+  CLEARING_AGENT: 'Clearing Agent',
+  TRANSPORTER_ADMIN: 'Transport Company Admin',
   DRIVER: 'Driver',
   CUSTOMER: 'Customer',
 };
