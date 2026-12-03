@@ -33,6 +33,7 @@ export function ProductionAuthGate() {
   const {
     branding,
     needsSetup: _needsSetup,
+    setupInitialAdmin,
     supabaseConfig,
     login,
     loginWithSupabase,
@@ -42,7 +43,7 @@ export function ProductionAuthGate() {
     sendPasswordReset,
     registerCustomer,
   } = useAuth();
-  // Public access must not be blocked while the first administrator is being arranged.
+  // Do not expose public first-admin bootstrap until the owner explicitly authorizes the admin identity.
   const needsSetup = false;
   const [mode, setMode] = useState<'login' | 'register' | 'magic' | 'reset'>('login');
   const [submitting, setSubmitting] = useState(false);
