@@ -42,45 +42,6 @@ function StartupScreen() {
 }
 
 
-function AccountWorkspaceNotice() {
-  const { user, logout } = useAuth();
-  return (
-    <Layout>
-      <main className="min-h-[70vh] flex items-center justify-center p-6">
-        <section className="w-full max-w-xl rounded-3xl border border-slate-200 bg-white p-8 shadow-sm">
-          <p className="text-xs font-bold uppercase tracking-wider text-orange-700">Account signed in</p>
-          <h1 className="mt-3 font-display text-3xl font-bold text-[#0B1A2E]">Welcome, {user?.name}</h1>
-          <p className="mt-2 text-sm text-slate-600">{user?.email}</p>
-          <p className="mt-5 text-sm leading-6 text-slate-600">
-            Your {user?.role.replaceAll('_', ' ').toLowerCase()} account is authenticated. Its dedicated workspace is not yet enabled, so private operational records are not being shown here. Please contact a Bainz administrator to complete workspace access.
-          </p>
-          <button
-            type="button"
-            onClick={() => void logout()}
-            className="mt-6 rounded-xl bg-[#0B1A2E] px-4 py-2.5 text-sm font-bold text-white hover:bg-[#172D49]"
-          >
-            Sign out
-          </button>
-        </section>
-      </main>
-    </Layout>
-  );
-}
-
-function HomeRoute() {
-  const { user, loading } = useAuth();
-
-  if (loading) return <StartupScreen />;
-  if (!user) return <ProductionAuthGate />;
-  if (user.role === 'CUSTOMER') return <Navigate to="/customer" replace />;
-  if (user.role === 'DRIVER') return <Navigate to="/driver" replace />;
-  if (user.role === 'CLEARING_AGENT') return <Navigate to="/shipments" replace />;
-  if (['SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE'].includes(user.role)) {
-    return <Layout><DashboardPage /></Layout>;
-  }
-  return <AccountWorkspaceNotice />;
-}
-
 function RoleGuard({ roles, children, useInternalShell = true }: { roles: UserRole[]; children: ReactNode; useInternalShell?: boolean }) {
   const { user, loading, getHomePath } = useAuth();
 
@@ -156,7 +117,14 @@ export default function App() {
               />
 
               {/* Internal Operations Control & Management Routes */}
-              <Route path="/" element={<HomeRoute />} />
+              <Route
+                path="/"
+                element={
+                  <RoleGuard roles={['SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE']}>
+                    <DashboardPage />
+                  </RoleGuard>
+                }
+              />
               <Route
                 path="/shipments"
                 element={
