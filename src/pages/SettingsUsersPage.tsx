@@ -41,6 +41,7 @@ interface UserRow {
   isActive: number;
   customerName?: string | null;
   transporterName?: string | null;
+  clearingAgentName?: string | null;
   driverProfileName?: string | null;
 }
 
