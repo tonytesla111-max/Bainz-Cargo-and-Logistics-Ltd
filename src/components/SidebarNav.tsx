@@ -1,14 +1,12 @@
 import {
-  BarChart3,
   Building2,
   Compass,
   LayoutDashboard,
-  MapPinned,
   Package,
   Plus,
   Receipt,
+  Settings,
   Truck,
-  UserRound,
   X,
   type LucideIcon,
 } from 'lucide-react';
@@ -33,9 +31,7 @@ export const WORKSPACE_NAV_ITEMS: DockNavItem[] = [
   { to: '/customers', label: 'Customers', shortLabel: 'Customers', icon: Building2, roles: ['SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE'] },
   { to: '/procurement', label: 'Transporters & Drivers', shortLabel: 'Transport', icon: Truck, roles: ['SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE'] },
   { to: '/finance', label: 'Quotations & Invoices', shortLabel: 'Billing', icon: Receipt, roles: ['SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE'] },
-  { to: '/map', label: 'Live Cargo Map', shortLabel: 'Map', icon: MapPinned, roles: ['SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE'] },
-  { to: '/reports', label: 'Reports & Audit', shortLabel: 'Reports', icon: BarChart3, roles: ['SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE'] },
-  { to: '/profile', label: 'Profile', shortLabel: 'Profile', icon: UserRound, roles: ['SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE', 'CLEARING_AGENT'] },
+  { to: '/settings', label: 'Settings', shortLabel: 'Settings', icon: Settings, roles: ['SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE'] },
 ];
 
 export function getMobileDockItems(visibleNav: DockNavItem[]): DockNavItem[] {
@@ -87,7 +83,7 @@ export function usePrimaryCreateAction() {
 function SidebarNavLink({ item }: { item: DockNavItem }) {
   const Icon = item.icon;
   const location = useLocation();
-  const isSettingsAlias = item.to === '/profile' && location.pathname.startsWith('/settings');
+  const isSettingsAlias = item.to === '/settings' && location.pathname.startsWith('/profile');
   const isFinanceAlias = item.to === '/finance' && location.pathname.startsWith('/quotations');
 
   return (
@@ -124,7 +120,7 @@ function SidebarNavLink({ item }: { item: DockNavItem }) {
 
 /**
  * Persistent Tablet & Desktop Sidebar (768px+).
- * Renders all operational workspaces plus Track Shipment.
+ * Renders the 6 core operational navigation items plus Track Shipment.
  */
 export function DesktopSidebar() {
   const { user, branding, hasRole } = useAuth();
@@ -149,7 +145,6 @@ export function DesktopSidebar() {
       aria-label="Primary sidebar navigation"
       className="hidden md:flex md:flex-col md:w-56 lg:w-60 shrink-0 sticky top-0 h-screen bg-[#0B1A2E] text-white border-r border-white/10 no-print"
     >
-      {/* Brand Header */}
       <div className="h-12 px-4 flex items-center gap-2.5 border-b border-white/10 shrink-0">
         <NavLink to="/" className="flex items-center gap-2.5 min-w-0">
           <BrandMark logoUrl={branding.logoUrl} companyName={branding.companyName} size="sm" />
@@ -159,7 +154,6 @@ export function DesktopSidebar() {
         </NavLink>
       </div>
 
-      {/* Primary Quick Create Action */}
       <div className="p-3 pb-1.5 shrink-0">
         <button
           type="button"
@@ -173,11 +167,7 @@ export function DesktopSidebar() {
         </button>
       </div>
 
-      {/* Simplified Navigation */}
-      <nav
-        aria-label="Primary navigation"
-        className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-3 py-2 space-y-1.5"
-      >
+      <nav aria-label="Primary navigation" className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-3 py-2 space-y-1.5">
         {visibleNav.map((item) => (
           <SidebarNavLink key={item.to} item={item} />
         ))}
@@ -195,11 +185,9 @@ export function DesktopSidebar() {
           >
             {({ isActive }) => (
               <>
-                <span
-                  className={`w-7 h-7 rounded-full flex items-center justify-center shrink-0 transition-colors ${
-                    isActive ? 'bg-[#0B1A2E] text-[#FF6B00]' : 'bg-white/[0.09] text-slate-200'
-                  }`}
-                >
+                <span className={`w-7 h-7 rounded-full flex items-center justify-center shrink-0 transition-colors ${
+                  isActive ? 'bg-[#0B1A2E] text-[#FF6B00]' : 'bg-white/[0.09] text-slate-200'
+                }`}>
                   <Compass size={14} />
                 </span>
                 <span className="text-[13px] truncate">Track Shipment</span>
@@ -209,20 +197,14 @@ export function DesktopSidebar() {
         </div>
       </nav>
 
-      {/* Footer User */}
       <div className="p-2.5 border-t border-white/10 shrink-0">
-        <NavLink
-          to="/settings"
-          className="flex items-center gap-2.5 p-2 rounded-xl hover:bg-white/[0.08] transition-colors"
-        >
+        <NavLink to="/settings" className="flex items-center gap-2.5 p-2 rounded-xl hover:bg-white/[0.08] transition-colors">
           <span className="w-8 h-8 rounded-full bg-white/12 text-[#FF6B00] font-display font-bold text-xs flex items-center justify-center shrink-0">
             {userInitials}
           </span>
           <div className="min-w-0 flex-1">
             <p className="text-xs font-semibold text-white truncate">{user?.name || 'Operations Team'}</p>
-            <p className="text-[11px] text-slate-400 truncate">
-              {user ? ROLE_LABELS[user.role] || user.role : 'Staff'}
-            </p>
+            <p className="text-[11px] text-slate-400 truncate">{user ? ROLE_LABELS[user.role] || user.role : 'Staff'}</p>
           </div>
         </NavLink>
       </div>
@@ -230,16 +212,7 @@ export function DesktopSidebar() {
   );
 }
 
-/**
- * Mobile Slide-Out Hamburger Drawer (< 768px) for items not in the mobile bottom bar.
- */
-export function SidebarNav({
-  open,
-  onClose,
-}: {
-  open: boolean;
-  onClose: () => void;
-}) {
+export function SidebarNav({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { user, branding, hasRole } = useAuth();
   const location = useLocation();
 
@@ -279,41 +252,21 @@ export function SidebarNav({
       .toUpperCase() || 'BC';
 
   return (
-    <div
-      className="md:hidden fixed inset-0 z-50 flex no-print"
-      role="dialog"
-      aria-modal="true"
-      aria-label="More departments sidebar"
-    >
-      <button
-        type="button"
-        aria-label="Close sidebar"
-        onClick={onClose}
-        className="fixed inset-0 bg-[#0B1A2E]/55 backdrop-blur-[2px]"
-      />
+    <div className="md:hidden fixed inset-0 z-50 flex no-print" role="dialog" aria-modal="true" aria-label="More departments sidebar">
+      <button type="button" aria-label="Close sidebar" onClick={onClose} className="fixed inset-0 bg-[#0B1A2E]/55 backdrop-blur-[2px]" />
 
       <aside className="relative z-10 w-[280px] max-w-[85vw] h-full bg-[#0B1A2E] text-white border-r border-white/10 shadow-2xl flex flex-col">
         <div className="h-14 px-4 flex items-center justify-between gap-2 border-b border-white/10 shrink-0">
           <NavLink to="/" className="flex items-center gap-2.5 min-w-0">
             <BrandMark logoUrl={branding.logoUrl} companyName={branding.companyName} size="sm" />
-            <span className="font-display font-bold text-sm text-white truncate">
-              {branding.companyName}
-            </span>
+            <span className="font-display font-bold text-sm text-white truncate">{branding.companyName}</span>
           </NavLink>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close sidebar"
-            className="w-9 h-9 rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center shrink-0 transition-colors cursor-pointer"
-          >
+          <button type="button" onClick={onClose} aria-label="Close sidebar" className="w-9 h-9 rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center shrink-0 transition-colors cursor-pointer">
             <X size={16} />
           </button>
         </div>
 
-        <nav
-          aria-label="Additional workspaces"
-          className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-3.5 space-y-1.5"
-        >
+        <nav aria-label="Additional workspaces" className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-3.5 space-y-1.5">
           {mobileOverflowNav.map((item) => (
             <SidebarNavLink key={item.to} item={item} />
           ))}
@@ -322,19 +275,15 @@ export function SidebarNav({
             to="/track"
             className={({ isActive }) =>
               `min-h-[42px] flex items-center gap-2.5 pl-1.5 pr-3.5 rounded-full transition-colors whitespace-nowrap shrink-0 ${
-                isActive
-                  ? 'bg-[#FF6B00] text-[#0B1A2E] font-bold'
-                  : 'text-slate-200 hover:bg-white/[0.08] hover:text-white font-medium'
+                isActive ? 'bg-[#FF6B00] text-[#0B1A2E] font-bold' : 'text-slate-200 hover:bg-white/[0.08] hover:text-white font-medium'
               }`
             }
           >
             {({ isActive }) => (
               <>
-                <span
-                  className={`w-7 h-7 rounded-full flex items-center justify-center shrink-0 transition-colors ${
-                    isActive ? 'bg-[#0B1A2E] text-[#FF6B00]' : 'bg-white/[0.09] text-slate-200'
-                  }`}
-                >
+                <span className={`w-7 h-7 rounded-full flex items-center justify-center shrink-0 transition-colors ${
+                  isActive ? 'bg-[#0B1A2E] text-[#FF6B00]' : 'bg-white/[0.09] text-slate-200'
+                }`}>
                   <Compass size={14} />
                 </span>
                 <span className="text-[13px] truncate">Track Shipment</span>
@@ -344,18 +293,11 @@ export function SidebarNav({
         </nav>
 
         <div className="p-3 border-t border-white/10 shrink-0">
-          <NavLink
-            to="/settings"
-            className="flex items-center gap-2.5 p-2 rounded-2xl hover:bg-white/[0.08] transition-colors"
-          >
-            <span className="w-9 h-9 rounded-full bg-white/12 text-[#FF6B00] font-display font-bold text-xs flex items-center justify-center shrink-0">
-              {userInitials}
-            </span>
+          <NavLink to="/settings" className="flex items-center gap-2.5 p-2 rounded-2xl hover:bg-white/[0.08] transition-colors">
+            <span className="w-9 h-9 rounded-full bg-white/12 text-[#FF6B00] font-display font-bold text-xs flex items-center justify-center shrink-0">{userInitials}</span>
             <div className="min-w-0 flex-1">
               <p className="text-xs font-semibold text-white truncate">{user?.name || 'Operations Team'}</p>
-              <p className="text-[11px] text-slate-400 truncate">
-                {user ? ROLE_LABELS[user.role] || user.role : 'Staff'}
-              </p>
+              <p className="text-[11px] text-slate-400 truncate">{user ? ROLE_LABELS[user.role] || user.role : 'Staff'}</p>
             </div>
           </NavLink>
         </div>
