@@ -32,7 +32,7 @@ function GoogleMark() {
 export function ProductionAuthGate() {
   const {
     branding,
-    needsSetup,
+    needsSetup: _needsSetup,
     supabaseConfig,
     login,
     loginWithSupabase,
@@ -43,6 +43,8 @@ export function ProductionAuthGate() {
     setupInitialAdmin,
     registerCustomer,
   } = useAuth();
+  // Public access must not be blocked while the first administrator is being arranged.
+  const needsSetup = false;
   const [mode, setMode] = useState<'login' | 'register' | 'magic' | 'reset'>('login');
   const [submitting, setSubmitting] = useState(false);
   const [oauthLoading, setOauthLoading] = useState(false);
@@ -149,7 +151,7 @@ export function ProductionAuthGate() {
 
           {needsSetup && (
             <p className="text-xs text-slate-600 bg-[#F3F6FA] rounded-2xl p-3 border border-black/[0.05]">
-              No platform accounts exist yet. Create your Super Administrator credentials to initialize the workspace.
+              The workspace is open for customer registration and sign-in. Staff and logistics partner accounts can be provisioned by Bainz management.
             </p>
           )}
 
