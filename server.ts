@@ -37,6 +37,16 @@ function extractCookieToken(cookieHeader: string | undefined): string | undefine
 export async function createApp(options: { attachVite?: boolean } = {}) {
   initializeDatabase();
   const hydration = await hydrateSqliteFromSupabase(db);
+  // Retire legacy preview/demo users and revoke any sessions issued to them.
+  const retiredDemoUsers = db.prepare(`
+    UPDATE users
+    SET isActive = 0, tokenVersion = tokenVersion + 1, updatedAt = datetime('now')
+    WHERE password LIKE '!workspace-%' AND isActive = 1
+  `).run();
+  if (retiredDemoUsers.changes > 0) {
+    await syncAllSqliteToSupabase(db);
+    console.info(`[auth] Retired ${retiredDemoUsers.changes} legacy demo account(s).`);
+  }
   if (!hydration.ok) {
     console.error('[supabase] Startup restore was incomplete:', hydration.errors);
   }
