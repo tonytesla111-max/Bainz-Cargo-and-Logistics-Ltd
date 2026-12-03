@@ -620,7 +620,7 @@ export function SettingsUsersPage() {
                 </div>
                 <p className="text-slate-600">
                   {CORE_ROLE_LABELS[u.role] || ROLE_LABELS[u.role] || u.role} ·{' '}
-                  {u.customerName || u.driverProfileName || 'Bainz Staff'}
+                  {u.customerName || u.transporterName || u.clearingAgentName || u.driverProfileName || 'Bainz Staff'}
                 </p>
                 <div className="flex justify-end">
                   <Button size="sm" variant="secondary" onClick={() => handleToggleUser(u)}>
