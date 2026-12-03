@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Layout } from './components/Layout';
+import { ProductionAuthGate } from './components/ProductionAuthGate';
 import { OfflineIndicator } from './components/PwaControls';
 import { AuthProvider, useAuth, type UserRole } from './context/AuthContext';
 
@@ -56,7 +57,7 @@ function RoleGuard({ roles, children, useInternalShell = true }: { roles: UserRo
   const { user, loading, getHomePath } = useAuth();
 
   if (loading) return <StartupScreen />;
-  if (!user) return <PublicWorkspaceUnavailable />;
+  if (!user) return <ProductionAuthGate />;
   if (!roles.includes(user.role)) return <Navigate to={getHomePath(user.role)} replace />;
   return useInternalShell ? <Layout>{children}</Layout> : <>{children}</>;
 }
@@ -65,7 +66,7 @@ function CatchAllRedirect() {
   const { user, loading, getHomePath } = useAuth();
 
   if (loading) return <StartupScreen />;
-  if (!user) return <PublicWorkspaceUnavailable />;
+  if (!user) return <ProductionAuthGate />;
   return <Navigate to={getHomePath(user.role)} replace />;
 }
 
