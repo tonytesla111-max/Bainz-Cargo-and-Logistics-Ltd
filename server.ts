@@ -37,18 +37,24 @@ function extractCookieToken(cookieHeader: string | undefined): string | undefine
 export async function createApp(options: { attachVite?: boolean } = {}) {
   initializeDatabase();
   const hydration = await hydrateSqliteFromSupabase(db);
-  // Retire legacy preview/demo users and revoke any sessions issued to them.
+  if (!hydration.ok) {
+    console.error('[supabase] Startup restore was incomplete:', hydration.errors);
+  }
+  // Retire legacy preview/demo users and revoke their sessions only after
+  // the Supabase restore has completed, so an incomplete restore is never
+  // followed by a full-table sync from a partial local database.
   const retiredDemoUsers = db.prepare(`
     UPDATE users
     SET isActive = 0, tokenVersion = tokenVersion + 1, updatedAt = datetime('now')
     WHERE password LIKE '!workspace-%' AND isActive = 1
   `).run();
   if (retiredDemoUsers.changes > 0) {
-    await syncAllSqliteToSupabase(db);
+    if (hydration.ok) {
+      await syncAllSqliteToSupabase(db);
+    } else {
+      console.warn('[auth] Demo users were retired locally; Supabase sync skipped because startup restore was incomplete.');
+    }
     console.info(`[auth] Retired ${retiredDemoUsers.changes} legacy demo account(s).`);
-  }
-  if (!hydration.ok) {
-    console.error('[supabase] Startup restore was incomplete:', hydration.errors);
   }
   if (config.providers.supabaseStorageConfigured) {
     void ensureSupabaseBuckets();
