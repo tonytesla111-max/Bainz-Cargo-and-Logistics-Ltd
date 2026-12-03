@@ -40,7 +40,6 @@ export function ProductionAuthGate() {
     loginWithGoogle,
     sendMagicLink,
     sendPasswordReset,
-    setupInitialAdmin,
     registerCustomer,
   } = useAuth();
   // Public access must not be blocked while the first administrator is being arranged.
@@ -148,12 +147,6 @@ export function ProductionAuthGate() {
         <form onSubmit={handleSubmit} className="p-6 space-y-4">
           <AlertBanner type="error" message={error} onClose={() => setError(null)} />
           <AlertBanner type="success" message={infoMsg} onClose={() => setInfoMsg(null)} />
-
-          {needsSetup && (
-            <p className="text-xs text-slate-600 bg-[#F3F6FA] rounded-2xl p-3 border border-black/[0.05]">
-              The workspace is open for customer registration and sign-in. Staff and logistics partner accounts can be provisioned by Bainz management.
-            </p>
-          )}
 
           {!needsSetup && supabaseConfig.configured && (mode === 'login' || mode === 'register') && (
             <div className="space-y-2">
