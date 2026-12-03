@@ -739,7 +739,7 @@ export function SettingsUsersPage() {
           <div className="grid sm:grid-cols-2 gap-3">
             <FormField label="Role" required>
               <select className="bcl-input" value={uRole} onChange={(e) => setURole(e.target.value as UserRole)}>
-                {CORE_ROLES.map((r) => (
+                {CORE_ROLES.filter((r) => r !== 'SUPER_ADMIN' || isSuperAdmin).map((r) => (
                   <option key={r} value={r}>{CORE_ROLE_LABELS[r] || ROLE_LABELS[r]}</option>
                 ))}
               </select>
