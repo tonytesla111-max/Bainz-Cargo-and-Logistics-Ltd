@@ -653,7 +653,7 @@ export function SettingsUsersPage() {
                       {CORE_ROLE_LABELS[u.role] || ROLE_LABELS[u.role] || u.role}
                     </td>
                     <td className="px-4 py-2.5 text-slate-600">
-                      {u.customerName || u.driverProfileName || 'Bainz Staff'}
+                      {u.customerName || u.transporterName || u.clearingAgentName || u.driverProfileName || 'Bainz Staff'}
                     </td>
                     <td className="px-4 py-2.5">
                       <StatusText label={u.isActive ? 'Active' : 'Inactive'} tone={u.isActive ? 'success' : 'danger'} />
