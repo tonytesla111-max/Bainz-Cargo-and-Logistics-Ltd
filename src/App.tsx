@@ -16,6 +16,7 @@ const CustomersQuotationsPage = lazy(() => import('./pages/CustomersQuotationsPa
 const DashboardPage = lazy(() => import('./pages/DashboardPage').then((m) => ({ default: m.DashboardPage })));
 const DriverPortalPage = lazy(() => import('./pages/DriverPortalPage').then((m) => ({ default: m.DriverPortalPage })));
 const FinancePage = lazy(() => import('./pages/FinancePage').then((m) => ({ default: m.FinancePage })));
+const LiveMapPage = lazy(() => import('./pages/LiveMapPage').then((m) => ({ default: m.LiveMapPage })));
 const PublicTrackingPage = lazy(() =>
   import('./pages/PublicTrackingPage').then((m) => ({ default: m.PublicTrackingPage }))
 );
@@ -163,6 +164,14 @@ export default function App() {
                 element={
                   <RoleGuard roles={['SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE']}>
                     <CustomersQuotationsPage />
+                  </RoleGuard>
+                }
+              />
+              <Route
+                path="/map"
+                element={
+                  <RoleGuard roles={['SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE']}>
+                    <LiveMapPage />
                   </RoleGuard>
                 }
               />
