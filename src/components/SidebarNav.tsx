@@ -7,7 +7,6 @@ import {
   Package,
   Plus,
   Receipt,
-  Settings,
   Truck,
   UserRound,
   X,
