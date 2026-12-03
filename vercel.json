@@ -3,5 +3,11 @@
   "proxy": {
     "entrypoint": "proxy.ts",
     "matcher": ["/api/:path*"]
-  }
+  },
+  "rewrites": [
+    {
+      "source": "/((?!api(?:/|$)).*)",
+      "destination": "/index.html"
+    }
+  ]
 }
