@@ -46,7 +46,7 @@ export function ProductionAuthGate() {
     logout,
   } = useAuth();
   const navigate = useNavigate();
-  const isAdminRoute = typeof window !== 'undefined' && window.location.pathname === '/admin';
+  const isAdminRoute = typeof window !== 'undefined' && window.location.pathname.replace(/\/+$/, '') === '/admin';
   // Do not expose public first-admin bootstrap until the owner explicitly authorizes the admin identity.
   const needsSetup = false;
   const [mode, setMode] = useState<'login' | 'register' | 'magic' | 'reset'>('login');
@@ -117,7 +117,7 @@ export function ProductionAuthGate() {
           await logout();
           throw new Error('This email is not authorized as a Bainz Super Administrator. Use an approved administrator email.');
         }
-        navigate(getHomePath(signed.role), { replace: true });
+        navigate(isAdminRoute && signed.role === 'SUPER_ADMIN' ? '/operations' : getHomePath(signed.role), { replace: true });
       } else if (mode === 'register') {
         const signed = await registerCustomer({ companyName, name, email, phone, password, city });
         navigate(getHomePath(signed.role), { replace: true });
@@ -127,7 +127,7 @@ export function ProductionAuthGate() {
           await logout();
           throw new Error('This email is not authorized as a Bainz Super Administrator. Use an approved administrator email.');
         }
-        navigate(getHomePath(signed.role), { replace: true });
+        navigate(isAdminRoute && signed.role === 'SUPER_ADMIN' ? '/operations' : getHomePath(signed.role), { replace: true });
       }
     } catch (err) {
       setError(
