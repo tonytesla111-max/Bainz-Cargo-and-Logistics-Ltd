@@ -112,12 +112,35 @@ export function ProductionAuthGate() {
           }
           return;
         }
-        const signed = await loginWithSupabase(email, password);
-        if (isAdminRoute && signed.role !== 'SUPER_ADMIN') {
-          await logout();
-          throw new Error('This email is not authorized as a Bainz Super Administrator. Use an approved administrator email.');
+        let signed: Awaited<ReturnType<typeof loginWithSupabase>>;
+        if (isAdminRoute) {
+          // Older Bainz administrator accounts are verified by the Bainz API,
+          // while newer accounts may authenticate through Supabase. Try both
+          // providers, but never enter the admin workspace without a server-
+          // returned SUPER_ADMIN role.
+          try {
+            signed = await loginWithSupabase(email, password);
+          } catch {
+            signed = await login(email, password);
+          }
+
+          if (signed.role !== 'SUPER_ADMIN') {
+            await logout();
+            try {
+              signed = await login(email, password);
+            } catch {
+              throw new Error('This account could not be verified as a Bainz Super Administrator. Check the administrator email and password, or ask the system owner to authorize the account.');
+            }
+          }
+          if (signed.role !== 'SUPER_ADMIN') {
+            await logout();
+            throw new Error('This email is not authorized as a Bainz Super Administrator. Use an approved administrator email.');
+          }
+          navigate('/operations', { replace: true });
+        } else {
+          const signed = await loginWithSupabase(email, password);
+          navigate(getHomePath(signed.role), { replace: true });
         }
-        navigate(isAdminRoute && signed.role === 'SUPER_ADMIN' ? '/operations' : getHomePath(signed.role), { replace: true });
       } else if (mode === 'register') {
         const signed = await registerCustomer({ companyName, name, email, phone, password, city });
         navigate(getHomePath(signed.role), { replace: true });
