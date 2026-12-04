@@ -934,6 +934,17 @@ router.post('/logout', authenticate, (req: AuthedRequest, res: Response) => {
 });
 
 router.get('/me', authenticate, (req: AuthedRequest, res: Response) => {
+  // Repair previously issued sessions for explicitly approved administrators.
+  // This ensures a stale pre-promotion role cannot send an authorized admin back
+  // to the public landing page after their identity has already been verified.
+  const account = db.prepare('SELECT id, email, role FROM users WHERE id = ?').get(req.user!.id) as
+    | { id: string; email: string; role: UserRole }
+    | undefined;
+  if (account && getSuperAdminEmails().has(account.email.trim().toLowerCase()) && account.role !== 'SUPER_ADMIN') {
+    db.prepare(`UPDATE users SET role = 'SUPER_ADMIN', isActive = 1, updatedAt = datetime('now') WHERE id = ?`).run(account.id);
+    void mirrorRowToSupabase('users', db.prepare('SELECT * FROM users WHERE id = ?').get(account.id) as Record<string, unknown>);
+  }
+
   const row = db
     .prepare(
       `SELECT u.id, u.supabaseUserId, u.name, u.email, u.role, u.phone, u.avatarUrl, u.customerId, u.transporterId, u.driverId, u.clearingAgentId, u.mustChangePassword,
