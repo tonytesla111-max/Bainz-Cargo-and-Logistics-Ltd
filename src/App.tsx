@@ -103,7 +103,7 @@ export default function App() {
               {/* Public Cargo Tracking, Auth Callback & Sign In */}
               <Route path="/track" element={<PublicTrackingPage />} />
               <Route path="/auth/callback" element={<AuthCallbackPage />} />
-              <Route path="/login" element={<Navigate to="/" replace />} />
+              <Route path="/login" element={<LoginRoute />} />
               <Route path="/admin" element={<LoginRoute />} />
 
               {/* Dedicated Simplified Partner & Customer Portals */}
