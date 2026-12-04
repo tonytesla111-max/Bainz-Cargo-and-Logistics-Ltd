@@ -151,6 +151,7 @@ interface ShipmentDetailPayload {
     uploadedByName: string | null;
     createdAt: string;
   }>;
+  gpsLocations?: Array<{ latitude: number; longitude: number; recordedAt: string; consentVerified: number; vehicleReg?: string | null }>;
   trackingEvents: Array<{
     id: string;
     previousStatus: string | null;
@@ -722,6 +723,11 @@ export function ShipmentDetailPage() {
                 destCity: shp.destCity,
                 status: shp.status,
                 vehicleReg: shp.vehicleReg,
+                lat: detail.gpsLocations?.[0]?.consentVerified ? detail.gpsLocations[0].latitude : null,
+                lng: detail.gpsLocations?.[0]?.consentVerified ? detail.gpsLocations[0].longitude : null,
+                locationSource: detail.gpsLocations?.[0]?.consentVerified ? 'GPS' : 'ROUTE',
+                locationUpdatedAt: detail.gpsLocations?.[0]?.recordedAt || null,
+                lastLocation: detail.gpsLocations?.[0]?.consentVerified ? 'Latest driver GPS fix' : null,
               },
             ]}
             focusOrigin={shp.originCity}
