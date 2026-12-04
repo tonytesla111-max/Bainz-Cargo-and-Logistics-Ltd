@@ -30,7 +30,11 @@ export function AuthCallbackPage() {
           await logout();
           throw new Error('This email is not authorized as a Bainz Super Administrator. Use an approved administrator email.');
         }
-        const destination = result.nextPath === '/admin' ? getHomePathForRole(result.user.role) : (result.nextPath || getHomePathForRole(result.user.role));
+        // An administrator OAuth flow must finish inside the private workspace,
+        // never at the public Operations Dashboard (/).
+        const destination = result.nextPath === '/admin'
+          ? (result.user.role === 'SUPER_ADMIN' ? '/operations' : getHomePathForRole(result.user.role))
+          : (result.nextPath || getHomePathForRole(result.user.role));
         setTargetPath(destination);
 
         if (result.type === 'recovery') {
