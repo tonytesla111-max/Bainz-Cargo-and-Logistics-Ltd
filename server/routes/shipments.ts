@@ -1506,6 +1506,10 @@ router.post(
       res.status(404).json({ message: 'Transport leg not found.' });
       return;
     }
+    if (req.user!.role === 'DRIVER' && leg.driverId !== req.user!.driverId) {
+      res.status(403).json({ message: 'You can only share GPS for your own assigned transport leg.' });
+      return;
+    }
     if (!['ASSIGNED', 'COLLECTED', 'IN_TRANSIT', 'DELAYED'].includes(leg.status)) {
       res.status(400).json({ message: 'Location sharing is only permitted while an authorized transport leg is active.' });
       return;
@@ -1548,9 +1552,13 @@ router.post('/shipments/:id/gps/stop', authenticate, authorize('DRIVER', 'SUPER_
     res.status(400).json({ message: 'A valid transport leg is required.' });
     return;
   }
-  const leg = db.prepare('SELECT id FROM shipment_legs WHERE id = ? AND shipmentId = ?').get(parsed.data.shipmentLegId, req.params.id);
+  const leg = db.prepare('SELECT id, driverId FROM shipment_legs WHERE id = ? AND shipmentId = ?').get(parsed.data.shipmentLegId, req.params.id) as { id: string; driverId: string | null } | undefined;
   if (!leg) {
     res.status(404).json({ message: 'Transport leg not found.' });
+    return;
+  }
+  if (req.user!.role === 'DRIVER' && leg.driverId !== req.user!.driverId) {
+    res.status(403).json({ message: 'You can only stop GPS sharing for your own assigned transport leg.' });
     return;
   }
   db.prepare('UPDATE shipment_legs SET gpsSharingConsent = 0, updatedAt = datetime(\'now\') WHERE id = ?').run(parsed.data.shipmentLegId);
