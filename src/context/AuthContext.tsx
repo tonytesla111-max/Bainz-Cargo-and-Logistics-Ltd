@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { api, disconnectRealtimeSocket, setStoredToken } from '../lib/api';
 import {
   getActiveSupabaseAccessToken,
@@ -226,6 +226,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [allowDemoWorkspaces, setAllowDemoWorkspaces] = useState(false);
   const [needsSetup, setNeedsSetup] = useState(false);
   const [loading, setLoading] = useState(true);
+  // Prevent the initial session probe from overwriting a sign-in that completes while it is in flight.
+  const authMutationVersion = useRef(0);
 
   const loadWorkspaces = useCallback(async () => {
     try {
@@ -253,6 +255,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const refreshSession = useCallback(async () => {
+    const requestVersion = authMutationVersion.current;
     try {
       // Load account configuration and the current authenticated session independently.
       const [statusResult, sessionResult] = await Promise.all([
@@ -267,6 +270,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         api.get<AuthUser>('/auth/me').then((value) => ({ value, error: false as const }))
           .catch(() => ({ value: null, error: true as const })),
       ]);
+
+      if (requestVersion !== authMutationVersion.current) return;
 
       const status = statusResult.value;
       if (status) {
@@ -293,9 +298,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         try {
           const accessToken = await getActiveSupabaseAccessToken();
           if (accessToken) {
+            if (requestVersion !== authMutationVersion.current) return;
             const exchanged = await api.post<{ token: string; user: AuthUser }>('/auth/supabase-exchange', {
               accessToken,
             });
+            if (requestVersion !== authMutationVersion.current) return;
             setExplicitSignedOut(false);
             setStoredToken(exchanged.token);
             setUser(exchanged.user);
@@ -314,6 +321,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (!onAuthenticationRoute && !isExplicitlySignedOut()) {
         try {
           const opsSession = await api.post<{ token: string; user: AuthUser }>('/auth/public-session');
+          if (requestVersion !== authMutationVersion.current) return;
           setExplicitSignedOut(false);
           setStoredToken(opsSession.token);
           setUser(opsSession.user);
@@ -323,10 +331,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
       }
 
+      if (requestVersion !== authMutationVersion.current) return;
       setUser(null);
       setWorkspaces([]);
     } catch {
-      setUser(null);
+      if (requestVersion === authMutationVersion.current) setUser(null);
     } finally {
       setLoading(false);
     }
@@ -346,6 +355,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const login = async (email: string, password: string) => {
+    authMutationVersion.current += 1;
     disconnectRealtimeSocket();
     const res = await api.post<{ token: string; user: AuthUser }>('/auth/login', { email, password });
     setExplicitSignedOut(false);
@@ -355,6 +365,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   };
 
   const loginWithSupabase = async (email: string, password: string) => {
+    authMutationVersion.current += 1;
     disconnectRealtimeSocket();
     const { accessToken } = await signInWithSupabaseEmail(email, password);
     const res = await api.post<{ token: string; user: AuthUser }>('/auth/supabase-exchange', { accessToken });
@@ -402,6 +413,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   };
 
   const loginWithGoogle = async (nextPath?: string) => {
+    authMutationVersion.current += 1;
     disconnectRealtimeSocket();
     setExplicitSignedOut(false);
     await signInWithSupabaseGoogle(nextPath);
@@ -416,6 +428,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   };
 
   const completeSupabaseCallback = useCallback(async () => {
+    authMutationVersion.current += 1;
     disconnectRealtimeSocket();
     const result = await handleSupabaseAuthCallback();
     if (!result.accessToken) {
@@ -466,6 +479,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   };
 
   const logout = async () => {
+    authMutationVersion.current += 1;
     setExplicitSignedOut(true);
     try {
       await api.post('/auth/logout');
