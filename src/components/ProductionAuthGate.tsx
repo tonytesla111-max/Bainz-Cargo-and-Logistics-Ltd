@@ -6,6 +6,16 @@ import { ApiError } from '../lib/api';
 import { BrandMark } from './BrandMark';
 import { AlertBanner, Button, FormField } from './ui';
 
+const APPROVED_SUPER_ADMIN_EMAILS = new Set([
+  'anthonykuc8@gmail.com',
+  'tonytesla111@gmail.com',
+  'arnoldbainz21@gmail.com',
+]);
+
+function isApprovedSuperAdminEmail(email: string): boolean {
+  return APPROVED_SUPER_ADMIN_EMAILS.has(email.trim().toLowerCase());
+}
+
 function GoogleMark() {
   return (
     <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" className="shrink-0">
@@ -113,7 +123,7 @@ export function ProductionAuthGate() {
           return;
         }
         let signed: Awaited<ReturnType<typeof loginWithSupabase>>;
-        if (isAdminRoute) {
+        if (isAdminRoute || isApprovedSuperAdminEmail(email)) {
           // Older Bainz administrator accounts are verified by the Bainz API,
           // while newer accounts may authenticate through Supabase. Try both
           // providers, but never enter the admin workspace without a server-
@@ -136,7 +146,7 @@ export function ProductionAuthGate() {
             await logout();
             throw new Error('This email is not authorized as a Bainz Super Administrator. Use an approved administrator email.');
           }
-          navigate('/operations', { replace: true });
+          window.location.replace('/operations');
         } else {
           const signed = await loginWithSupabase(email, password);
           navigate(getHomePath(signed.role), { replace: true });
@@ -146,11 +156,16 @@ export function ProductionAuthGate() {
         navigate(getHomePath(signed.role), { replace: true });
       } else {
         const signed = await login(email, password);
-        if (isAdminRoute && signed.role !== 'SUPER_ADMIN') {
+        const adminLogin = isAdminRoute || isApprovedSuperAdminEmail(email);
+        if (adminLogin && signed.role !== 'SUPER_ADMIN') {
           await logout();
           throw new Error('This email is not authorized as a Bainz Super Administrator. Use an approved administrator email.');
         }
-        navigate(isAdminRoute && signed.role === 'SUPER_ADMIN' ? '/operations' : getHomePath(signed.role), { replace: true });
+        if (adminLogin) {
+          window.location.replace('/operations');
+        } else {
+          navigate(getHomePath(signed.role), { replace: true });
+        }
       }
     } catch (err) {
       setError(
