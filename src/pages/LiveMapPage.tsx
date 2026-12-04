@@ -31,6 +31,8 @@ export function LiveMapPage() {
 
   useEffect(() => {
     loadMapData();
+    const refresh = window.setInterval(loadMapData, 15000);
+    return () => window.clearInterval(refresh);
   }, []);
 
   const summary = data?.summary;
@@ -43,7 +45,7 @@ export function LiveMapPage() {
             <MapPinned size={14} /> Operations intelligence
           </div>
           <h1 className="mt-1 font-display text-3xl sm:text-4xl font-bold tracking-tight text-[#0B1A2E]">Live Cargo Map</h1>
-          <p className="mt-1 text-sm text-slate-500">View active shipments across the East African freight corridors.</p>
+          <p className="mt-1 text-sm text-slate-500">Refreshes every 15 seconds. GPS pins require driver location-sharing consent; otherwise the map shows route corridors or recorded checkpoints, not a live vehicle position.</p>
         </div>
         <div className="flex gap-2">
           <Button variant="secondary" size="sm" onClick={loadMapData} disabled={loading}>
