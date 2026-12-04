@@ -125,14 +125,14 @@ router.get('/public/track/:trackingNumber', publicTrackLimiter, (req: Request, r
 
   const currentLocation = db.prepare(`
     SELECT
-      COALESCE((SELECT gl.latitude FROM gps_locations gl WHERE gl.shipmentId = ? AND gl.consentVerified = 1 ORDER BY gl.recordedAt DESC LIMIT 1),
+      COALESCE((SELECT gl.latitude FROM gps_locations gl WHERE gl.shipmentId = ? AND gl.consentVerified = 1 AND EXISTS (SELECT 1 FROM shipment_legs sl WHERE sl.id = gl.shipmentLegId AND sl.gpsSharingConsent = 1 AND sl.status IN ('ASSIGNED','COLLECTED','IN_TRANSIT','DELAYED')) ORDER BY gl.recordedAt DESC LIMIT 1),
                (SELECT te.latitude FROM tracking_events te WHERE te.shipmentId = ? AND te.isPublic = 1 AND te.latitude IS NOT NULL AND te.longitude IS NOT NULL ORDER BY te.recordedAt DESC LIMIT 1)) as lat,
-      COALESCE((SELECT gl.longitude FROM gps_locations gl WHERE gl.shipmentId = ? AND gl.consentVerified = 1 ORDER BY gl.recordedAt DESC LIMIT 1),
+      COALESCE((SELECT gl.longitude FROM gps_locations gl WHERE gl.shipmentId = ? AND gl.consentVerified = 1 AND EXISTS (SELECT 1 FROM shipment_legs sl WHERE sl.id = gl.shipmentLegId AND sl.gpsSharingConsent = 1 AND sl.status IN ('ASSIGNED','COLLECTED','IN_TRANSIT','DELAYED')) ORDER BY gl.recordedAt DESC LIMIT 1),
                (SELECT te.longitude FROM tracking_events te WHERE te.shipmentId = ? AND te.isPublic = 1 AND te.latitude IS NOT NULL AND te.longitude IS NOT NULL ORDER BY te.recordedAt DESC LIMIT 1)) as lng,
-      CASE WHEN EXISTS (SELECT 1 FROM gps_locations gl WHERE gl.shipmentId = ? AND gl.consentVerified = 1) THEN 'GPS'
+      CASE WHEN EXISTS (SELECT 1 FROM gps_locations gl WHERE gl.shipmentId = ? AND gl.consentVerified = 1 AND EXISTS (SELECT 1 FROM shipment_legs sl WHERE sl.id = gl.shipmentLegId AND sl.gpsSharingConsent = 1 AND sl.status IN ('ASSIGNED','COLLECTED','IN_TRANSIT','DELAYED'))) THEN 'GPS'
            WHEN EXISTS (SELECT 1 FROM tracking_events te WHERE te.shipmentId = ? AND te.isPublic = 1 AND te.latitude IS NOT NULL AND te.longitude IS NOT NULL) THEN 'MILESTONE'
            ELSE 'ROUTE' END as locationSource,
-      COALESCE((SELECT gl.recordedAt FROM gps_locations gl WHERE gl.shipmentId = ? AND gl.consentVerified = 1 ORDER BY gl.recordedAt DESC LIMIT 1),
+      COALESCE((SELECT gl.recordedAt FROM gps_locations gl WHERE gl.shipmentId = ? AND gl.consentVerified = 1 AND EXISTS (SELECT 1 FROM shipment_legs sl WHERE sl.id = gl.shipmentLegId AND sl.gpsSharingConsent = 1 AND sl.status IN ('ASSIGNED','COLLECTED','IN_TRANSIT','DELAYED')) ORDER BY gl.recordedAt DESC LIMIT 1),
                (SELECT te.recordedAt FROM tracking_events te WHERE te.shipmentId = ? AND te.isPublic = 1 AND te.latitude IS NOT NULL AND te.longitude IS NOT NULL ORDER BY te.recordedAt DESC LIMIT 1)) as locationUpdatedAt,
       COALESCE((SELECT te.location FROM tracking_events te WHERE te.shipmentId = ? AND te.isPublic = 1 ORDER BY te.recordedAt DESC LIMIT 1), ?) as lastLocation
   `).get(shipment.id, shipment.id, shipment.id, shipment.id, shipment.id, shipment.id, shipment.id, shipment.id, shipment.id, shipment.destCity) || null;
@@ -289,7 +289,7 @@ router.get('/shipments/customer/map', authenticate, authorize('CUSTOMER'), (req:
       s.status,
       COALESCE(
         (SELECT gl.latitude FROM gps_locations gl
-         WHERE gl.shipmentId = s.id AND gl.consentVerified = 1
+         WHERE gl.shipmentId = s.id AND gl.consentVerified = 1 AND EXISTS (SELECT 1 FROM shipment_legs sl WHERE sl.id = gl.shipmentLegId AND sl.gpsSharingConsent = 1 AND sl.status IN ('ASSIGNED','COLLECTED','IN_TRANSIT','DELAYED'))
          ORDER BY gl.recordedAt DESC LIMIT 1),
         (SELECT te.latitude FROM tracking_events te
          WHERE te.shipmentId = s.id AND te.isPublic = 1 AND te.latitude IS NOT NULL
@@ -297,7 +297,7 @@ router.get('/shipments/customer/map', authenticate, authorize('CUSTOMER'), (req:
       ) as lat,
       COALESCE(
         (SELECT gl.longitude FROM gps_locations gl
-         WHERE gl.shipmentId = s.id AND gl.consentVerified = 1
+         WHERE gl.shipmentId = s.id AND gl.consentVerified = 1 AND EXISTS (SELECT 1 FROM shipment_legs sl WHERE sl.id = gl.shipmentLegId AND sl.gpsSharingConsent = 1 AND sl.status IN ('ASSIGNED','COLLECTED','IN_TRANSIT','DELAYED'))
          ORDER BY gl.recordedAt DESC LIMIT 1),
         (SELECT te.longitude FROM tracking_events te
          WHERE te.shipmentId = s.id AND te.isPublic = 1 AND te.longitude IS NOT NULL
@@ -305,14 +305,14 @@ router.get('/shipments/customer/map', authenticate, authorize('CUSTOMER'), (req:
       ) as lng,
       COALESCE(
         (SELECT gl.recordedAt FROM gps_locations gl
-         WHERE gl.shipmentId = s.id AND gl.consentVerified = 1
+         WHERE gl.shipmentId = s.id AND gl.consentVerified = 1 AND EXISTS (SELECT 1 FROM shipment_legs sl WHERE sl.id = gl.shipmentLegId AND sl.gpsSharingConsent = 1 AND sl.status IN ('ASSIGNED','COLLECTED','IN_TRANSIT','DELAYED'))
          ORDER BY gl.recordedAt DESC LIMIT 1),
         (SELECT te.recordedAt FROM tracking_events te
          WHERE te.shipmentId = s.id AND te.isPublic = 1 AND te.latitude IS NOT NULL AND te.longitude IS NOT NULL
          ORDER BY te.recordedAt DESC LIMIT 1)
       ) as locationUpdatedAt,
       CASE
-        WHEN EXISTS (SELECT 1 FROM gps_locations gl WHERE gl.shipmentId = s.id AND gl.consentVerified = 1) THEN 'GPS'
+        WHEN EXISTS (SELECT 1 FROM gps_locations gl WHERE gl.shipmentId = s.id AND gl.consentVerified = 1 AND EXISTS (SELECT 1 FROM shipment_legs sl WHERE sl.id = gl.shipmentLegId AND sl.gpsSharingConsent = 1 AND sl.status IN ('ASSIGNED','COLLECTED','IN_TRANSIT','DELAYED'))) THEN 'GPS'
         WHEN EXISTS (SELECT 1 FROM tracking_events te WHERE te.shipmentId = s.id AND te.isPublic = 1 AND te.latitude IS NOT NULL AND te.longitude IS NOT NULL) THEN 'MILESTONE'
         ELSE 'ROUTE'
       END as locationSource,
@@ -1536,6 +1536,27 @@ router.post(
     res.status(201).json(db.prepare('SELECT * FROM gps_locations WHERE id = ?').get(id));
   }
 );
+
+// Explicitly stop a driver's location-sharing session when they switch it off.
+router.post('/shipments/:id/gps/stop', authenticate, authorize('DRIVER', 'SUPER_ADMIN', 'OPERATIONS'), (req: AuthedRequest, res: Response) => {
+  if (!canUserAccessShipment(req.user!, req.params.id)) {
+    res.status(403).json({ message: 'Access denied' });
+    return;
+  }
+  const parsed = z.object({ shipmentLegId: z.string().min(1) }).safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ message: 'A valid transport leg is required.' });
+    return;
+  }
+  const leg = db.prepare('SELECT id FROM shipment_legs WHERE id = ? AND shipmentId = ?').get(parsed.data.shipmentLegId, req.params.id);
+  if (!leg) {
+    res.status(404).json({ message: 'Transport leg not found.' });
+    return;
+  }
+  db.prepare('UPDATE shipment_legs SET gpsSharingConsent = 0, updatedAt = datetime(\'now\') WHERE id = ?').run(parsed.data.shipmentLegId);
+  if (ioRef) ioRef.to(`shipment:${req.params.id}`).emit('gps_stopped', { shipmentId: req.params.id, shipmentLegId: parsed.data.shipmentLegId });
+  res.json({ success: true, locationSharing: false });
+});
 
 // ── CARGO & CUSTOMS DOCUMENT VAULT ───────────────────────────────────────────
 router.post(
