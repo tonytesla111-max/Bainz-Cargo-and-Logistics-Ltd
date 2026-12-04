@@ -29,6 +29,7 @@ interface PublicTrackResponse {
     weightUnit?: string | null;
     packageCount?: number | null;
   };
+  currentLocation?: { lat: number | null; lng: number | null; locationSource: 'GPS' | 'MILESTONE' | 'ROUTE'; locationUpdatedAt?: string | null; lastLocation?: string | null } | null;
   customs: Array<{
     clearanceLocation: string;
     borderPostOrPort?: string | null;
@@ -110,10 +111,14 @@ export function PublicTrackingPage() {
   };
 
   useEffect(() => {
-    if (initialCode) {
-      void performLookup(initialCode);
-    }
+    if (initialCode) void performLookup(initialCode);
   }, [initialCode]);
+
+  useEffect(() => {
+    if (!data || ['DELIVERED', 'CANCELLED'].includes(data.shipment.status)) return;
+    const refresh = window.setInterval(() => void performLookup(data.shipment.trackingNumber), 15000);
+    return () => window.clearInterval(refresh);
+  }, [data?.shipment.trackingNumber, data?.shipment.status]);
 
   const handleSubmit = () => {
     if (!query.trim()) return;
@@ -186,6 +191,11 @@ export function PublicTrackingPage() {
                   originCity: data.shipment.originCity,
                   destCity: data.shipment.destCity,
                   status: data.shipment.status,
+                  lat: data.currentLocation?.lat,
+                  lng: data.currentLocation?.lng,
+                  locationSource: data.currentLocation?.locationSource || 'ROUTE',
+                  locationUpdatedAt: data.currentLocation?.locationUpdatedAt,
+                  lastLocation: data.currentLocation?.lastLocation,
                 },
               ]}
               focusOrigin={data.shipment.originCity}
@@ -193,6 +203,10 @@ export function PublicTrackingPage() {
               height={220}
               mobileHeight={180}
             />
+            <p className="text-[11px] text-slate-500 px-1">
+              {data.currentLocation?.locationSource === 'GPS' ? 'Driver GPS position' : data.currentLocation?.locationSource === 'MILESTONE' ? 'Last recorded checkpoint' : 'Route overview — no verified GPS position received yet'}
+              {data.currentLocation?.locationUpdatedAt ? ` · Updated ${formatDateTime(data.currentLocation.locationUpdatedAt)}` : ''}. Automatically refreshes every 15 seconds while active.
+            </p>
 
             {/* Shipment Overview & Progress Bar */}
             <SectionCard>
