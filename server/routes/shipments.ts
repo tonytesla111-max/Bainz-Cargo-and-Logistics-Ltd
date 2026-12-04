@@ -934,13 +934,14 @@ router.get('/shipments/:id', authenticate, (req: AuthedRequest, res: Response) =
     )
     .all(req.params.id);
 
+  const gpsConsentFilter = role === 'CUSTOMER' ? 'AND gl.consentVerified = 1' : '';
   const gpsLocations = db
     .prepare(
       `SELECT gl.*, v.registrationNo as vehicleReg, d.name as driverName
        FROM gps_locations gl
        LEFT JOIN vehicles v ON v.id = gl.vehicleId
        LEFT JOIN drivers d ON d.id = gl.driverId
-       WHERE gl.shipmentId = ?
+       WHERE gl.shipmentId = ? ${gpsConsentFilter}
        ORDER BY gl.recordedAt DESC LIMIT 50`
     )
     .all(req.params.id);
