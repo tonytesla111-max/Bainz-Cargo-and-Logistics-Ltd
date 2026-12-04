@@ -87,7 +87,7 @@ function getProgressPercent(status: string): number {
 
 export function PublicTrackingPage() {
   const [params, setParams] = useSearchParams();
-  const initialCode = params.get('code') || params.get('q') || '';
+  const initialCode = params.get('code') || params.get('q') || params.get('number') || '';
   const [query, setQuery] = useState(initialCode);
   const [data, setData] = useState<PublicTrackResponse | null>(null);
   const [loading, setLoading] = useState(false);
@@ -141,7 +141,7 @@ export function PublicTrackingPage() {
             className="inline-flex items-center gap-1.5 px-3.5 py-1.5 min-h-[32px] rounded-full bg-white/10 hover:bg-[#FF6B00] text-xs font-semibold text-white hover:text-[#0B1A2E] transition-colors whitespace-nowrap shrink-0"
           >
             <ArrowLeft size={13} />
-            <span>Back to Workspace</span>
+            <span>Back to Public Dashboard</span>
           </Link>
         </div>
       </header>
