@@ -1,5 +1,6 @@
 import { Building2, Download, Edit3, FileText, Plus, ShieldCheck, Truck, Upload, Users } from 'lucide-react';
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { CorridorMap, type MapShipmentPoint } from '../components/CorridorMap';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
   AlertBanner,
@@ -97,6 +98,7 @@ export function TransportersProcurementPage() {
   const isManagement = hasRole('SUPER_ADMIN', 'MANAGEMENT');
   const canOperate = hasRole('SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS');
   const canManageFleet = hasRole('SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'TRANSPORTER_ADMIN');
+  const isTransporterPartner = hasRole('TRANSPORTER_ADMIN');
 
   const [tab, setTab] = useState<'transporters' | 'drivers' | 'vehicles'>('transporters');
   const [search, setSearch] = useState('');
@@ -105,6 +107,7 @@ export function TransportersProcurementPage() {
   const [transporters, setTransporters] = useState<Transporter[]>([]);
   const [drivers, setDrivers] = useState<DriverRow[]>([]);
   const [vehicles, setVehicles] = useState<VehicleRow[]>([]);
+  const [cargoMapPoints, setCargoMapPoints] = useState<MapShipmentPoint[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
@@ -166,6 +169,15 @@ export function TransportersProcurementPage() {
   const [savingDrv, setSavingDrv] = useState(false);
   const [savingVeh, setSavingVeh] = useState(false);
 
+  const refreshCargoMap = useCallback(async () => {
+    try {
+      const res = await api.get<{ data: MapShipmentPoint[] }>('/shipments/role-map');
+      setCargoMapPoints(res.data || []);
+    } catch {
+      // The fleet workspace remains usable if the tracking feed is temporarily unavailable.
+    }
+  }, []);
+
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
@@ -188,6 +200,13 @@ export function TransportersProcurementPage() {
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
+
+  useEffect(() => {
+    if (!isTransporterPartner) return;
+    void refreshCargoMap();
+    const refresh = window.setInterval(() => void refreshCargoMap(), 15000);
+    return () => window.clearInterval(refresh);
+  }, [isTransporterPartner, refreshCargoMap]);
 
   const openNewTransporter = useCallback(() => {
     setEditingTrn(null);
@@ -510,6 +529,17 @@ export function TransportersProcurementPage() {
           )
         }
       />
+
+      {isTransporterPartner && (
+        <SectionCard title="My Cargo Tracking Map" subtitle="Only shipments assigned to your transporter account. GPS pins appear while the assigned driver has enabled location sharing; otherwise the map shows recorded checkpoints or route corridors.">
+          {cargoMapPoints.length > 0 ? (
+            <CorridorMap points={cargoMapPoints} height={380} mobileHeight={280} gestureHandling="greedy" />
+          ) : (
+            <EmptyState title="No active assigned cargo" description="Active shipments assigned to your transporter account will appear here." />
+          )}
+          <p className="text-[11px] text-slate-500 mt-2">Tracking feed refreshes every 15 seconds.</p>
+        </SectionCard>
+      )}
 
       <AlertBanner type="error" message={error} onClose={() => setError(null)} />
       <AlertBanner type="success" message={success} onClose={() => setSuccess(null)} />
