@@ -26,7 +26,7 @@ export interface DockNavItem {
 }
 
 export const WORKSPACE_NAV_ITEMS: DockNavItem[] = [
-  { to: '/', label: 'Dashboard', shortLabel: 'Home', icon: LayoutDashboard, roles: ['SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE'] },
+  { to: '/operations', label: 'Dashboard', shortLabel: 'Home', icon: LayoutDashboard, roles: ['SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE'] },
   { to: '/shipments', label: 'Shipments', shortLabel: 'Shipments', icon: Package, roles: ['SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE', 'CLEARING_AGENT', 'TRANSPORTER_ADMIN'] },
   { to: '/customers', label: 'Customers', shortLabel: 'Customers', icon: Building2, roles: ['SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE'] },
   { to: '/procurement', label: 'Transporters & Drivers', shortLabel: 'Transport', icon: Truck, roles: ['SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE', 'TRANSPORTER_ADMIN'] },
@@ -35,7 +35,7 @@ export const WORKSPACE_NAV_ITEMS: DockNavItem[] = [
 ];
 
 export function getMobileDockItems(visibleNav: DockNavItem[]): DockNavItem[] {
-  const preferred = ['/', '/shipments', '/finance'];
+  const preferred = ['/operations', '/shipments', '/finance'];
   const picked: DockNavItem[] = [];
   for (const path of preferred) {
     const found = visibleNav.find((n) => n.to === path);
@@ -89,7 +89,7 @@ function SidebarNavLink({ item }: { item: DockNavItem }) {
   return (
     <NavLink
       to={item.to}
-      end={item.to === '/'}
+      end={item.to === '/operations'}
       className={({ isActive }) => {
         const active = isActive || isSettingsAlias || isFinanceAlias;
         return `min-h-[40px] flex items-center gap-2.5 pl-1.5 pr-3.5 rounded-full transition-colors whitespace-nowrap shrink-0 ${
@@ -146,7 +146,7 @@ export function DesktopSidebar() {
       className="hidden md:flex md:flex-col md:w-56 lg:w-60 shrink-0 sticky top-0 h-screen bg-[#0B1A2E] text-white border-r border-white/10 no-print"
     >
       <div className="h-12 px-4 flex items-center gap-2.5 border-b border-white/10 shrink-0">
-        <NavLink to="/" className="flex items-center gap-2.5 min-w-0">
+        <NavLink to="/operations" className="flex items-center gap-2.5 min-w-0">
           <BrandMark logoUrl={branding.logoUrl} companyName={branding.companyName} size="sm" />
           <span className="font-display font-bold text-sm text-white truncate">
             {branding.companyName}
