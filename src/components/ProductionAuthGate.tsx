@@ -42,7 +42,6 @@ export function ProductionAuthGate() {
     sendMagicLink,
     sendPasswordReset,
     registerCustomer,
-    getHomePath,
     logout,
   } = useAuth();
   const navigate = useNavigate();
@@ -82,7 +81,7 @@ export function ProductionAuthGate() {
     setSubmitting(true);
     try {
       if (needsSetup) {
-        const signed = await setupInitialAdmin({ name, email, password, phone: phone || undefined });
+        await setupInitialAdmin({ name, email, password, phone: phone || undefined });
         navigate('/', { replace: true });
       } else if (supabaseConfig.configured) {
         if (mode === 'magic') {
