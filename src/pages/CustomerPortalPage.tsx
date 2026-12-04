@@ -352,9 +352,9 @@ export function CustomerPortalPage() {
           {/* Editorial 2-line Greeting + Avatar + Quote Action */}
           <div className="flex items-start justify-between gap-4">
             <div className="min-w-0">
-              <h1 className="font-display text-3xl sm:text-4xl font-bold text-[#0B1A2E] tracking-[-0.03em] leading-[1.06]">
-                <span className="block">{getTimeGreeting()},</span>
-                <span className="block truncate">{greetingName}</span>
+              <h1 className="dashboard-greeting overflow-visible py-2 font-display text-3xl sm:text-4xl font-bold text-[#0B1A2E] tracking-[-0.03em] leading-[1.5]">
+                <span className="block pb-1">{getTimeGreeting()},</span>
+                <span className="block break-words pb-1">{greetingName}</span>
               </h1>
               <p className="mt-1.5 text-xs font-medium text-slate-500">Customer cargo overview</p>
             </div>
