@@ -28,6 +28,8 @@ export interface MapShipmentPoint {
   lng?: number | null;
   vehicleReg?: string | null;
   lastLocation?: string | null;
+  locationSource?: 'GPS' | 'MILESTONE' | 'ROUTE' | string | null;
+  locationUpdatedAt?: string | null;
 }
 
 export interface UserLocationState {
