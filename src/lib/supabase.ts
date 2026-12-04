@@ -175,8 +175,7 @@ export async function signInWithSupabaseGoogle(nextPath?: string): Promise<void>
     options: {
       redirectTo: callbackUrl.toString(),
       queryParams: {
-        access_type: 'offline',
-        prompt: 'consent',
+        prompt: 'select_account',
       },
     },
   });
