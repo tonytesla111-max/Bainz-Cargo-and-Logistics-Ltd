@@ -977,6 +977,7 @@ router.get('/shipments/:id', authenticate, (req: AuthedRequest, res: Response) =
        LEFT JOIN vehicles v ON v.id = gl.vehicleId
        LEFT JOIN drivers d ON d.id = gl.driverId
        WHERE gl.shipmentId = ? ${gpsConsentFilter}
+         AND EXISTS (SELECT 1 FROM shipment_legs sl WHERE sl.id = gl.shipmentLegId AND sl.gpsSharingConsent = 1 AND sl.status IN ('ASSIGNED','COLLECTED','IN_TRANSIT','DELAYED'))
        ORDER BY gl.recordedAt DESC LIMIT 50`
     )
     .all(req.params.id);
