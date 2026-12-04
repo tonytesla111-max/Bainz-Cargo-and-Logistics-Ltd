@@ -141,6 +141,41 @@ router.get('/public/track/:trackingNumber', publicTrackLimiter, (req: Request, r
   res.json({ branding, shipment: publicShipment, legs, customs, timeline, deliveryConfirmation, currentLocation });
 });
 
+// Shared map feed for operational partners, scoped to each authenticated user's shipments.
+router.get('/shipments/role-map', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE', 'CLEARING_AGENT', 'TRANSPORTER_ADMIN', 'DRIVER', 'CUSTOMER'), (req: AuthedRequest, res: Response) => {
+  const filters = ["s.status NOT IN ('DELIVERED','CANCELLED')"];
+  const params: unknown[] = [];
+  const role = req.user!.role;
+  if (role === 'CUSTOMER') {
+    filters.push('s.customerId = ?');
+    params.push(req.user!.customerId || '');
+  } else if (role === 'TRANSPORTER_ADMIN') {
+    filters.push('(s.transporterId = ? OR EXISTS (SELECT 1 FROM shipment_legs l WHERE l.shipmentId = s.id AND l.transporterId = ?))');
+    params.push(req.user!.transporterId || '', req.user!.transporterId || '');
+  } else if (role === 'DRIVER') {
+    filters.push('EXISTS (SELECT 1 FROM shipment_legs l WHERE l.shipmentId = s.id AND l.driverId = ?)');
+    params.push(req.user!.driverId || '');
+  } else if (role === 'CLEARING_AGENT') {
+    filters.push('EXISTS (SELECT 1 FROM customs_cases cc WHERE cc.shipmentId = s.id AND cc.clearingAgentId = ?)');
+    params.push(req.user!.clearingAgentId || '');
+  }
+  const rows = db.prepare(`
+    SELECT s.id, s.trackingNumber, s.originCity, s.destCity, s.status, s.vehicleReg,
+      COALESCE((SELECT gl.latitude FROM gps_locations gl WHERE gl.shipmentId = s.id AND gl.consentVerified = 1 AND EXISTS (SELECT 1 FROM shipment_legs sl WHERE sl.id = gl.shipmentLegId AND sl.gpsSharingConsent = 1 AND sl.status IN ('ASSIGNED','COLLECTED','IN_TRANSIT','DELAYED')) ORDER BY gl.recordedAt DESC LIMIT 1),
+               (SELECT te.latitude FROM tracking_events te WHERE te.shipmentId = s.id AND te.isPublic = 1 AND te.latitude IS NOT NULL AND te.longitude IS NOT NULL ORDER BY te.recordedAt DESC LIMIT 1)) as lat,
+      COALESCE((SELECT gl.longitude FROM gps_locations gl WHERE gl.shipmentId = s.id AND gl.consentVerified = 1 AND EXISTS (SELECT 1 FROM shipment_legs sl WHERE sl.id = gl.shipmentLegId AND sl.gpsSharingConsent = 1 AND sl.status IN ('ASSIGNED','COLLECTED','IN_TRANSIT','DELAYED')) ORDER BY gl.recordedAt DESC LIMIT 1),
+               (SELECT te.longitude FROM tracking_events te WHERE te.shipmentId = s.id AND te.isPublic = 1 AND te.latitude IS NOT NULL AND te.longitude IS NOT NULL ORDER BY te.recordedAt DESC LIMIT 1)) as lng,
+      CASE WHEN EXISTS (SELECT 1 FROM gps_locations gl WHERE gl.shipmentId = s.id AND gl.consentVerified = 1 AND EXISTS (SELECT 1 FROM shipment_legs sl WHERE sl.id = gl.shipmentLegId AND sl.gpsSharingConsent = 1 AND sl.status IN ('ASSIGNED','COLLECTED','IN_TRANSIT','DELAYED'))) THEN 'GPS'
+           WHEN EXISTS (SELECT 1 FROM tracking_events te WHERE te.shipmentId = s.id AND te.isPublic = 1 AND te.latitude IS NOT NULL AND te.longitude IS NOT NULL) THEN 'MILESTONE'
+           ELSE 'ROUTE' END as locationSource,
+      COALESCE((SELECT gl.recordedAt FROM gps_locations gl WHERE gl.shipmentId = s.id AND gl.consentVerified = 1 AND EXISTS (SELECT 1 FROM shipment_legs sl WHERE sl.id = gl.shipmentLegId AND sl.gpsSharingConsent = 1 AND sl.status IN ('ASSIGNED','COLLECTED','IN_TRANSIT','DELAYED')) ORDER BY gl.recordedAt DESC LIMIT 1),
+               (SELECT te.recordedAt FROM tracking_events te WHERE te.shipmentId = s.id AND te.isPublic = 1 AND te.latitude IS NOT NULL AND te.longitude IS NOT NULL ORDER BY te.recordedAt DESC LIMIT 1)) as locationUpdatedAt,
+      COALESCE((SELECT te.location FROM tracking_events te WHERE te.shipmentId = s.id AND te.isPublic = 1 ORDER BY te.recordedAt DESC LIMIT 1), s.destCity) as lastLocation
+    FROM shipments s WHERE ${filters.join(' AND ')} ORDER BY s.updatedAt DESC
+  `).all(...params);
+  res.json({ data: rows });
+});
+
 // ── DRIVER PORTAL DEDICATED TRIPS LIST ───────────────────────────────────────
 router.get('/driver/my-trips', authenticate, authorize('DRIVER', 'SUPER_ADMIN', 'OPERATIONS'), (req: AuthedRequest, res: Response) => {
   const driverId = req.user!.role === 'DRIVER' ? req.user!.driverId : String(req.query.driverId || '');
