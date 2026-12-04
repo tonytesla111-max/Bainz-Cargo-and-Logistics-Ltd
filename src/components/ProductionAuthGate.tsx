@@ -43,8 +43,10 @@ export function ProductionAuthGate() {
     sendPasswordReset,
     registerCustomer,
     getHomePath,
+    logout,
   } = useAuth();
   const navigate = useNavigate();
+  const isAdminRoute = typeof window !== 'undefined' && window.location.pathname === '/admin';
   // Do not expose public first-admin bootstrap until the owner explicitly authorizes the admin identity.
   const needsSetup = false;
   const [mode, setMode] = useState<'login' | 'register' | 'magic' | 'reset'>('login');
@@ -66,7 +68,7 @@ export function ProductionAuthGate() {
     setInfoMsg(null);
     setOauthLoading(true);
     try {
-      await loginWithGoogle();
+      await loginWithGoogle(isAdminRoute ? '/admin' : undefined);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to start Google Sign-In.');
       setOauthLoading(false);
@@ -111,12 +113,20 @@ export function ProductionAuthGate() {
           return;
         }
         const signed = await loginWithSupabase(email, password);
+        if (isAdminRoute && signed.role !== 'SUPER_ADMIN') {
+          await logout();
+          throw new Error('This email is not authorized as a Bainz Super Administrator. Use an approved administrator email.');
+        }
         navigate(getHomePath(signed.role), { replace: true });
       } else if (mode === 'register') {
         const signed = await registerCustomer({ companyName, name, email, phone, password, city });
         navigate(getHomePath(signed.role), { replace: true });
       } else {
         const signed = await login(email, password);
+        if (isAdminRoute && signed.role !== 'SUPER_ADMIN') {
+          await logout();
+          throw new Error('This email is not authorized as a Bainz Super Administrator. Use an approved administrator email.');
+        }
         navigate(getHomePath(signed.role), { replace: true });
       }
     } catch (err) {
@@ -150,7 +160,7 @@ export function ProductionAuthGate() {
                     ? 'Passwordless Magic Link Sign In'
                     : mode === 'reset'
                       ? 'Reset Account Password'
-                      : 'Freight Operations & Partner Sign In'}
+                      : isAdminRoute ? 'Super Administrator Sign In' : 'Freight Operations & Partner Sign In'}
             </p>
           </div>
         </div>
@@ -215,7 +225,7 @@ export function ProductionAuthGate() {
           )}
 
           {!needsSetup && mode === 'login' && (
-            <p className="rounded-xl border border-slate-100 bg-[#F3F6FA] p-3 text-xs leading-relaxed text-slate-600">Sign in with your Bainz staff, customer, driver, or partner account. Customers can register a portal account below, or open the Operations Dashboard directly.</p>
+            <p className="rounded-xl border border-slate-100 bg-[#F3F6FA] p-3 text-xs leading-relaxed text-slate-600">{isAdminRoute ? 'Restricted access: only approved Bainz Super Administrator accounts can enter the administration workspace.' : 'Sign in with your Bainz staff, customer, driver, or partner account. Customers can register a portal account below, or open the Operations Dashboard directly.'}</p>
           )}
 
           <FormField label="Email Address" required>
@@ -269,7 +279,7 @@ export function ProductionAuthGate() {
           {!needsSetup && (
             <div className="pt-2 border-t border-slate-100 space-y-2 text-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <button
+                {!isAdminRoute && <button
                   type="button"
                   onClick={() => {
                     setError(null);
@@ -279,7 +289,7 @@ export function ProductionAuthGate() {
                   className="font-semibold text-[#0B1A2E] hover:underline cursor-pointer"
                 >
                   {mode === 'login' ? 'New customer? Register account' : 'Already have an account? Sign in'}
-                </button>
+                </button>}
                 <Link to="/track" className="inline-flex items-center gap-1 text-slate-600 hover:text-[#0B1A2E] font-medium">
                   Track Cargo <ArrowRight size={12} />
                 </Link>
