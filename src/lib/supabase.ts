@@ -25,7 +25,7 @@ const DEFAULT_BUCKETS = {
 
 const ENV_URL = ((import.meta.env.VITE_SUPABASE_URL as string | undefined) || '').trim().replace(/\/+$/, '');
 const ENV_ANON_KEY = ((import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined) || '').trim();
-const AUTH_REDIRECT_BASE = ((import.meta.env.VITE_APP_URL as string | undefined) || window.location.origin).trim().replace(/\\/+$/, '');
+const AUTH_REDIRECT_BASE = ((import.meta.env.VITE_APP_URL as string | undefined) || (typeof window !== 'undefined' ? window.location.origin : '')).trim().replace(/\\/+$/, '');
 
 let cachedConfig: SupabaseClientConfig | null = null;
 let cachedConfigPromise: Promise<SupabaseClientConfig> | null = null;
