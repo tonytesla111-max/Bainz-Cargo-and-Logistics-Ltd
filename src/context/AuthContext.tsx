@@ -213,7 +213,7 @@ export function getHomePathForRole(role?: UserRole | null): string {
     case 'TRANSPORTER_ADMIN':
       return '/procurement';
     default:
-      return '/';
+      return '/operations';
   }
 }
 
