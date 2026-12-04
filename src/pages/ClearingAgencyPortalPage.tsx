@@ -272,7 +272,7 @@ export function ClearingAgencyPortalPage() {
         <PiloTabHero
           title={`${getTimeGreeting()}, ${user?.clearingAgentName || 'Clearing Agency'}`}
           subtitle="Declarations & border release"
-          mapPoints={cases.length > 0 ? mapPoints : undefined}
+          mapPoints={cases.length > 0 || liveMapPoints.length > 0 ? mapPoints : undefined}
           primaryAction={{
             title: 'Pending Clearance Queue',
             subtitle: `${pendingCount} case(s) awaiting declaration or release`,
