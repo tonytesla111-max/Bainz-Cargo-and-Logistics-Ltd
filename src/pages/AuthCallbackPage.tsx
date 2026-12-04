@@ -8,7 +8,7 @@ import { ApiError } from '../lib/api';
 import { updateSupabasePassword } from '../lib/supabase';
 
 export function AuthCallbackPage() {
-  const { branding, completeSupabaseCallback } = useAuth();
+  const { branding, completeSupabaseCallback, logout } = useAuth();
   const navigate = useNavigate();
   const ranRef = useRef(false);
 
@@ -26,7 +26,11 @@ export function AuthCallbackPage() {
     void (async () => {
       try {
         const result = await completeSupabaseCallback();
-        const destination = result.nextPath || getHomePathForRole(result.user.role);
+        if (result.nextPath === '/admin' && result.user.role !== 'SUPER_ADMIN') {
+          await logout();
+          throw new Error('This email is not authorized as a Bainz Super Administrator. Use an approved administrator email.');
+        }
+        const destination = result.nextPath === '/admin' ? getHomePathForRole(result.user.role) : (result.nextPath || getHomePathForRole(result.user.role));
         setTargetPath(destination);
 
         if (result.type === 'recovery') {
