@@ -127,6 +127,21 @@ export function DriverPortalPage() {
     return () => navigator.geolocation.clearWatch(watchId);
   }, [gpsSharing, activeTrip?.shipmentId, activeTrip?.legId, activeTrip?.legStatus]);
 
+  const toggleGpsSharing = async () => {
+    if (!activeTrip) return;
+    if (gpsSharing) {
+      try {
+        await api.post(`/shipments/${activeTrip.shipmentId}/gps/stop`, { shipmentLegId: activeTrip.legId });
+        setGpsSharing(false);
+        setSuccess('Live location sharing stopped.');
+      } catch (err) {
+        setError(err instanceof ApiError ? err.message : 'Unable to stop location sharing.');
+      }
+      return;
+    }
+    setGpsSharing(true);
+  };
+
   const updateLegStage = async (trip: DriverTrip, status: 'COLLECTED' | 'IN_TRANSIT') => {
     setError(null);
     try {
@@ -401,7 +416,7 @@ export function DriverPortalPage() {
                 />
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <p className="text-xs text-slate-500">{gpsSharing ? 'GPS sharing is on. Your latest position is sent about every 15 seconds.' : 'GPS sharing is off. No live vehicle position is being sent.'}</p>
-                  <Button size="sm" variant={gpsSharing ? 'secondary' : 'primary'} onClick={() => setGpsSharing((value) => !value)}>
+                  <Button size="sm" variant={gpsSharing ? 'secondary' : 'primary'} onClick={toggleGpsSharing}>
                     {gpsSharing ? 'Stop Location Sharing' : 'Share Live Location'}
                   </Button>
                 </div>
