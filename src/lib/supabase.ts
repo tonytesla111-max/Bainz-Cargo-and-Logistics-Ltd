@@ -25,6 +25,7 @@ const DEFAULT_BUCKETS = {
 
 const ENV_URL = ((import.meta.env.VITE_SUPABASE_URL as string | undefined) || '').trim().replace(/\/+$/, '');
 const ENV_ANON_KEY = ((import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined) || '').trim();
+const AUTH_REDIRECT_BASE = ((import.meta.env.VITE_APP_URL as string | undefined) || window.location.origin).trim().replace(/\\/+$/, '');
 
 let cachedConfig: SupabaseClientConfig | null = null;
 let cachedConfigPromise: Promise<SupabaseClientConfig> | null = null;
@@ -132,7 +133,7 @@ export async function signUpWithSupabaseEmail(payload: {
     throw new Error('Cloud authentication is not configured for this workspace.');
   }
 
-  const redirectTo = typeof window !== 'undefined' ? `${window.location.origin}/auth/callback` : undefined;
+  const redirectTo = typeof window !== 'undefined' ? `${AUTH_REDIRECT_BASE}/auth/callback` : undefined;
   const { data, error } = await client.auth.signUp({
     email: payload.email.trim().toLowerCase(),
     password: payload.password,
@@ -164,7 +165,7 @@ export async function signInWithSupabaseGoogle(nextPath?: string): Promise<void>
     throw new Error('Cloud authentication is not configured for Google Sign-In.');
   }
 
-  const callbackUrl = new URL('/auth/callback', window.location.origin);
+  const callbackUrl = new URL(`${AUTH_REDIRECT_BASE}/auth/callback`);
   if (nextPath && nextPath.startsWith('/')) {
     callbackUrl.searchParams.set('next', nextPath);
   }
@@ -194,7 +195,7 @@ export async function sendSupabaseMagicLink(email: string): Promise<void> {
   const { error } = await client.auth.signInWithOtp({
     email: email.trim().toLowerCase(),
     options: {
-      emailRedirectTo: `${window.location.origin}/auth/callback`,
+      emailRedirectTo: `${AUTH_REDIRECT_BASE}/auth/callback`,
     },
   });
 
@@ -210,7 +211,7 @@ export async function sendSupabasePasswordReset(email: string): Promise<void> {
   }
 
   const { error } = await client.auth.resetPasswordForEmail(email.trim().toLowerCase(), {
-    redirectTo: `${window.location.origin}/auth/callback?type=recovery`,
+    redirectTo: `${AUTH_REDIRECT_BASE}/auth/callback?type=recovery`,
   });
 
   if (error) {
