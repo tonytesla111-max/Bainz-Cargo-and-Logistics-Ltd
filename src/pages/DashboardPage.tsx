@@ -86,9 +86,9 @@ export function DashboardPage() {
       {/* 2-line Editorial Greeting + Reports shortcut + Circular Avatar */}
       <div className="flex items-start justify-between gap-4">
         <div className="min-w-0">
-          <h1 className="font-display text-3xl sm:text-4xl font-bold text-[#0B1A2E] tracking-[-0.03em] leading-[1.06]">
+          <h1 className="overflow-visible py-1 font-display text-3xl sm:text-4xl font-bold text-[#0B1A2E] tracking-[-0.03em] leading-[1.2]">
             <span className="block">{greeting},</span>
-            <span className="block truncate">{displayName}</span>
+            <span className="block break-words">{displayName}</span>
           </h1>
           <p className="mt-1.5 text-xs font-medium text-slate-500">Active corridors</p>
         </div>
