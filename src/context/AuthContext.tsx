@@ -306,8 +306,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
       }
 
-      const onLoginRoute = typeof window !== 'undefined' && window.location.pathname === '/login';
-      if (!onLoginRoute && !isExplicitlySignedOut()) {
+      // Never bootstrap a public browsing session over an authentication flow.
+      // In particular, /admin must remain a clean entry point for privileged sign-in,
+      // and /auth/callback must finish exchanging the provider session first.
+      const currentPath = typeof window !== 'undefined' ? window.location.pathname : '/';
+      const onAuthenticationRoute = ['/login', '/admin', '/auth/callback'].includes(currentPath);
+      if (!onAuthenticationRoute && !isExplicitlySignedOut()) {
         try {
           const opsSession = await api.post<{ token: string; user: AuthUser }>('/auth/public-session');
           setExplicitSignedOut(false);
