@@ -42,6 +42,7 @@ export function ProductionAuthGate() {
     sendMagicLink,
     sendPasswordReset,
     registerCustomer,
+    getHomePath,
     logout,
   } = useAuth();
   const navigate = useNavigate();
@@ -81,8 +82,8 @@ export function ProductionAuthGate() {
     setSubmitting(true);
     try {
       if (needsSetup) {
-        await setupInitialAdmin({ name, email, password, phone: phone || undefined });
-        navigate('/', { replace: true });
+        const signed = await setupInitialAdmin({ name, email, password, phone: phone || undefined });
+        navigate(getHomePath(signed.role), { replace: true });
       } else if (supabaseConfig.configured) {
         if (mode === 'magic') {
           await sendMagicLink(email);
@@ -107,7 +108,7 @@ export function ProductionAuthGate() {
             setInfoMsg(`Verification email sent to ${email}. Confirm your address, then sign in.`);
             setMode('login');
           } else {
-            navigate('/', { replace: true });
+            navigate(getHomePath(res.user.role), { replace: true });
           }
           return;
         }
@@ -116,7 +117,7 @@ export function ProductionAuthGate() {
           await logout();
           throw new Error('This email is not authorized as a Bainz Super Administrator. Use an approved administrator email.');
         }
-        navigate('/', { replace: true });
+        navigate(getHomePath(signed.role), { replace: true });
       } else if (mode === 'register') {
         const signed = await registerCustomer({ companyName, name, email, phone, password, city });
         navigate(getHomePath(signed.role), { replace: true });
