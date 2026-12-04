@@ -165,7 +165,7 @@ export function CustomerPortalPage() {
 
   const loadAll = useCallback(async () => {
     try {
-      const [sh, qt, inv, tk, rt] = await Promise.all([
+      const [sh, qt, inv, tk, rt, map] = await Promise.all([
         api.get<{ data: CustShipment[] }>('/shipments'),
         api.get<{ data: CustQuote[] }>('/procurement/quotations'),
         api.get<{ data: CustInvoice[] }>('/finance/customer-invoices'),
