@@ -822,7 +822,7 @@ router.post('/login', authLimiter, async (req: Request, res: Response) => {
        LEFT JOIN transporters t ON t.id = u.transporterId
        LEFT JOIN clearing_agents ca ON ca.id = u.clearingAgentId
        LEFT JOIN drivers d ON d.id = u.driverId
-       WHERE u.email = ?`
+       WHERE lower(u.email) = lower(?)`
     )
     .get(email) as
     | {
