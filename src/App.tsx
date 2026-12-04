@@ -68,6 +68,17 @@ function CatchAllRedirect() {
   return <Navigate to={getHomePath(user.role)} replace />;
 }
 
+function PublicLandingRoute() {
+  const { user, loading } = useAuth();
+
+  if (loading) return <StartupScreen />;
+  // The public dashboard stays public for visitors, but an authenticated
+  // Super Administrator must never be left on the public landing page.
+  if (user?.role === 'SUPER_ADMIN') return <Navigate to="/operations" replace />;
+  return <PublicOperationsPage />;
+}
+
+
 export default function App() {
   const [quotaExceeded, setQuotaExceeded] = useState(false);
 
@@ -134,7 +145,7 @@ export default function App() {
               />
 
               {/* Internal Operations Control & Management Routes */}
-              <Route path="/" element={<PublicOperationsPage />} />
+              <Route path="/" element={<PublicLandingRoute />} />
               <Route
                 path="/operations"
                 element={
