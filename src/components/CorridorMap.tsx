@@ -339,10 +339,10 @@ function LeafletCorridorMap({
         bounds.push(oCoords, dCoords);
       }
 
-      const pos: [number, number] | null =
-        p.lat != null && p.lng != null && isValidLatLng(p.lat, p.lng)
-          ? [Number(p.lat), Number(p.lng)]
-          : dCoords || oCoords;
+      // Do not represent a route endpoint as the current vehicle location.
+      const pos: [number, number] | null = p.lat != null && p.lng != null && isValidLatLng(p.lat, p.lng)
+        ? [Number(p.lat), Number(p.lng)]
+        : null;
 
       if (pos) {
         const statusLabel = SHIPMENT_STATUS_META[p.status]?.label || p.status;
@@ -486,7 +486,9 @@ function GoogleShipmentMarker({
             </p>
             <p className="font-semibold">Status: {statusLabel}</p>
             {point.vehicleReg && <p>Vehicle: {point.vehicleReg}</p>}
-            {point.lastLocation && <p>Location: {point.lastLocation}</p>}
+            {point.lastLocation && <p>Last recorded location: {point.lastLocation}</p>}
+            <p className="font-semibold">{point.locationSource === 'GPS' ? 'GPS location' : point.locationSource === 'MILESTONE' ? 'Recorded checkpoint' : 'Route only — no GPS fix yet'}</p>
+            {point.locationUpdatedAt && <p>Updated: {new Date(point.locationUpdatedAt).toLocaleString()}</p>}
           </div>
         </InfoWindow>
       )}
@@ -647,14 +649,10 @@ function GoogleCorridorMapInner({
         oDots.push({ key: `${p.id}-orig`, label: p.originCity, pos: { lat: o[0], lng: o[1] } });
         bp.push({ lat: o[0], lng: o[1] }, { lat: d[0], lng: d[1] });
       }
-      const pos =
-        p.lat != null && p.lng != null && isValidLatLng(p.lat, p.lng)
-          ? { lat: Number(p.lat), lng: Number(p.lng) }
-          : d
-            ? { lat: d[0], lng: d[1] }
-            : o
-              ? { lat: o[0], lng: o[1] }
-              : null;
+      // Vehicle markers are reserved for actual recorded coordinates.
+      const pos = p.lat != null && p.lng != null && isValidLatLng(p.lat, p.lng)
+        ? { lat: Number(p.lat), lng: Number(p.lng) }
+        : null;
       if (pos) {
         markers.push({ point: p, pos });
         bp.push(pos);
