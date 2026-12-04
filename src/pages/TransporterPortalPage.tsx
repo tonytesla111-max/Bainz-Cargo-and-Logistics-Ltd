@@ -1,6 +1,7 @@
 import { CheckCircle2, Download, FileText, Plus, Receipt, ShieldCheck, Truck, Upload, Users } from 'lucide-react';
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { PiloTabHero } from '../components/PiloTabHero';
+import type { MapShipmentPoint } from '../components/CorridorMap';
 import { AlertBanner, Button, EmptyState, FormField, getTimeGreeting, Modal, PortalShell, SectionCard, StatusText } from '../components/ui';
 import { WorkspaceSwitcher } from '../components/WorkspaceSwitcher';
 import { useAuth } from '../context/AuthContext';
@@ -88,6 +89,7 @@ export function TransporterPortalPage() {
   const [tab, setTab] = useState<'rfqs' | 'assignments' | 'resources' | 'billing'>('rfqs');
   const [rfqs, setRfqs] = useState<PartnerRfq[]>([]);
   const [assignments, setAssignments] = useState<PartnerAssignment[]>([]);
+  const [liveMapPoints, setLiveMapPoints] = useState<MapShipmentPoint[]>([]);
   const [vehicles, setVehicles] = useState<PartnerVehicle[]>([]);
   const [drivers, setDrivers] = useState<PartnerDriver[]>([]);
   const [invoices, setInvoices] = useState<PartnerInvoice[]>([]);
@@ -135,6 +137,15 @@ export function TransporterPortalPage() {
   const [docExpiry, setDocExpiry] = useState('');
   const [docFile, setDocFile] = useState<File | null>(null);
 
+  const refreshPartnerMap = useCallback(async () => {
+    try {
+      const res = await api.get<{ data: MapShipmentPoint[] }>('/shipments/role-map');
+      setLiveMapPoints(res.data || []);
+    } catch {
+      // Keep the assigned route overview if the live map feed is temporarily unavailable.
+    }
+  }, []);
+
   const loadAll = useCallback(async () => {
     try {
       const requests: [
@@ -170,11 +181,19 @@ export function TransporterPortalPage() {
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Unable to load transporter workspace.');
     }
-  }, [user?.transporterId]);
+    void refreshPartnerMap();
+  }, [user?.transporterId, refreshPartnerMap]);
 
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
+
+  useEffect(() => {
+    if (tab !== 'assignments') return;
+    void refreshPartnerMap();
+    const refresh = window.setInterval(() => void refreshPartnerMap(), 15000);
+    return () => window.clearInterval(refresh);
+  }, [tab, refreshPartnerMap]);
 
   const handleSubmitBid = async (e: FormEvent) => {
     e.preventDefault();
@@ -303,7 +322,7 @@ export function TransporterPortalPage() {
       ? Math.round(((assignments.length - tripsNeedingDispatch) / assignments.length) * 100)
       : 100;
 
-  const mapPoints = assignments.map((a) => ({
+  const mapPoints = liveMapPoints.length ? liveMapPoints : assignments.map((a) => ({
     id: a.id,
     trackingNumber: a.trackingNumber,
     originCity: a.originCity,
