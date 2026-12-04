@@ -2,6 +2,7 @@ import { CheckCircle2, Clock, Download, FileCheck2, FileText, ListChecks, Search
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { PiloTabHero } from '../components/PiloTabHero';
+import type { MapShipmentPoint } from '../components/CorridorMap';
 import { AlertBanner, Button, EmptyState, FormField, getTimeGreeting, Modal, PortalShell, SearchBar, SectionCard, StatusText } from '../components/ui';
 import { WorkspaceSwitcher } from '../components/WorkspaceSwitcher';
 import { useAuth } from '../context/AuthContext';
@@ -65,6 +66,7 @@ export function ClearingAgencyPortalPage() {
   const { user, branding } = useAuth();
   const navigate = useNavigate();
   const [cases, setCases] = useState<AgencyCase[]>([]);
+  const [liveMapPoints, setLiveMapPoints] = useState<MapShipmentPoint[]>([]);
   const [filter, setFilter] = useState<'pending' | 'all' | 'cleared'>('pending');
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(true);
@@ -90,6 +92,15 @@ export function ClearingAgencyPortalPage() {
   const [docFile, setDocFile] = useState<File | null>(null);
   const [uploading, setUploading] = useState(false);
 
+  const refreshAgencyMap = useCallback(async () => {
+    try {
+      const res = await api.get<{ data: MapShipmentPoint[] }>('/shipments/role-map');
+      setLiveMapPoints(res.data || []);
+    } catch {
+      // Retain the assigned customs-route overview if the map feed is unavailable.
+    }
+  }, []);
+
   const loadCases = useCallback(async () => {
     setLoading(true);
     try {
@@ -100,11 +111,17 @@ export function ClearingAgencyPortalPage() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [refreshAgencyMap]);
 
   useEffect(() => {
     void loadCases();
   }, [loadCases]);
+
+  useEffect(() => {
+    void refreshAgencyMap();
+    const refresh = window.setInterval(() => void refreshAgencyMap(), 15000);
+    return () => window.clearInterval(refresh);
+  }, [refreshAgencyMap]);
 
   const quickAdvanceStatus = async (c: AgencyCase, nextStatus: string) => {
     setError(null);
@@ -225,7 +242,7 @@ export function ClearingAgencyPortalPage() {
   });
 
   const clearedPct = cases.length > 0 ? Math.round((clearedCount / cases.length) * 100) : 0;
-  const mapPoints = cases.map((c) => ({
+  const mapPoints = liveMapPoints.length ? liveMapPoints : cases.map((c) => ({
     id: c.shipmentId,
     trackingNumber: c.trackingNumber,
     originCity: c.originCity,
