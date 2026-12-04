@@ -356,7 +356,9 @@ function LeafletCorridorMap({
               ${escapeHtml(p.originCity)} → ${escapeHtml(p.destCity)}<br/>
               Status: <b>${escapeHtml(statusLabel)}</b>
               ${p.vehicleReg ? `<br/>Vehicle: ${escapeHtml(p.vehicleReg)}` : ''}
-              ${p.lastLocation ? `<br/>Location: ${escapeHtml(p.lastLocation)}` : ''}
+              ${p.lastLocation ? `<br/>Last recorded location: ${escapeHtml(p.lastLocation)}` : ''}<br/>
+              <b>${p.locationSource === 'GPS' ? 'GPS location' : p.locationSource === 'MILESTONE' ? 'Recorded checkpoint' : 'Route only — no GPS fix yet'}</b>
+              ${p.locationUpdatedAt ? `<br/>Updated: ${escapeHtml(new Date(p.locationUpdatedAt).toLocaleString())}` : ''}
             </div>`,
             { maxWidth: 220 }
           )
