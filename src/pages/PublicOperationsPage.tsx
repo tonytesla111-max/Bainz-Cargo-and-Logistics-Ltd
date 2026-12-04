@@ -114,9 +114,9 @@ export function PublicOperationsPage() {
         <div className="mt-8 flex flex-col justify-between gap-4 rounded-2xl border border-slate-200 bg-white p-6 sm:flex-row sm:items-center">
           <div>
             <h3 className="font-bold">Need access to your account?</h3>
-            <p className="mt-1 text-sm text-slate-500">Customers, transport partners and staff can sign in to their assigned workspace.</p>
+            <p className="mt-1 text-sm text-slate-500">Customers, drivers, transport partners and staff: sign in here using the account assigned to your role.</p>
           </div>
-          <Link to="/admin" className="inline-flex shrink-0 items-center gap-2 text-sm font-bold text-[#B84B00] hover:underline">Account sign in <ArrowRight size={15} /></Link>
+          <Link to="/login" className="inline-flex shrink-0 items-center gap-2 text-sm font-bold text-[#B84B00] hover:underline">Sign in to your account <ArrowRight size={15} /></Link>
         </div>
       </section>
       <footer className="border-t border-slate-200 bg-white px-5 py-6 text-center text-xs text-slate-500">
