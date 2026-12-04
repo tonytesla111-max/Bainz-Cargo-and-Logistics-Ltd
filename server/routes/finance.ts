@@ -988,12 +988,17 @@ router.get('/analytics/dashboard', authenticate, authorize('SUPER_ADMIN', 'MANAG
   const activeMapPoints = db
     .prepare(
       `SELECT s.id, s.trackingNumber, s.originCity, s.destCity, s.status, s.vehicleReg,
-              COALESCE(gl.latitude, te.latitude) as lat,
-              COALESCE(gl.longitude, te.longitude) as lng,
-              te.location as lastLocation
+              COALESCE((SELECT gl.latitude FROM gps_locations gl WHERE gl.shipmentId = s.id AND gl.consentVerified = 1 ORDER BY gl.recordedAt DESC LIMIT 1),
+                       (SELECT te.latitude FROM tracking_events te WHERE te.shipmentId = s.id AND te.isPublic = 1 AND te.latitude IS NOT NULL AND te.longitude IS NOT NULL ORDER BY te.recordedAt DESC LIMIT 1)) as lat,
+              COALESCE((SELECT gl.longitude FROM gps_locations gl WHERE gl.shipmentId = s.id AND gl.consentVerified = 1 ORDER BY gl.recordedAt DESC LIMIT 1),
+                       (SELECT te.longitude FROM tracking_events te WHERE te.shipmentId = s.id AND te.isPublic = 1 AND te.latitude IS NOT NULL AND te.longitude IS NOT NULL ORDER BY te.recordedAt DESC LIMIT 1)) as lng,
+              CASE WHEN EXISTS (SELECT 1 FROM gps_locations gl WHERE gl.shipmentId = s.id AND gl.consentVerified = 1) THEN 'GPS'
+                   WHEN EXISTS (SELECT 1 FROM tracking_events te WHERE te.shipmentId = s.id AND te.isPublic = 1 AND te.latitude IS NOT NULL AND te.longitude IS NOT NULL) THEN 'MILESTONE'
+                   ELSE 'ROUTE' END as locationSource,
+              COALESCE((SELECT gl.recordedAt FROM gps_locations gl WHERE gl.shipmentId = s.id AND gl.consentVerified = 1 ORDER BY gl.recordedAt DESC LIMIT 1),
+                       (SELECT te.recordedAt FROM tracking_events te WHERE te.shipmentId = s.id AND te.isPublic = 1 AND te.latitude IS NOT NULL AND te.longitude IS NOT NULL ORDER BY te.recordedAt DESC LIMIT 1)) as locationUpdatedAt,
+              COALESCE((SELECT te.location FROM tracking_events te WHERE te.shipmentId = s.id AND te.isPublic = 1 ORDER BY te.recordedAt DESC LIMIT 1), s.destCity) as lastLocation
        FROM shipments s
-       LEFT JOIN gps_locations gl ON gl.id = (SELECT id FROM gps_locations WHERE shipmentId = s.id ORDER BY recordedAt DESC LIMIT 1)
-       LEFT JOIN tracking_events te ON te.id = (SELECT id FROM tracking_events WHERE shipmentId = s.id AND latitude IS NOT NULL ORDER BY recordedAt DESC LIMIT 1)
        WHERE s.status NOT IN ('DELIVERED','CANCELLED')`
     )
     .all();
