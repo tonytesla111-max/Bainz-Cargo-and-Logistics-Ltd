@@ -123,8 +123,22 @@ router.get('/public/track/:trackingNumber', publicTrackLimiter, (req: Request, r
     .prepare('SELECT companyName, logoUrl, phone, email, website, timezone FROM company_settings WHERE id = ?')
     .get('default');
 
+  const currentLocation = db.prepare(`
+    SELECT
+      COALESCE((SELECT gl.latitude FROM gps_locations gl WHERE gl.shipmentId = ? AND gl.consentVerified = 1 ORDER BY gl.recordedAt DESC LIMIT 1),
+               (SELECT te.latitude FROM tracking_events te WHERE te.shipmentId = ? AND te.isPublic = 1 AND te.latitude IS NOT NULL AND te.longitude IS NOT NULL ORDER BY te.recordedAt DESC LIMIT 1)) as lat,
+      COALESCE((SELECT gl.longitude FROM gps_locations gl WHERE gl.shipmentId = ? AND gl.consentVerified = 1 ORDER BY gl.recordedAt DESC LIMIT 1),
+               (SELECT te.longitude FROM tracking_events te WHERE te.shipmentId = ? AND te.isPublic = 1 AND te.latitude IS NOT NULL AND te.longitude IS NOT NULL ORDER BY te.recordedAt DESC LIMIT 1)) as lng,
+      CASE WHEN EXISTS (SELECT 1 FROM gps_locations gl WHERE gl.shipmentId = ? AND gl.consentVerified = 1) THEN 'GPS'
+           WHEN EXISTS (SELECT 1 FROM tracking_events te WHERE te.shipmentId = ? AND te.isPublic = 1 AND te.latitude IS NOT NULL AND te.longitude IS NOT NULL) THEN 'MILESTONE'
+           ELSE 'ROUTE' END as locationSource,
+      COALESCE((SELECT gl.recordedAt FROM gps_locations gl WHERE gl.shipmentId = ? AND gl.consentVerified = 1 ORDER BY gl.recordedAt DESC LIMIT 1),
+               (SELECT te.recordedAt FROM tracking_events te WHERE te.shipmentId = ? AND te.isPublic = 1 AND te.latitude IS NOT NULL AND te.longitude IS NOT NULL ORDER BY te.recordedAt DESC LIMIT 1)) as locationUpdatedAt,
+      COALESCE((SELECT te.location FROM tracking_events te WHERE te.shipmentId = ? AND te.isPublic = 1 ORDER BY te.recordedAt DESC LIMIT 1), ?) as lastLocation
+  `).get(shipment.id, shipment.id, shipment.id, shipment.id, shipment.id, shipment.id, shipment.id, shipment.id, shipment.id, shipment.destCity) || null;
+
   const { id: _hiddenId, ...publicShipment } = shipment;
-  res.json({ branding, shipment: publicShipment, legs, customs, timeline, deliveryConfirmation });
+  res.json({ branding, shipment: publicShipment, legs, customs, timeline, deliveryConfirmation, currentLocation });
 });
 
 // ── DRIVER PORTAL DEDICATED TRIPS LIST ───────────────────────────────────────
