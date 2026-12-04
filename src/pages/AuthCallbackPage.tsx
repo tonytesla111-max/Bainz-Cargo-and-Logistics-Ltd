@@ -51,7 +51,7 @@ export function AuthCallbackPage() {
         setStatus('error');
       }
     })();
-  }, [completeSupabaseCallback, navigate]);
+  }, [completeSupabaseCallback, logout, navigate]);
 
   const handleSetRecoveryPassword = async (e: FormEvent) => {
     e.preventDefault();
