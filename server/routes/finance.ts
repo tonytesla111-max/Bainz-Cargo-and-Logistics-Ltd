@@ -15,6 +15,21 @@ import {
 
 const router = Router();
 
+// Public dashboard exposes aggregate operational indicators only. No customer, shipment,
+// tracking identifier, financial, invoice, or employee-level records are returned.
+router.get('/analytics/public-dashboard', (_req: Request, res: Response) => {
+  const summary = db.prepare(
+    `SELECT
+      COUNT(*) AS totalShipments,
+      COALESCE(SUM(CASE WHEN status NOT IN ('DELIVERED', 'CANCELLED') THEN 1 ELSE 0 END), 0) AS activeShipments,
+      COALESCE(SUM(CASE WHEN status = 'DELIVERED' THEN 1 ELSE 0 END), 0) AS deliveredShipments,
+      COALESCE(SUM(CASE WHEN status IN ('DELAYED', 'EXCEPTION_REPORTED') THEN 1 ELSE 0 END), 0) AS delayedShipments
+     FROM shipments`
+  ).get();
+  res.setHeader('Cache-Control', 'public, max-age=60, s-maxage=60');
+  res.json({ summary });
+});
+
 // ══════════════════════════════════════════════════════════════════════════════
 // 1. CUSTOMER RECEIVABLES LEDGER (Invoices, Line Items, Credit Notes, Receipts)
 // ══════════════════════════════════════════════════════════════════════════════
