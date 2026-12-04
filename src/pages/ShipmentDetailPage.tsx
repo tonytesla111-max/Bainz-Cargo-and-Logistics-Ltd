@@ -345,9 +345,9 @@ export function ShipmentDetailPage() {
   const [editWaybill, setEditWaybill] = useState('');
   const [savingEdit, setSavingEdit] = useState(false);
 
-  const loadDetail = useCallback(async () => {
+  const loadDetail = useCallback(async (silent = false) => {
     if (!id) return;
-    setLoading(true);
+    if (!silent) setLoading(true);
     try {
       const res = await api.get<ShipmentDetailPayload>(`/shipments/${id}`);
       setDetail(res);
@@ -366,13 +366,19 @@ export function ShipmentDetailPage() {
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Unable to load shipment details.');
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, [id]);
 
   useEffect(() => {
     void loadDetail();
   }, [loadDetail]);
+
+  useEffect(() => {
+    if (!detail || ['DELIVERED', 'CANCELLED'].includes(detail.shipment.status)) return;
+    const refresh = window.setInterval(() => void loadDetail(true), 15000);
+    return () => window.clearInterval(refresh);
+  }, [detail?.shipment.status, loadDetail]);
 
   useEffect(() => {
     if (!canEditOps) return;
