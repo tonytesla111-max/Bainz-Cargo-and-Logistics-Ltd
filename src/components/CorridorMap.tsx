@@ -357,7 +357,7 @@ function LeafletCorridorMap({
               Status: <b>${escapeHtml(statusLabel)}</b>
               ${p.vehicleReg ? `<br/>Vehicle: ${escapeHtml(p.vehicleReg)}` : ''}
               ${p.lastLocation ? `<br/>Last recorded location: ${escapeHtml(p.lastLocation)}` : ''}<br/>
-              <b>${p.locationSource === 'GPS' ? 'GPS location' : p.locationSource === 'MILESTONE' ? 'Recorded checkpoint' : 'Route only — no GPS fix yet'}</b>
+              <b>${p.locationSource === 'GPS' ? (p.locationUpdatedAt && Date.now() - new Date(p.locationUpdatedAt).getTime() < 120000 ? 'Live GPS position' : 'Last GPS fix — may be stale') : p.locationSource === 'MILESTONE' ? 'Recorded checkpoint' : 'Route only — no GPS fix yet'}</b>
               ${p.locationUpdatedAt ? `<br/>Updated: ${escapeHtml(new Date(p.locationUpdatedAt).toLocaleString())}` : ''}
             </div>`,
             { maxWidth: 220 }
@@ -489,7 +489,7 @@ function GoogleShipmentMarker({
             <p className="font-semibold">Status: {statusLabel}</p>
             {point.vehicleReg && <p>Vehicle: {point.vehicleReg}</p>}
             {point.lastLocation && <p>Last recorded location: {point.lastLocation}</p>}
-            <p className="font-semibold">{point.locationSource === 'GPS' ? 'GPS location' : point.locationSource === 'MILESTONE' ? 'Recorded checkpoint' : 'Route only — no GPS fix yet'}</p>
+            <p className="font-semibold">{point.locationSource === 'GPS' ? (point.locationUpdatedAt && Date.now() - new Date(point.locationUpdatedAt).getTime() < 120000 ? 'Live GPS position' : 'Last GPS fix — may be stale') : point.locationSource === 'MILESTONE' ? 'Recorded checkpoint' : 'Route only — no GPS fix yet'}</p>
             {point.locationUpdatedAt && <p>Updated: {new Date(point.locationUpdatedAt).toLocaleString()}</p>}
           </div>
         </InfoWindow>
