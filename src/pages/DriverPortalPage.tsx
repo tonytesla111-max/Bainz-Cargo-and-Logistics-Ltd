@@ -95,6 +95,10 @@ export function DriverPortalPage() {
   }, [loadTrips]);
 
   useEffect(() => {
+    setDriverGps(null);
+  }, [activeTrip?.legId]);
+
+  useEffect(() => {
     if (!gpsSharing || !activeTrip || !['ASSIGNED', 'COLLECTED', 'IN_TRANSIT', 'DELAYED'].includes(activeTrip.legStatus)) return;
     if (!navigator.geolocation) {
       setError('This device does not support GPS location sharing.');
