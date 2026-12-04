@@ -3,6 +3,7 @@ import {
   Download,
   FileText,
   MessageSquare,
+  MapPinned,
   Package,
   Plus,
   Receipt,
@@ -27,6 +28,7 @@ import {
   TabBar,
 } from '../components/ui';
 import { WorkspaceSwitcher } from '../components/WorkspaceSwitcher';
+import { CorridorMap, type MapShipmentPoint } from '../components/CorridorMap';
 import { useAuth } from '../context/AuthContext';
 import { api, ApiError } from '../lib/api';
 import {
@@ -127,6 +129,7 @@ export function CustomerPortalPage() {
 
   const [tab, setTab] = useState<'shipments' | 'quotations' | 'invoices' | 'support'>('shipments');
   const [shipments, setShipments] = useState<CustShipment[]>([]);
+  const [mapPoints, setMapPoints] = useState<MapShipmentPoint[]>([]);
   const [quotations, setQuotations] = useState<CustQuote[]>([]);
   const [invoices, setInvoices] = useState<CustInvoice[]>([]);
   const [tickets, setTickets] = useState<CustTicket[]>([]);
@@ -168,8 +171,10 @@ export function CustomerPortalPage() {
         api.get<{ data: CustInvoice[] }>('/finance/customer-invoices'),
         api.get<{ data: CustTicket[] }>('/support'),
         api.get<{ data: RoutePreset[] }>('/routes'),
+        api.get<{ data: MapShipmentPoint[] }>('/shipments/customer/map').catch(() => ({ data: [] as MapShipmentPoint[] })),
       ]);
       setShipments(sh.data || []);
+      setMapPoints(map.data || []);
       setQuotations(qt.data || []);
       setInvoices(inv.data || []);
       setTickets(tk.data || []);
@@ -408,7 +413,30 @@ export function CustomerPortalPage() {
           <AlertBanner type="success" message={success} onClose={() => setSuccess(null)} />
 
           {tab === 'shipments' && (
-            <SectionCard title="My Shipments" icon={Package} noPadding>
+            <>
+              <SectionCard
+                title="My Cargo Map"
+                subtitle="See the latest shared cargo positions and each shipment's route"
+                icon={MapPinned}
+              >
+                {mapPoints.length > 0 ? (
+                  <>
+                    <div className="mb-3 flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
+                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-1 font-semibold text-emerald-700">
+                        <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" /> {mapPoints.filter((p) => p.locationSource === 'GPS').length} GPS position(s)
+                      </span>
+                      <span>GPS appears when the assigned driver has consented to share location; other markers show the recorded route or milestone, not a live vehicle position.</span>
+                    </div>
+                    <CorridorMap points={mapPoints} height={430} mobileHeight={300} gestureHandling="greedy" />
+                  </>
+                ) : (
+                  <EmptyState
+                    title="No active cargo to display"
+                    description="Your active shipments will appear here once a booking is underway."
+                  />
+                )}
+              </SectionCard>
+              <SectionCard title="My Shipments" icon={Package} noPadding>
               <div className="px-4 py-2.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs font-medium text-slate-500">Booking &amp; transit status</span>
                 <SearchBar
@@ -480,7 +508,8 @@ export function CustomerPortalPage() {
                   })}
                 </div>
               )}
-            </SectionCard>
+              </SectionCard>
+            </>
           )}
 
           {tab === 'quotations' && (
