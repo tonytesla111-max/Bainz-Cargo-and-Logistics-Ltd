@@ -14,6 +14,7 @@ const CustomerPortalPage = lazy(() =>
 );
 const CustomersQuotationsPage = lazy(() => import('./pages/CustomersQuotationsPage').then((m) => ({ default: m.CustomersQuotationsPage })));
 const DashboardPage = lazy(() => import('./pages/DashboardPage').then((m) => ({ default: m.DashboardPage })));
+const PublicOperationsPage = lazy(() => import('./pages/PublicOperationsPage').then((m) => ({ default: m.PublicOperationsPage })));
 const DriverPortalPage = lazy(() => import('./pages/DriverPortalPage').then((m) => ({ default: m.DriverPortalPage })));
 const FinancePage = lazy(() => import('./pages/FinancePage').then((m) => ({ default: m.FinancePage })));
 const LiveMapPage = lazy(() => import('./pages/LiveMapPage').then((m) => ({ default: m.LiveMapPage })));
@@ -54,7 +55,7 @@ function RoleGuard({ roles, children, useInternalShell = true }: { roles: UserRo
   const { user, loading, getHomePath } = useAuth();
 
   if (loading) return <StartupScreen />;
-  if (!user) return <Navigate to="/login" replace />;
+  if (!user) return <Navigate to="/admin" replace />;
   if (!roles.includes(user.role)) return <Navigate to={getHomePath(user.role)} replace />;
   return useInternalShell ? <Layout>{children}</Layout> : <>{children}</>;
 }
@@ -63,7 +64,7 @@ function CatchAllRedirect() {
   const { user, loading, getHomePath } = useAuth();
 
   if (loading) return <StartupScreen />;
-  if (!user) return <Navigate to="/login" replace />;
+  if (!user) return <Navigate to="/" replace />;
   return <Navigate to={getHomePath(user.role)} replace />;
 }
 
@@ -102,7 +103,8 @@ export default function App() {
               {/* Public Cargo Tracking, Auth Callback & Sign In */}
               <Route path="/track" element={<PublicTrackingPage />} />
               <Route path="/auth/callback" element={<AuthCallbackPage />} />
-              <Route path="/login" element={<LoginRoute />} />
+              <Route path="/login" element={<Navigate to="/" replace />} />
+              <Route path="/admin" element={<LoginRoute />} />
 
               {/* Dedicated Simplified Partner & Customer Portals */}
               <Route
@@ -132,8 +134,9 @@ export default function App() {
               />
 
               {/* Internal Operations Control & Management Routes */}
+              <Route path="/" element={<PublicOperationsPage />} />
               <Route
-                path="/"
+                path="/operations"
                 element={
                   <RoleGuard roles={['SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE']}>
                     <DashboardPage />
