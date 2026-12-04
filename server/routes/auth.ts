@@ -26,6 +26,15 @@ import {
 
 const router = Router();
 
+function getSuperAdminEmails(): Set<string> {
+  return new Set(
+    (process.env.SUPABASE_ADMIN_EMAILS || '')
+      .split(',')
+      .map((email) => email.trim().toLowerCase())
+      .filter(Boolean)
+  );
+}
+
 const setupSchema = z.object({
   name: z.string().trim().min(2).max(100),
   email: z.string().trim().email().toLowerCase(),
@@ -188,6 +197,17 @@ router.post('/supabase-exchange', authLimiter, async (req: Request, res: Respons
     .get(sbUser.id, sbUser.email) as { id: string; supabaseUserId: string | null } | undefined;
 
   let targetUserId = existing?.id;
+  const normalizedSbEmail = (sbUser.email || '').trim().toLowerCase();
+  const isAuthorizedSuperAdmin = getSuperAdminEmails().has(normalizedSbEmail);
+
+  if (existing && isAuthorizedSuperAdmin) {
+    // The allowlist is authoritative for these explicitly designated administrators.
+    db.prepare(`UPDATE users SET role = 'SUPER_ADMIN', isActive = 1, updatedAt = datetime('now') WHERE id = ?`).run(existing.id);
+    void mirrorRowToSupabase(
+      'users',
+      db.prepare('SELECT * FROM users WHERE id = ?').get(existing.id) as Record<string, unknown>
+    );
+  }
 
   if (existing && (!existing.supabaseUserId || existing.supabaseUserId !== sbUser.id)) {
     db.prepare(`UPDATE users SET supabaseUserId = ?, avatarUrl = COALESCE(?, avatarUrl), updatedAt = datetime('now') WHERE id = ?`).run(
@@ -202,15 +222,8 @@ router.post('/supabase-exchange', authLimiter, async (req: Request, res: Respons
   }
 
   if (!targetUserId) {
-    const adminEmails = new Set(
-      (process.env.SUPABASE_ADMIN_EMAILS || '')
-        .split(',')
-        .map((e) => e.trim().toLowerCase())
-        .filter(Boolean)
-    );
-    const hasRealUsers =
-      (db.prepare(`SELECT COUNT(*) as c FROM users WHERE password NOT LIKE '!workspace-%'`).get() as { c: number }).c > 0;
-    const assignAdmin = adminEmails.has(sbUser.email) || !hasRealUsers;
+    // Only explicitly allowlisted addresses may receive the SUPER_ADMIN role.
+    const assignAdmin = isAuthorizedSuperAdmin;
 
     targetUserId = newId();
     const internalHash = `!supabase-${sbUser.provider}-${crypto.randomBytes(12).toString('hex')}`;
@@ -644,16 +657,20 @@ router.post('/quick-agency', authLimiter, (req: Request, res: Response) => {
 
 // POST /api/auth/setup — One-time Initial Super Administrator Setup (zero hardcoded credentials)
 router.post('/setup', authLimiter, async (req: Request, res: Response) => {
+  const parsed = setupSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(422).json({ message: 'Please provide valid administrator details.', errors: parsed.error.flatten() });
+    return;
+  }
+  if (!getSuperAdminEmails().has(parsed.data.email.trim().toLowerCase())) {
+    res.status(403).json({ message: 'This email address is not authorized for initial Super Administrator setup.' });
+    return;
+  }
   const activeAdminCount = (
     db.prepare(`SELECT COUNT(*) as c FROM users WHERE role = 'SUPER_ADMIN' AND isActive = 1 AND password NOT LIKE '!workspace-%'`).get() as { c: number }
   ).c;
   if (activeAdminCount > 0) {
-    res.status(403).json({ message: 'An active administrator already exists. Ask that administrator to create your account.' });
-    return;
-  }
-  const parsed = setupSchema.safeParse(req.body);
-  if (!parsed.success) {
-    res.status(422).json({ message: 'Please provide valid administrator details.', errors: parsed.error.flatten() });
+    res.status(403).json({ message: 'Initial setup is complete. Sign in with your authorized administrator account.' });
     return;
   }
   const pwErr = validatePasswordStrength(parsed.data.password);
