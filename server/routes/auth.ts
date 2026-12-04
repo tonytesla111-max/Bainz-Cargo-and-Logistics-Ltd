@@ -30,7 +30,7 @@ function getSuperAdminEmails(): Set<string> {
   // The approved Bainz Super Administrator identities.
   return new Set([
     'anthonykuc8@gmail.com',
-    'tonytesla@gmail.com',
+    'tonytesla111@gmail.com',
     'arnoldbainz21@gmail.com',
   ]);
 }
