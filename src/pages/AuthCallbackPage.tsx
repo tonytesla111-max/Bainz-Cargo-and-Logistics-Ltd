@@ -30,10 +30,11 @@ export function AuthCallbackPage() {
           await logout();
           throw new Error('This email is not authorized as a Bainz Super Administrator. Use an approved administrator email.');
         }
-        // An administrator OAuth flow must finish inside the private workspace,
-        // never at the public Operations Dashboard (/).
-        const destination = result.nextPath === '/admin'
-          ? (result.user.role === 'SUPER_ADMIN' ? '/operations' : getHomePathForRole(result.user.role))
+        // Super Administrators always enter the private workspace after OAuth,
+        // even if the identity provider drops the requested /admin return path.
+        // Never let an approved administrator fall through to the public home page.
+        const destination = result.user.role === 'SUPER_ADMIN'
+          ? '/operations'
           : (result.nextPath || getHomePathForRole(result.user.role));
         setTargetPath(destination);
 
