@@ -1,4 +1,4 @@
-import { Router, type Response } from 'express';
+import { Router, type Request, type Response } from 'express';
 import { z } from 'zod';
 import { CURRENCIES, EXPENSE_CATEGORIES, PAYMENT_METHODS } from '../config.ts';
 import { db, newId } from '../db.ts';
