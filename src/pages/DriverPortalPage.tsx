@@ -1,6 +1,7 @@
 import { AlertTriangle, Camera, CheckCircle2, MapPin, PackageCheck, Truck } from 'lucide-react';
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { SignaturePad } from '../components/SignaturePad';
+import { CorridorMap } from '../components/CorridorMap';
 import {
   ActionBannerCard,
   AlertBanner,
@@ -49,6 +50,9 @@ export function DriverPortalPage() {
   const [view, setView] = useState<'trips' | 'active'>('trips');
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
+  const [gpsSharing, setGpsSharing] = useState(false);
+  const [driverGps, setDriverGps] = useState<{ lat: number; lng: number; recordedAt: string } | null>(null);
+  const lastGpsSentAt = useRef(0);
 
   // Modals
   const [milestoneOpen, setMilestoneOpen] = useState(false);
@@ -89,6 +93,39 @@ export function DriverPortalPage() {
   useEffect(() => {
     void loadTrips();
   }, [loadTrips]);
+
+  useEffect(() => {
+    if (!gpsSharing || !activeTrip || !['ASSIGNED', 'COLLECTED', 'IN_TRANSIT', 'DELAYED'].includes(activeTrip.legStatus)) return;
+    if (!navigator.geolocation) {
+      setError('This device does not support GPS location sharing.');
+      setGpsSharing(false);
+      return;
+    }
+    const watchId = navigator.geolocation.watchPosition(
+      (position) => {
+        const { latitude, longitude, accuracy, speed, heading } = position.coords;
+        const recordedAt = new Date(position.timestamp).toISOString();
+        setDriverGps({ lat: latitude, lng: longitude, recordedAt });
+        if (Date.now() - lastGpsSentAt.current < 15000) return;
+        lastGpsSentAt.current = Date.now();
+        void api.post(`/shipments/${activeTrip.shipmentId}/gps`, {
+          shipmentLegId: activeTrip.legId,
+          latitude,
+          longitude,
+          accuracyMeters: accuracy,
+          speedKmh: speed == null ? null : speed * 3.6,
+          heading,
+          consentVerified: true,
+        }).catch((err) => setError(err instanceof ApiError ? err.message : 'Unable to send your GPS update.'));
+      },
+      (geoError) => {
+        setError(geoError.code === 1 ? 'Location permission was denied. Enable device location and allow this site to share GPS.' : 'Unable to read your current GPS location.');
+        setGpsSharing(false);
+      },
+      { enableHighAccuracy: true, maximumAge: 5000, timeout: 15000 }
+    );
+    return () => navigator.geolocation.clearWatch(watchId);
+  }, [gpsSharing, activeTrip?.shipmentId, activeTrip?.legId, activeTrip?.legStatus]);
 
   const updateLegStage = async (trip: DriverTrip, status: 'COLLECTED' | 'IN_TRANSIT') => {
     setError(null);
@@ -343,6 +380,32 @@ export function DriverPortalPage() {
                   )}
                 </dl>
               </div>
+
+              <SectionCard title="Live Cargo Tracking" subtitle="Share your device GPS while this assigned transport leg is active">
+                <CorridorMap
+                  points={[{
+                    id: activeTrip.shipmentId,
+                    trackingNumber: activeTrip.trackingNumber,
+                    originCity: activeTrip.originLocation,
+                    destCity: activeTrip.destLocation,
+                    status: activeTrip.legStatus,
+                    lat: driverGps?.lat ?? null,
+                    lng: driverGps?.lng ?? null,
+                    locationSource: driverGps ? 'GPS' : 'ROUTE',
+                    locationUpdatedAt: driverGps?.recordedAt || null,
+                    lastLocation: driverGps ? 'This device' : null,
+                  }]}
+                  height={300}
+                  mobileHeight={240}
+                  gestureHandling="greedy"
+                />
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <p className="text-xs text-slate-500">{gpsSharing ? 'GPS sharing is on. Your latest position is sent about every 15 seconds.' : 'GPS sharing is off. No live vehicle position is being sent.'}</p>
+                  <Button size="sm" variant={gpsSharing ? 'secondary' : 'primary'} onClick={() => setGpsSharing((value) => !value)}>
+                    {gpsSharing ? 'Stop Location Sharing' : 'Share Live Location'}
+                  </Button>
+                </div>
+              </SectionCard>
 
               {activeTrip.legStatus !== 'COMPLETED' ? (
                 <div className="space-y-3">
