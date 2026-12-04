@@ -161,6 +161,8 @@ interface ShipmentDetailPayload {
     notes: string | null;
     recordedByName: string | null;
     recordedAt: string;
+    latitude?: number | null;
+    longitude?: number | null;
   }>;
   deliveryConfirmations: Array<{
     id: string;
@@ -731,11 +733,11 @@ export function ShipmentDetailPage() {
                 destCity: shp.destCity,
                 status: shp.status,
                 vehicleReg: shp.vehicleReg,
-                lat: detail.gpsLocations?.[0]?.consentVerified ? detail.gpsLocations[0].latitude : null,
-                lng: detail.gpsLocations?.[0]?.consentVerified ? detail.gpsLocations[0].longitude : null,
-                locationSource: detail.gpsLocations?.[0]?.consentVerified ? 'GPS' : 'ROUTE',
-                locationUpdatedAt: detail.gpsLocations?.[0]?.recordedAt || null,
-                lastLocation: detail.gpsLocations?.[0]?.consentVerified ? 'Latest driver GPS fix' : null,
+                lat: detail.gpsLocations?.[0]?.consentVerified ? detail.gpsLocations[0].latitude : detail.trackingEvents.find((ev) => ev.latitude != null && ev.longitude != null)?.latitude ?? null,
+                lng: detail.gpsLocations?.[0]?.consentVerified ? detail.gpsLocations[0].longitude : detail.trackingEvents.find((ev) => ev.latitude != null && ev.longitude != null)?.longitude ?? null,
+                locationSource: detail.gpsLocations?.[0]?.consentVerified ? 'GPS' : detail.trackingEvents.some((ev) => ev.latitude != null && ev.longitude != null) ? 'MILESTONE' : 'ROUTE',
+                locationUpdatedAt: detail.gpsLocations?.[0]?.recordedAt || detail.trackingEvents.find((ev) => ev.latitude != null && ev.longitude != null)?.recordedAt || null,
+                lastLocation: detail.gpsLocations?.[0]?.consentVerified ? 'Latest driver GPS fix' : detail.trackingEvents.find((ev) => ev.latitude != null && ev.longitude != null)?.location || null,
               },
             ]}
             focusOrigin={shp.originCity}
