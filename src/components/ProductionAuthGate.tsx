@@ -1,4 +1,4 @@
-import { ArrowRight, KeyRound, LayoutDashboard, Mail, ShieldCheck, UserPlus } from 'lucide-react';
+import { ArrowRight, KeyRound, Mail, ShieldCheck, UserPlus } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
@@ -42,7 +42,6 @@ export function ProductionAuthGate() {
     sendMagicLink,
     sendPasswordReset,
     registerCustomer,
-    enterOperationsWorkspace,
     getHomePath,
   } = useAuth();
   const navigate = useNavigate();
@@ -133,18 +132,7 @@ export function ProductionAuthGate() {
     }
   };
 
-  const handleOpenDashboard = async () => {
-    setError(null);
-    setSubmitting(true);
-    try {
-      const opsUser = await enterOperationsWorkspace();
-      navigate(getHomePath(opsUser.role), { replace: true });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to open operations workspace.');
-    } finally {
-      setSubmitting(false);
-    }
-  };
+
 
   return (
     <div className="min-h-screen bg-[#F3F6FA] flex flex-col justify-center items-center p-4 sm:p-6">
@@ -276,10 +264,6 @@ export function ProductionAuthGate() {
                 <KeyRound size={15} /> {submitting ? 'Signing In...' : 'Sign In'}
               </>
             )}
-          </Button>
-
-          <Button type="button" variant="secondary" className="w-full" onClick={handleOpenDashboard} disabled={submitting}>
-            <LayoutDashboard size={15} /> Open Operations Dashboard
           </Button>
 
           {!needsSetup && (
