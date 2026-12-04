@@ -181,6 +181,7 @@ export function FinancePage() {
   const [qDestCity, setQDestCity] = useState('Kampala');
   const [qDestCountry, setQDestCountry] = useState('Uganda');
   const [qCargo, setQCargo] = useState('');
+  const [qWeightKg, setQWeightKg] = useState('');
   const [qFreight, setQFreight] = useState('');
   const [qCustoms, setQCustoms] = useState('0');
   const [qHandling, setQHandling] = useState('0');
@@ -189,6 +190,7 @@ export function FinancePage() {
   const [qCurrency, setQCurrency] = useState('UGX');
   const [qFx, setQFx] = useState('1');
   const [qValidUntil, setQValidUntil] = useState('');
+  const [qNotes, setQNotes] = useState('');
 
   // Edit / Price Quotation form
   const [pqFreight, setPqFreight] = useState('0');
@@ -198,6 +200,8 @@ export function FinancePage() {
   const [pqVat, setPqVat] = useState('0');
   const [pqCurrency, setPqCurrency] = useState('UGX');
   const [pqFx, setPqFx] = useState('1');
+  const [pqValidUntil, setPqValidUntil] = useState('');
+  const [pqNotes, setPqNotes] = useState('');
 
   // New Customer Invoice form
   const [invShipmentId, setInvShipmentId] = useState('');
@@ -231,6 +235,13 @@ export function FinancePage() {
   const [exPaid, setExPaid] = useState('0');
   const [exCurrency, setExCurrency] = useState('UGX');
   const [exDate, setExDate] = useState(todayIsoDate());
+
+  const [submittingQuote, setSubmittingQuote] = useState(false);
+  const [submittingPrice, setSubmittingPrice] = useState(false);
+  const [submittingInv, setSubmittingInv] = useState(false);
+  const [submittingPay, setSubmittingPay] = useState(false);
+  const [submittingCredit, setSubmittingCredit] = useState(false);
+  const [submittingExp, setSubmittingExp] = useState(false);
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -343,6 +354,7 @@ export function FinancePage() {
   const handleCreateQuotation = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
+    setSubmittingQuote(true);
     try {
       await api.post('/procurement/quotations', {
         customerId: qCustId,
@@ -353,6 +365,7 @@ export function FinancePage() {
         destCity: qDestCity,
         destCountry: qDestCountry,
         cargoDescription: qCargo,
+        weightKg: qWeightKg ? Number(qWeightKg) : null,
         freightAmount: Number(qFreight) || 0,
         customsHandling: Number(qCustoms) || 0,
         handlingStorage: Number(qHandling) || 0,
@@ -361,14 +374,19 @@ export function FinancePage() {
         currency: qCurrency,
         exchangeRate: qCurrency === 'UGX' ? 1 : Number(qFx) || 1,
         validUntil: qValidUntil || null,
+        notes: qNotes.trim() || null,
       });
       setNewQuoteOpen(false);
       setQCargo('');
+      setQWeightKg('');
       setQFreight('');
+      setQNotes('');
       setSuccess('Quotation created and ready.');
       await loadAll();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Unable to create quotation.');
+    } finally {
+      setSubmittingQuote(false);
     }
   };
 
@@ -376,6 +394,7 @@ export function FinancePage() {
     e.preventDefault();
     if (!priceQuote) return;
     setError(null);
+    setSubmittingPrice(true);
     try {
       await api.patch(`/procurement/quotations/${priceQuote.id}`, {
         freightAmount: Number(pqFreight) || 0,
@@ -385,6 +404,8 @@ export function FinancePage() {
         vatRate: Number(pqVat) || 0,
         currency: pqCurrency,
         exchangeRate: pqCurrency === 'UGX' ? 1 : Number(pqFx) || 1,
+        validUntil: pqValidUntil || null,
+        notes: pqNotes.trim() || null,
         status: 'SENT',
       });
       setPriceQuote(null);
@@ -392,6 +413,8 @@ export function FinancePage() {
       await loadAll();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Unable to update quotation.');
+    } finally {
+      setSubmittingPrice(false);
     }
   };
 
@@ -434,6 +457,7 @@ export function FinancePage() {
     const sh = shipments.find((s) => s.id === invShipmentId);
     if (!sh) return;
     setError(null);
+    setSubmittingInv(true);
     try {
       await api.post('/finance/customer-invoices', {
         shipmentId: sh.id,
@@ -450,10 +474,14 @@ export function FinancePage() {
         })),
       });
       setNewInvOpen(false);
+      setInvDue('');
+      setInvItems([{ description: 'Cargo Freight & Transport Charges', quantity: '1', unitPrice: '' }]);
       setSuccess('Customer invoice created.');
       await loadAll();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to create invoice.');
+    } finally {
+      setSubmittingInv(false);
     }
   };
 
@@ -462,6 +490,7 @@ export function FinancePage() {
     const inv = invoices.find((i) => i.id === pInvoiceId);
     if (!inv) return;
     setError(null);
+    setSubmittingPay(true);
     try {
       await api.post('/finance/customer-payments', {
         invoiceId: inv.id,
@@ -478,6 +507,8 @@ export function FinancePage() {
       await loadAll();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Unable to record payment.');
+    } finally {
+      setSubmittingPay(false);
     }
   };
 
@@ -485,6 +516,7 @@ export function FinancePage() {
     e.preventDefault();
     if (!creditTarget) return;
     setError(null);
+    setSubmittingCredit(true);
     try {
       await api.post(`/finance/customer-invoices/${creditTarget.id}/credit-note`, {
         amount: Number(cnAmount),
@@ -497,12 +529,15 @@ export function FinancePage() {
       await loadAll();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to issue credit note.');
+    } finally {
+      setSubmittingCredit(false);
     }
   };
 
   const handleCreateExpense = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
+    setSubmittingExp(true);
     try {
       await api.post('/finance/expenses', {
         shipmentId: exShipmentId,
@@ -518,10 +553,13 @@ export function FinancePage() {
       setExDesc('');
       setExVendor('');
       setExAmount('');
+      setExPaid('0');
       setSuccess('Direct shipment cost recorded.');
       await loadAll();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to record direct cost.');
+    } finally {
+      setSubmittingExp(false);
     }
   };
 
@@ -688,12 +726,12 @@ export function FinancePage() {
                           <Button size="sm" variant="secondary" onClick={() => setPrintQuote(q)}>
                             <Printer size={13} /> Print
                           </Button>
-                          {q.status !== 'CONVERTED' && (
+                          {canQuote && !['CONVERTED', 'REJECTED', 'EXPIRED'].includes(q.status) && (
                             <Button size="sm" variant="soft" onClick={() => handleConvertToShipment(q.id)}>
                               <ArrowRightLeft size={13} /> To Shipment
                             </Button>
                           )}
-                          {canFinance && (
+                          {canFinance && !['REJECTED', 'EXPIRED'].includes(q.status) && q.totalAmount > 0 && (
                             <Button size="sm" onClick={() => handleCreateInvoiceFromQuote(q.id)}>
                               <Receipt size={13} /> Invoice
                             </Button>
@@ -758,6 +796,8 @@ export function FinancePage() {
                                       setPqVat(String(q.vatRate || 0));
                                       setPqCurrency(q.currency);
                                       setPqFx(String(q.exchangeRate || 1));
+                                      setPqValidUntil(q.validUntil ? q.validUntil.slice(0, 10) : '');
+                                      setPqNotes(q.notes || '');
                                     }}
                                   >
                                     Price
@@ -773,12 +813,12 @@ export function FinancePage() {
                                     </Button>
                                   </>
                                 )}
-                                {canQuote && q.status !== 'CONVERTED' && q.status !== 'REJECTED' && (
+                                {canQuote && !['CONVERTED', 'REJECTED', 'EXPIRED'].includes(q.status) && (
                                   <Button size="sm" variant="secondary" onClick={() => handleConvertToShipment(q.id)}>
                                     <ArrowRightLeft size={12} /> Shipment
                                   </Button>
                                 )}
-                                {canFinance && q.status !== 'REJECTED' && (
+                                {canFinance && !['REJECTED', 'EXPIRED'].includes(q.status) && q.totalAmount > 0 && (
                                   <Button size="sm" variant="accent" onClick={() => handleCreateInvoiceFromQuote(q.id)}>
                                     <Receipt size={12} /> Invoice
                                   </Button>
@@ -935,44 +975,70 @@ export function FinancePage() {
                 description="Record customer payments against issued invoices via Bank Transfer, Mobile Money, Cash, or Cheque."
               />
             ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead className="border-b border-slate-100 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-                    <tr>
-                      <th className="px-4 py-2.5">Receipt #</th>
-                      <th className="px-4 py-2.5">Customer &amp; Invoice</th>
-                      <th className="px-4 py-2.5">Method</th>
-                      <th className="px-4 py-2.5 text-right">Amount</th>
-                      <th className="px-4 py-2.5">Status</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {payments.map((p) => {
-                      const st = FINANCIAL_STATUS_META[p.reconciliationStatus] || { label: p.reconciliationStatus, tone: 'neutral' as const };
-                      return (
-                        <tr key={p.id} className="hover:bg-[#F3F6FA]/60 transition-colors">
-                          <td className="px-4 py-2.5">
+              <>
+                <div className="md:hidden divide-y divide-slate-100">
+                  {payments.map((p) => {
+                    const st = FINANCIAL_STATUS_META[p.reconciliationStatus] || { label: p.reconciliationStatus, tone: 'neutral' as const };
+                    return (
+                      <div key={p.id} className="p-3.5 space-y-1 text-xs">
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
                             <p className="font-mono font-bold text-[#0B1A2E]">{p.receiptNumber}</p>
-                            <p className="font-mono text-[11px] text-slate-400">{formatDate(p.paymentDate)}</p>
-                          </td>
-                          <td className="px-4 py-2.5">
-                            <p className="font-semibold text-slate-900">{p.customerName}</p>
-                            <p className="font-mono text-[11px] text-slate-500">{p.invoiceNumber}</p>
-                          </td>
-                          <td className="px-4 py-2.5">
-                            <p className="text-slate-800">{PAYMENT_METHOD_LABELS[p.paymentMethod] || p.paymentMethod}</p>
-                            {p.referenceNumber && <p className="font-mono text-[11px] text-slate-400">Ref: {p.referenceNumber}</p>}
-                          </td>
-                          <td className="px-4 py-2.5 text-right font-mono tabular-nums font-semibold text-emerald-700">
-                            {formatMoney(p.amount, p.currency)}
-                          </td>
-                          <td className="px-4 py-2.5"><StatusText label={st.label} tone={st.tone} /></td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
+                            <p className="font-semibold text-slate-800">{p.customerName}</p>
+                          </div>
+                          <StatusText label={st.label} tone={st.tone} />
+                        </div>
+                        <p className="font-mono text-slate-500">
+                          {p.invoiceNumber} · {PAYMENT_METHOD_LABELS[p.paymentMethod] || p.paymentMethod}
+                        </p>
+                        <div className="flex items-center justify-between pt-0.5">
+                          <span className="font-mono text-[11px] text-slate-400">{formatDate(p.paymentDate)}</span>
+                          <span className="font-mono font-semibold text-emerald-700">{formatMoney(p.amount, p.currency)}</span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div className="hidden md:block overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="border-b border-slate-100 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                      <tr>
+                        <th className="px-4 py-2.5">Receipt #</th>
+                        <th className="px-4 py-2.5">Customer &amp; Invoice</th>
+                        <th className="px-4 py-2.5">Method</th>
+                        <th className="px-4 py-2.5 text-right">Amount</th>
+                        <th className="px-4 py-2.5">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {payments.map((p) => {
+                        const st = FINANCIAL_STATUS_META[p.reconciliationStatus] || { label: p.reconciliationStatus, tone: 'neutral' as const };
+                        return (
+                          <tr key={p.id} className="hover:bg-[#F3F6FA]/60 transition-colors">
+                            <td className="px-4 py-2.5">
+                              <p className="font-mono font-bold text-[#0B1A2E]">{p.receiptNumber}</p>
+                              <p className="font-mono text-[11px] text-slate-400">{formatDate(p.paymentDate)}</p>
+                            </td>
+                            <td className="px-4 py-2.5">
+                              <p className="font-semibold text-slate-900">{p.customerName}</p>
+                              <p className="font-mono text-[11px] text-slate-500">{p.invoiceNumber}</p>
+                            </td>
+                            <td className="px-4 py-2.5">
+                              <p className="text-slate-800">{PAYMENT_METHOD_LABELS[p.paymentMethod] || p.paymentMethod}</p>
+                              {p.referenceNumber && <p className="font-mono text-[11px] text-slate-400">Ref: {p.referenceNumber}</p>}
+                            </td>
+                            <td className="px-4 py-2.5 text-right font-mono tabular-nums font-semibold text-emerald-700">
+                              {formatMoney(p.amount, p.currency)}
+                            </td>
+                            <td className="px-4 py-2.5"><StatusText label={st.label} tone={st.tone} /></td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </>
             )}
           </SectionCard>
         )}
@@ -986,49 +1052,77 @@ export function FinancePage() {
                 description="Log border fees, clearing duties, handling charges, or fuel costs against shipments."
               />
             ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead className="border-b border-slate-100 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-                    <tr>
-                      <th className="px-4 py-2.5">Shipment</th>
-                      <th className="px-4 py-2.5">Category &amp; Payee</th>
-                      <th className="px-4 py-2.5">Description</th>
-                      <th className="px-4 py-2.5 text-right">Amount</th>
-                      <th className="px-4 py-2.5">Status</th>
-                      <th className="px-4 py-2.5 text-right">Action</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {expenses.map((ex) => {
-                      const st = FINANCIAL_STATUS_META[ex.paymentStatus] || { label: ex.paymentStatus, tone: 'neutral' as const };
-                      return (
-                        <tr key={ex.id} className="hover:bg-[#F3F6FA]/60 transition-colors">
-                          <td className="px-4 py-2.5 font-mono">
-                            <p className="font-semibold text-[#0B1A2E]">{ex.trackingNumber}</p>
-                            <p className="text-[11px] text-slate-400">{formatDate(ex.expenseDate)}</p>
-                          </td>
-                          <td className="px-4 py-2.5">
-                            <p className="font-medium text-slate-800">{EXPENSE_CATEGORY_LABELS[ex.category] || ex.category}</p>
-                            <p className="text-[11px] text-slate-400">{ex.vendorName || '—'}</p>
-                          </td>
-                          <td className="px-4 py-2.5 text-slate-700">{ex.description}</td>
-                          <td className="px-4 py-2.5 text-right font-mono tabular-nums font-semibold text-[#0B1A2E]">
-                            {formatMoney(ex.amount, ex.currency)}
-                          </td>
-                          <td className="px-4 py-2.5"><StatusText label={st.label} tone={st.tone} /></td>
-                          <td className="px-4 py-2.5 text-right">
-                            {canFinance && ex.paymentStatus !== 'PAID' && (
-                              <Button size="sm" variant="secondary" onClick={() => handleSettleExpense(ex)}>
-                                <CheckCircle2 size={12} /> Mark Paid
-                              </Button>
-                            )}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
+              <>
+                <div className="md:hidden divide-y divide-slate-100">
+                  {expenses.map((ex) => {
+                    const st = FINANCIAL_STATUS_META[ex.paymentStatus] || { label: ex.paymentStatus, tone: 'neutral' as const };
+                    return (
+                      <div key={ex.id} className="p-3.5 space-y-1.5 text-xs">
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <p className="font-mono font-bold text-[#0B1A2E]">{ex.trackingNumber}</p>
+                            <p className="font-semibold text-slate-800">{EXPENSE_CATEGORY_LABELS[ex.category] || ex.category}</p>
+                          </div>
+                          <StatusText label={st.label} tone={st.tone} />
+                        </div>
+                        <p className="text-slate-600">{ex.description}{ex.vendorName ? ` · ${ex.vendorName}` : ''}</p>
+                        <div className="flex items-center justify-between pt-0.5">
+                          <span className="font-mono font-semibold text-[#0B1A2E]">{formatMoney(ex.amount, ex.currency)}</span>
+                          {canFinance && ex.paymentStatus !== 'PAID' && (
+                            <Button size="sm" variant="secondary" onClick={() => handleSettleExpense(ex)}>
+                              <CheckCircle2 size={12} /> Mark Paid
+                            </Button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div className="hidden md:block overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="border-b border-slate-100 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                      <tr>
+                        <th className="px-4 py-2.5">Shipment</th>
+                        <th className="px-4 py-2.5">Category &amp; Payee</th>
+                        <th className="px-4 py-2.5">Description</th>
+                        <th className="px-4 py-2.5 text-right">Amount</th>
+                        <th className="px-4 py-2.5">Status</th>
+                        <th className="px-4 py-2.5 text-right">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {expenses.map((ex) => {
+                        const st = FINANCIAL_STATUS_META[ex.paymentStatus] || { label: ex.paymentStatus, tone: 'neutral' as const };
+                        return (
+                          <tr key={ex.id} className="hover:bg-[#F3F6FA]/60 transition-colors">
+                            <td className="px-4 py-2.5 font-mono">
+                              <p className="font-semibold text-[#0B1A2E]">{ex.trackingNumber}</p>
+                              <p className="text-[11px] text-slate-400">{formatDate(ex.expenseDate)}</p>
+                            </td>
+                            <td className="px-4 py-2.5">
+                              <p className="font-medium text-slate-800">{EXPENSE_CATEGORY_LABELS[ex.category] || ex.category}</p>
+                              <p className="text-[11px] text-slate-400">{ex.vendorName || '—'}</p>
+                            </td>
+                            <td className="px-4 py-2.5 text-slate-700">{ex.description}</td>
+                            <td className="px-4 py-2.5 text-right font-mono tabular-nums font-semibold text-[#0B1A2E]">
+                              {formatMoney(ex.amount, ex.currency)}
+                            </td>
+                            <td className="px-4 py-2.5"><StatusText label={st.label} tone={st.tone} /></td>
+                            <td className="px-4 py-2.5 text-right">
+                              {canFinance && ex.paymentStatus !== 'PAID' && (
+                                <Button size="sm" variant="secondary" onClick={() => handleSettleExpense(ex)}>
+                                  <CheckCircle2 size={12} /> Mark Paid
+                                </Button>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </>
             )}
           </SectionCard>
         )}
@@ -1036,7 +1130,7 @@ export function FinancePage() {
 
       {/* PRINTABLE QUOTATION */}
       {printQuote && (
-        <Modal open={Boolean(printQuote)} onClose={() => setPrintQuote(null)} title={`Quotation · ${printQuote.quoteNumber}`} wide>
+        <Modal open={Boolean(printQuote)} onClose={() => setPrintQuote(null)} title={`Quotation · ${printQuote.quoteNumber}`} wide printable>
           <div className="space-y-4">
             <div className="flex justify-end gap-2 no-print">
               <Button variant="secondary" onClick={() => setPrintQuote(null)}>Close</Button>
@@ -1077,7 +1171,7 @@ export function FinancePage() {
                   <p className="font-semibold text-slate-800 mt-1">
                     {printQuote.originCity}, {printQuote.originCountry} → {printQuote.destCity}, {printQuote.destCountry} ({printQuote.shipmentMode})
                   </p>
-                  <p className="text-slate-600">{printQuote.cargoDescription}</p>
+                  <p className="text-slate-600">{printQuote.cargoDescription}{printQuote.weightKg ? ` (${printQuote.weightKg} kg)` : ''}</p>
                 </div>
               </div>
               <table className="w-full text-left border-t border-b border-slate-200">
@@ -1099,7 +1193,15 @@ export function FinancePage() {
                   )}
                 </tbody>
               </table>
-              <div className="flex justify-end">
+              <div className="flex flex-wrap justify-between gap-4">
+                <div className="max-w-xs text-slate-600">
+                  {printQuote.notes && (
+                    <>
+                      <p className="font-bold text-[#0B1A2E] mb-1">Terms &amp; Notes</p>
+                      <p className="whitespace-pre-line">{printQuote.notes}</p>
+                    </>
+                  )}
+                </div>
                 <div className="text-right font-mono tabular-nums">
                   <p className="text-slate-500 text-xs">Total Quotation Amount</p>
                   <p className="text-lg font-bold text-[#0B1A2E]">{formatMoney(printQuote.totalAmount, printQuote.currency)}</p>
@@ -1112,7 +1214,7 @@ export function FinancePage() {
 
       {/* PRINTABLE A4 INVOICE */}
       {printInv && (
-        <Modal open={Boolean(printInv)} onClose={() => setPrintInv(null)} title={`Invoice · ${printInv.invoiceNumber}`} wide>
+        <Modal open={Boolean(printInv)} onClose={() => setPrintInv(null)} title={`Invoice · ${printInv.invoiceNumber}`} wide printable>
           <div className="space-y-4">
             <div className="flex justify-end gap-2 no-print">
               <Button variant="secondary" onClick={() => setPrintInv(null)}>Close</Button>
@@ -1185,6 +1287,9 @@ export function FinancePage() {
                       <p className="whitespace-pre-line">{companyMeta.paymentInstructions}</p>
                     </>
                   )}
+                  {companyMeta.invoiceTerms && (
+                    <p className="text-[11px] text-slate-500 mt-2">{companyMeta.invoiceTerms}</p>
+                  )}
                 </div>
                 <div className="text-right font-mono tabular-nums space-y-1">
                   <p>Subtotal: {formatMoney(printInv.subtotal, printInv.currency)}</p>
@@ -1219,8 +1324,14 @@ export function FinancePage() {
             <FormField label="Origin City" required>
               <input className="bcl-input" value={qOriginCity} onChange={(e) => setQOriginCity(e.target.value)} required />
             </FormField>
+            <FormField label="Origin Country" required>
+              <input className="bcl-input" value={qOriginCountry} onChange={(e) => setQOriginCountry(e.target.value)} required />
+            </FormField>
             <FormField label="Destination City" required>
               <input className="bcl-input" value={qDestCity} onChange={(e) => setQDestCity(e.target.value)} required />
+            </FormField>
+            <FormField label="Destination Country" required>
+              <input className="bcl-input" value={qDestCountry} onChange={(e) => setQDestCountry(e.target.value)} required />
             </FormField>
             <FormField label="Cargo Scope">
               <select className="bcl-input" value={qScope} onChange={(e) => setQScope(e.target.value)}>
@@ -1231,9 +1342,16 @@ export function FinancePage() {
               <input type="date" className="bcl-input font-mono" value={qValidUntil} onChange={(e) => setQValidUntil(e.target.value)} />
             </FormField>
           </div>
-          <FormField label="Cargo Description" required>
-            <input className="bcl-input" value={qCargo} onChange={(e) => setQCargo(e.target.value)} placeholder="e.g. 2x 20ft Industrial Generators" required />
-          </FormField>
+          <div className="grid sm:grid-cols-3 gap-3">
+            <div className="sm:col-span-2">
+              <FormField label="Cargo Description" required>
+                <input className="bcl-input" value={qCargo} onChange={(e) => setQCargo(e.target.value)} placeholder="e.g. 2x 20ft Industrial Generators" required />
+              </FormField>
+            </div>
+            <FormField label="Estimated Weight (kg)">
+              <input type="number" min="0.01" step="0.01" className="bcl-input font-mono" value={qWeightKg} onChange={(e) => setQWeightKg(e.target.value)} placeholder="Optional" />
+            </FormField>
+          </div>
           <div className="grid sm:grid-cols-3 gap-3">
             <FormField label="Freight Charge" required>
               <input type="number" min={0} step="0.01" className="bcl-input font-mono" value={qFreight} onChange={(e) => setQFreight(e.target.value)} required />
@@ -1258,12 +1376,17 @@ export function FinancePage() {
           </div>
           {qCurrency !== 'UGX' && (
             <FormField label="UGX Exchange Rate">
-              <input type="number" min={1} step="0.01" className="bcl-input font-mono" value={qFx} onChange={(e) => setQFx(e.target.value)} />
+              <input type="number" min="0.01" step="0.01" className="bcl-input font-mono" value={qFx} onChange={(e) => setQFx(e.target.value)} />
             </FormField>
           )}
+          <FormField label="Notes / Commercial Conditions">
+            <textarea rows={2} className="bcl-input" value={qNotes} onChange={(e) => setQNotes(e.target.value)} placeholder="Transit validity, border waiting terms, exclusions..." />
+          </FormField>
           <div className="flex justify-end gap-2 pt-2">
             <Button type="button" variant="secondary" onClick={() => setNewQuoteOpen(false)}>Cancel</Button>
-            <Button type="submit" variant="accent">Create Quotation</Button>
+            <Button type="submit" variant="accent" disabled={submittingQuote}>
+              {submittingQuote ? 'Saving...' : 'Create Quotation'}
+            </Button>
           </div>
         </form>
       </Modal>
@@ -1292,15 +1415,23 @@ export function FinancePage() {
                 {CURRENCIES.map((c) => <option key={c} value={c}>{c}</option>)}
               </select>
             </FormField>
-          </div>
-          {pqCurrency !== 'UGX' && (
-            <FormField label="UGX Exchange Rate">
-              <input type="number" min={1} step="0.01" className="bcl-input font-mono" value={pqFx} onChange={(e) => setPqFx(e.target.value)} />
+            <FormField label="Valid Until">
+              <input type="date" className="bcl-input font-mono" value={pqValidUntil} onChange={(e) => setPqValidUntil(e.target.value)} />
             </FormField>
-          )}
+            {pqCurrency !== 'UGX' && (
+              <FormField label="UGX Exchange Rate">
+                <input type="number" min="0.01" step="0.01" className="bcl-input font-mono" value={pqFx} onChange={(e) => setPqFx(e.target.value)} />
+              </FormField>
+            )}
+          </div>
+          <FormField label="Quotation Notes">
+            <textarea rows={2} className="bcl-input" value={pqNotes} onChange={(e) => setPqNotes(e.target.value)} placeholder="Pricing assumptions or terms..." />
+          </FormField>
           <div className="flex justify-end gap-2 pt-2">
             <Button type="button" variant="secondary" onClick={() => setPriceQuote(null)}>Cancel</Button>
-            <Button type="submit" variant="accent">Save &amp; Mark Sent</Button>
+            <Button type="submit" variant="accent" disabled={submittingPrice}>
+              {submittingPrice ? 'Saving...' : 'Save & Mark Sent'}
+            </Button>
           </div>
         </form>
       </Modal>
@@ -1336,7 +1467,7 @@ export function FinancePage() {
           </div>
           {invCurrency !== 'UGX' && (
             <FormField label="UGX Exchange Rate">
-              <input type="number" min={1} step="0.01" className="bcl-input font-mono" value={invFx} onChange={(e) => setInvFx(e.target.value)} />
+              <input type="number" min="0.01" step="0.01" className="bcl-input font-mono" value={invFx} onChange={(e) => setInvFx(e.target.value)} />
             </FormField>
           )}
           <div className="space-y-2">
@@ -1362,7 +1493,8 @@ export function FinancePage() {
                 />
                 <input
                   type="number"
-                  min={1}
+                  min="0.01"
+                  step="0.01"
                   className="bcl-input font-mono sm:col-span-2"
                   placeholder="Qty"
                   value={it.quantity}
@@ -1395,7 +1527,9 @@ export function FinancePage() {
           </div>
           <div className="flex justify-end gap-2 pt-2">
             <Button type="button" variant="secondary" onClick={() => setNewInvOpen(false)}>Cancel</Button>
-            <Button type="submit" variant="accent">Issue Invoice</Button>
+            <Button type="submit" variant="accent" disabled={submittingInv}>
+              {submittingInv ? 'Issuing...' : 'Issue Invoice'}
+            </Button>
           </div>
         </form>
       </Modal>
@@ -1424,7 +1558,7 @@ export function FinancePage() {
           </FormField>
           <div className="grid sm:grid-cols-2 gap-3">
             <FormField label={`Amount (${selectedPaymentInvoice?.currency || 'UGX'})`} required>
-              <input type="number" min={1} step="0.01" className="bcl-input font-mono" value={pAmount} onChange={(e) => setPAmount(e.target.value)} required />
+              <input type="number" min="0.01" step="0.01" className="bcl-input font-mono" value={pAmount} onChange={(e) => setPAmount(e.target.value)} required />
             </FormField>
             <FormField label="Payment Date" required>
               <input type="date" className="bcl-input font-mono" value={pDate} onChange={(e) => setPDate(e.target.value)} required />
@@ -1445,7 +1579,9 @@ export function FinancePage() {
           </FormField>
           <div className="flex justify-end gap-2 pt-2">
             <Button type="button" variant="secondary" onClick={() => setPayModalOpen(false)}>Cancel</Button>
-            <Button type="submit" variant="accent" disabled={!pInvoiceId}>Save Payment Receipt</Button>
+            <Button type="submit" variant="accent" disabled={!pInvoiceId || submittingPay}>
+              {submittingPay ? 'Saving...' : 'Save Payment Receipt'}
+            </Button>
           </div>
         </form>
       </Modal>
@@ -1458,14 +1594,16 @@ export function FinancePage() {
       >
         <form onSubmit={handleIssueCreditNote} className="space-y-3.5">
           <FormField label={`Credit Amount (${creditTarget?.currency || 'UGX'})`} required>
-            <input type="number" min={1} step="0.01" className="bcl-input font-mono" value={cnAmount} onChange={(e) => setCnAmount(e.target.value)} required />
+            <input type="number" min="0.01" step="0.01" className="bcl-input font-mono" value={cnAmount} onChange={(e) => setCnAmount(e.target.value)} required />
           </FormField>
           <FormField label="Reason" required>
             <textarea rows={3} className="bcl-input" value={cnReason} onChange={(e) => setCnReason(e.target.value)} required />
           </FormField>
           <div className="flex justify-end gap-2 pt-2">
             <Button type="button" variant="secondary" onClick={() => setCreditTarget(null)}>Cancel</Button>
-            <Button type="submit" variant="accent">Issue Credit Note</Button>
+            <Button type="submit" variant="accent" disabled={submittingCredit}>
+              {submittingCredit ? 'Issuing...' : 'Issue Credit Note'}
+            </Button>
           </div>
         </form>
       </Modal>
@@ -1498,7 +1636,7 @@ export function FinancePage() {
           </FormField>
           <div className="grid sm:grid-cols-3 gap-3">
             <FormField label="Amount" required>
-              <input type="number" min={1} step="0.01" className="bcl-input font-mono" value={exAmount} onChange={(e) => setExAmount(e.target.value)} required />
+              <input type="number" min="0.01" step="0.01" className="bcl-input font-mono" value={exAmount} onChange={(e) => setExAmount(e.target.value)} required />
             </FormField>
             <FormField label="Currency">
               <select className="bcl-input" value={exCurrency} onChange={(e) => setExCurrency(e.target.value)}>
@@ -1514,7 +1652,9 @@ export function FinancePage() {
           </FormField>
           <div className="flex justify-end gap-2 pt-2">
             <Button type="button" variant="secondary" onClick={() => setNewExpOpen(false)}>Cancel</Button>
-            <Button type="submit" variant="accent">Save Cost</Button>
+            <Button type="submit" variant="accent" disabled={submittingExp}>
+              {submittingExp ? 'Saving...' : 'Save Cost'}
+            </Button>
           </div>
         </form>
       </Modal>

@@ -27,11 +27,11 @@ export interface DockNavItem {
 
 export const WORKSPACE_NAV_ITEMS: DockNavItem[] = [
   { to: '/', label: 'Dashboard', shortLabel: 'Home', icon: LayoutDashboard, roles: ['SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE'] },
-  { to: '/shipments', label: 'Shipments', shortLabel: 'Shipments', icon: Package, roles: ['SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE'] },
+  { to: '/shipments', label: 'Shipments', shortLabel: 'Shipments', icon: Package, roles: ['SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE', 'CLEARING_AGENT', 'TRANSPORTER_ADMIN'] },
   { to: '/customers', label: 'Customers', shortLabel: 'Customers', icon: Building2, roles: ['SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE'] },
-  { to: '/procurement', label: 'Transporters & Drivers', shortLabel: 'Transport', icon: Truck, roles: ['SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE'] },
+  { to: '/procurement', label: 'Transporters & Drivers', shortLabel: 'Transport', icon: Truck, roles: ['SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE', 'TRANSPORTER_ADMIN'] },
   { to: '/finance', label: 'Quotations & Invoices', shortLabel: 'Billing', icon: Receipt, roles: ['SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE'] },
-  { to: '/settings', label: 'Settings', shortLabel: 'Settings', icon: Settings, roles: ['SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE'] },
+  { to: '/settings', label: 'Settings', shortLabel: 'Settings', icon: Settings, roles: ['SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE', 'CLEARING_AGENT', 'TRANSPORTER_ADMIN'] },
 ];
 
 export function getMobileDockItems(visibleNav: DockNavItem[]): DockNavItem[] {
@@ -132,13 +132,13 @@ export function DesktopSidebar() {
   );
 
   const userInitials =
-    (user?.name || 'Bainz')
+    (user?.name || 'Operations Team')
       .trim()
       .split(/\s+/)
       .slice(0, 2)
       .map((p) => p[0] || '')
       .join('')
-      .toUpperCase() || 'BC';
+      .toUpperCase() || 'OT';
 
   return (
     <aside
@@ -243,13 +243,13 @@ export function SidebarNav({ open, onClose }: { open: boolean; onClose: () => vo
   if (!open) return null;
 
   const userInitials =
-    (user?.name || 'Bainz')
+    (user?.name || 'Operations Team')
       .trim()
       .split(/\s+/)
       .slice(0, 2)
       .map((p) => p[0] || '')
       .join('')
-      .toUpperCase() || 'BC';
+      .toUpperCase() || 'OT';
 
   return (
     <div className="md:hidden fixed inset-0 z-50 flex no-print" role="dialog" aria-modal="true" aria-label="More departments sidebar">

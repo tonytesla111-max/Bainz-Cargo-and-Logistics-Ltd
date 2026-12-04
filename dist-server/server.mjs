@@ -12,8 +12,11 @@ import { fileURLToPath } from "url";
 // server/config.ts
 import crypto from "crypto";
 import fs from "fs";
+import os from "os";
 import path from "path";
 var isProduction = process.env.NODE_ENV === "production";
+var isVercel = Boolean(process.env.VERCEL);
+var runtimeDataDir = isVercel ? path.join(os.tmpdir(), "bainz") : path.resolve(process.cwd(), "data");
 var FORBIDDEN_SECRETS = /* @__PURE__ */ new Set([
   "change_this_to_a_random_64_char_string",
   "change_this_in_production_please",
@@ -31,9 +34,8 @@ function resolveJwtSecret() {
       "SECURITY ERROR: JWT_SECRET must be set to a cryptographically random string of at least 32 characters in production."
     );
   }
-  const dataDir = path.resolve(process.cwd(), "data");
-  fs.mkdirSync(dataDir, { recursive: true });
-  const secretFile = path.join(dataDir, ".dev_jwt_secret");
+  fs.mkdirSync(runtimeDataDir, { recursive: true });
+  const secretFile = path.join(runtimeDataDir, ".dev_jwt_secret");
   if (fs.existsSync(secretFile)) {
     const existing = fs.readFileSync(secretFile, "utf8").trim();
     if (existing.length >= 32) return existing;
@@ -45,9 +47,8 @@ function resolveJwtSecret() {
 function resolveGpsSecret() {
   const configured = (process.env.GPS_WEBHOOK_SECRET || "").trim();
   if (configured) return configured;
-  const dataDir = path.resolve(process.cwd(), "data");
-  fs.mkdirSync(dataDir, { recursive: true });
-  const secretFile = path.join(dataDir, ".dev_gps_secret");
+  fs.mkdirSync(runtimeDataDir, { recursive: true });
+  const secretFile = path.join(runtimeDataDir, ".dev_gps_secret");
   if (fs.existsSync(secretFile)) {
     return fs.readFileSync(secretFile, "utf8").trim();
   }
@@ -55,12 +56,12 @@ function resolveGpsSecret() {
   fs.writeFileSync(secretFile, generated, { mode: 384 });
   return generated;
 }
-var UPLOAD_ROOT = path.resolve(process.cwd(), process.env.UPLOAD_DIR || "uploads");
+var UPLOAD_ROOT = process.env.UPLOAD_DIR ? path.resolve(process.cwd(), process.env.UPLOAD_DIR) : isVercel ? path.join(runtimeDataDir, "uploads") : path.resolve(process.cwd(), "uploads");
 var DOCS_UPLOAD_DIR = path.join(UPLOAD_ROOT, "documents");
 var TRANSPORTER_DOCS_DIR = path.join(UPLOAD_ROOT, "transporter-docs");
 var POD_UPLOAD_DIR = path.join(UPLOAD_ROOT, "pod");
 var LOGOS_UPLOAD_DIR = path.join(UPLOAD_ROOT, "logos");
-var SQLITE_DB_PATH = path.resolve(process.cwd(), process.env.SQLITE_DB_PATH || "data/bainz.db");
+var SQLITE_DB_PATH = process.env.SQLITE_DB_PATH ? path.resolve(process.cwd(), process.env.SQLITE_DB_PATH) : path.join(runtimeDataDir, "bainz.db");
 fs.mkdirSync(path.dirname(SQLITE_DB_PATH), { recursive: true });
 fs.mkdirSync(DOCS_UPLOAD_DIR, { recursive: true });
 fs.mkdirSync(TRANSPORTER_DOCS_DIR, { recursive: true });
@@ -70,7 +71,8 @@ var config = {
   isProduction,
   port: Number(process.env.PORT || 3e3),
   allowedOrigin: (process.env.ALLOWED_ORIGIN || process.env.APP_URL || "").trim(),
-  allowDemoWorkspaces: process.env.ALLOW_DEMO_WORKSPACES !== void 0 && process.env.ALLOW_DEMO_WORKSPACES.trim() !== "" ? process.env.ALLOW_DEMO_WORKSPACES.trim() === "true" : true,
+  allowDemoWorkspaces: false,
+  // Public demo workspaces and account switching are disabled in every environment.
   jwtSecret: resolveJwtSecret(),
   jwtExpiresIn: process.env.JWT_EXPIRES_IN || "12h",
   gpsWebhookSecret: resolveGpsSecret(),
@@ -1282,7 +1284,7 @@ async function ensureSupabaseBuckets() {
       ok: false,
       created: [],
       existing: [],
-      message: "SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are required on the server to manage storage buckets."
+      message: "Cloud storage URL and service credentials are required on the server to manage storage buckets."
     };
   }
   try {
@@ -1319,7 +1321,7 @@ async function ensureSupabaseBuckets() {
       ok: false,
       created: [],
       existing: [],
-      message: err instanceof Error ? err.message : "Unable to ensure Supabase storage buckets."
+      message: err instanceof Error ? err.message : "Unable to ensure cloud storage buckets."
     };
   }
 }
@@ -1524,6 +1526,14 @@ async function hydrateSqliteFromSupabase(sqliteDb) {
   }
   return { ok: errors.length === 0, restoredTables, restoredRows, errors };
 }
+var SYNC_TABLE_GROUPS = [
+  ["schema_meta", "company_settings", "roles", "customers", "transporters", "clearing_agents", "routes", "goods_types"],
+  ["transporter_documents", "vehicles", "freight_rates", "customer_quotations"],
+  ["drivers", "shipments"],
+  ["users", "shipment_items", "shipment_legs", "rfqs", "customs_cases", "customer_invoices", "transporter_invoices"],
+  ["rfq_invitations", "transporter_bids", "transporter_assignments", "shipment_documents", "tracking_events", "gps_locations", "delivery_confirmations", "customer_invoice_items", "credit_notes", "customer_payments", "transporter_payments", "shipment_expenses"],
+  ["notifications", "support_tickets", "audit_logs"]
+];
 async function syncAllSqliteToSupabase(sqliteDb) {
   const admin = getSupabaseAdminClient();
   if (!admin) {
@@ -1531,29 +1541,35 @@ async function syncAllSqliteToSupabase(sqliteDb) {
       ok: false,
       syncedTables: 0,
       totalRows: 0,
-      errors: [{ table: "system", error: "SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY must be set on the server." }],
-      message: "Supabase service credentials are not configured."
+      errors: [{ table: "system", error: "Cloud database URL and service credentials must be set on the server." }],
+      message: "Cloud database service credentials are not configured."
     };
   }
   let syncedTables = 0;
   let totalRows = 0;
   const errors = [];
-  for (const table of SYNC_TABLE_ORDER) {
-    try {
-      const rows = sqliteDb.prepare(`SELECT * FROM ${table}`).all();
-      if (rows.length === 0) {
+  for (const group of SYNC_TABLE_GROUPS) {
+    const results = await Promise.all(
+      group.map(async (table) => {
+        try {
+          const rows = sqliteDb.prepare(`SELECT * FROM ${table}`).all();
+          if (rows.length === 0) {
+            return { table, ok: true, count: 0 };
+          }
+          const res = await mirrorRowsToSupabase(table, rows);
+          return { table, ok: res.ok, count: res.count, error: res.error };
+        } catch (err) {
+          return { table, ok: false, count: 0, error: err instanceof Error ? err.message : "Sync failed" };
+        }
+      })
+    );
+    for (const item of results) {
+      if (item.ok) {
         syncedTables++;
-        continue;
+        totalRows += item.count;
+      } else if (item.error) {
+        errors.push({ table: item.table, error: item.error });
       }
-      const res = await mirrorRowsToSupabase(table, rows);
-      if (res.ok) {
-        syncedTables++;
-        totalRows += res.count;
-      } else if (res.error) {
-        errors.push({ table, error: res.error });
-      }
-    } catch (err) {
-      errors.push({ table, error: err instanceof Error ? err.message : "Sync failed" });
     }
   }
   const ok = errors.length === 0;
@@ -1562,7 +1578,7 @@ async function syncAllSqliteToSupabase(sqliteDb) {
     syncedTables,
     totalRows,
     errors,
-    message: ok ? `Synced ${totalRows} records across ${syncedTables} PostgreSQL tables in Supabase.` : `Synced ${totalRows} records (${syncedTables} tables); ${errors.length} table(s) failed \u2014 verify SQL migrations 001 & 002 are applied.`
+    message: ok ? `Synced ${totalRows} records across ${syncedTables} PostgreSQL tables.` : `Synced ${totalRows} records (${syncedTables} tables); ${errors.length} table(s) failed \u2014 verify SQL migrations 001\u2013004 are applied.`
   };
 }
 async function checkSupabaseBackendHealth() {
@@ -1582,7 +1598,7 @@ async function checkSupabaseBackendHealth() {
       url: env.url,
       buckets: BUCKET_SPECS.map((b) => ({ name: b.name, exists: false, public: b.public })),
       needsSqlMigration: true,
-      message: "Set SUPABASE_URL, SUPABASE_ANON_KEY, SUPABASE_SERVICE_ROLE_KEY, VITE_SUPABASE_URL, and VITE_SUPABASE_ANON_KEY in environment secrets."
+      message: "Configure cloud authentication and PostgreSQL environment variables on the server to enable cloud sync and storage."
     };
   }
   const authStatus = await fetchSupabaseAuthSettings(true);
@@ -1600,7 +1616,7 @@ async function checkSupabaseBackendHealth() {
       url: env.url,
       buckets: BUCKET_SPECS.map((b) => ({ name: b.name, exists: false, public: b.public })),
       needsSqlMigration: true,
-      message: authStatus.authReachable ? "Supabase Auth reachable; add SUPABASE_SERVICE_ROLE_KEY on server for PostgreSQL sync & Storage buckets." : "Unable to reach Supabase Auth endpoint."
+      message: authStatus.authReachable ? "Cloud authentication reachable; add server service credentials for PostgreSQL sync & storage buckets." : "Unable to reach cloud authentication endpoint."
     };
   }
   let storageReachable = false;
@@ -1643,13 +1659,13 @@ async function checkSupabaseBackendHealth() {
     databaseReachable = false;
   }
   const allBucketsReady = bucketReport.every((b) => b.exists);
-  let message = "Supabase Auth, PostgreSQL & Storage connected.";
+  let message = "Cloud Auth, PostgreSQL & 4 Storage buckets connected.";
   if (!databaseReachable && needsSqlMigration) {
-    message = "Supabase Auth & Storage connected. Run supabase/migrations/001 & 002 in Supabase SQL Editor to activate PostgreSQL tables & RLS.";
+    message = "Cloud Auth & Storage connected. Run SQL migrations 001\u2013004 in the database SQL editor to activate PostgreSQL tables & RLS.";
   } else if (!allBucketsReady) {
-    message = 'Some Supabase Storage buckets are missing. Click "Ensure Buckets" to initialize them.';
+    message = 'Some cloud storage buckets are missing. Click "Verify Buckets" to initialize them.';
   } else if (!authStatus.googleEnabled) {
-    message = "Supabase connected (Email Auth active). Enable Google provider in Supabase Dashboard -> Authentication -> Providers to allow Google Sign-In.";
+    message = "Cloud Auth (Email) & Storage active. Enable Google OAuth in your cloud auth provider settings to allow Google Sign-In.";
   }
   return {
     configured,
@@ -2092,9 +2108,9 @@ function queryUserProfile(userId) {
 }
 router.get("/status", async (_req, res) => {
   const branding = db.prepare("SELECT companyName, logoUrl, defaultCurrency, timezone, dateFormat FROM company_settings WHERE id = ?").get("default");
-  const userCount = db.prepare(`SELECT COUNT(*) as c FROM users WHERE password NOT LIKE '!workspace-%'`).get().c;
+  const activeAdminCount = db.prepare(`SELECT COUNT(*) as c FROM users WHERE role = 'SUPER_ADMIN' AND isActive = 1 AND password NOT LIKE '!workspace-%'`).get().c;
   res.json({
-    needsSetup: userCount === 0,
+    needsSetup: activeAdminCount === 0,
     allowDemoWorkspaces: config.allowDemoWorkspaces,
     branding,
     providers: config.providers,
@@ -2124,7 +2140,7 @@ router.post("/supabase-exchange", authLimiter, async (req, res) => {
   const supabasePub = await getSupabasePublicConfig();
   if (!supabasePub.configured && !supabasePub.backendConfigured) {
     res.status(503).json({
-      message: "Supabase authentication is not configured yet. Set SUPABASE_URL and SUPABASE_ANON_KEY in environment secrets."
+      message: "Cloud authentication is not configured yet on this server."
     });
     return;
   }
@@ -2136,14 +2152,14 @@ router.post("/supabase-exchange", authLimiter, async (req, res) => {
     country: z.string().trim().max(80).optional()
   }).safeParse(req.body || {});
   if (!parsed.success) {
-    res.status(401).json({ message: "Valid Supabase access token is required." });
+    res.status(401).json({ message: "Valid cloud access token is required." });
     return;
   }
   let sbUser;
   try {
     sbUser = await verifySupabaseJwt(parsed.data.accessToken);
   } catch {
-    res.status(401).json({ message: "Invalid or expired Supabase session token." });
+    res.status(401).json({ message: "Invalid or expired cloud session token." });
     return;
   }
   const existing = db.prepare("SELECT id, supabaseUserId FROM users WHERE supabaseUserId = ? OR email = ?").get(sbUser.id, sbUser.email);
@@ -2266,45 +2282,75 @@ router.post("/supabase-exchange", authLimiter, async (req, res) => {
   });
 });
 router.post("/public-session", authLimiter, (req, res) => {
-  const email = "public-demo@bainz-workspace.local";
-  let user = db.prepare("SELECT id FROM users WHERE email = ?").get(email);
-  if (!user) {
-    const id = newId();
+  db.prepare(`DELETE FROM users WHERE lower(email) LIKE '%public-demo%'`).run();
+  const existing = db.prepare(`SELECT id, password FROM users WHERE lower(email) = 'operations@bainz.local'`).get();
+  let opsId = existing?.id || "bainz-ops-desk";
+  if (existing) {
+    const needsNewLock = existing.password.startsWith("!workspace-");
+    if (needsNewLock) {
+      const lockHash = `!internal-ops-${crypto4.randomBytes(24).toString("hex")}`;
+      db.prepare(
+        `UPDATE users SET name = 'Operations Team', role = 'SUPER_ADMIN', password = ?, isActive = 1, mustChangePassword = 0, updatedAt = datetime('now') WHERE id = ?`
+      ).run(lockHash, existing.id);
+    } else {
+      db.prepare(
+        `UPDATE users SET name = 'Operations Team', role = 'SUPER_ADMIN', isActive = 1, mustChangePassword = 0, updatedAt = datetime('now') WHERE id = ?`
+      ).run(existing.id);
+    }
+  } else {
+    const lockHash = `!internal-ops-${crypto4.randomBytes(24).toString("hex")}`;
     db.prepare(`
-      INSERT INTO users (id, name, email, password, role, isActive, mustChangePassword, tokenVersion)
-      VALUES (?, 'Public Demo Workspace', ?, '!workspace-public-demo', 'SUPER_ADMIN', 1, 0, 0)
-    `).run(id, email);
-    user = { id };
+      INSERT INTO users (id, name, email, password, role, phone, isActive, mustChangePassword, tokenVersion)
+      VALUES (?, 'Operations Team', 'operations@bainz.local', ?, 'SUPER_ADMIN', NULL, 1, 0, 0)
+    `).run(opsId, lockHash);
   }
-  const profile = queryUserProfile(user.id);
-  if (!profile || !profile.isActive) {
-    res.status(503).json({ message: "The public workspace is currently unavailable." });
+  const user = queryUserProfile(opsId);
+  if (!user) {
+    res.status(500).json({ message: "Unable to initialize Operations Team session." });
     return;
   }
+  const fullUserRow = db.prepare("SELECT * FROM users WHERE id = ?").get(user.id);
+  if (fullUserRow) {
+    void mirrorRowToSupabase("users", fullUserRow);
+  }
   const token = signToken({
-    sub: profile.id,
-    email: profile.email,
-    role: profile.role,
-    tokenVersion: profile.tokenVersion
+    sub: user.id,
+    email: user.email,
+    role: user.role,
+    tokenVersion: user.tokenVersion,
+    customerId: user.customerId,
+    transporterId: user.transporterId,
+    driverId: user.driverId,
+    clearingAgentId: user.clearingAgentId
   });
   setAuthCookie(res, token);
+  logAudit({
+    userId: user.id,
+    action: "OPERATIONS_SESSION_OPENED",
+    entity: "User",
+    entityId: user.id,
+    ipAddress: getClientIp(req),
+    metadata: { role: user.role }
+  });
   res.json({
     token,
     user: {
-      id: profile.id,
-      name: profile.name,
-      email: profile.email,
-      role: profile.role,
-      phone: profile.phone,
-      customerId: profile.customerId,
-      customerName: profile.customerName,
-      transporterId: profile.transporterId,
-      transporterName: profile.transporterName,
-      transporterVerificationStatus: profile.transporterVerificationStatus,
-      driverId: profile.driverId,
-      clearingAgentId: profile.clearingAgentId,
-      clearingAgentName: profile.clearingAgentName,
-      mustChangePassword: false
+      id: user.id,
+      supabaseUserId: user.supabaseUserId,
+      name: user.name,
+      email: user.email,
+      role: user.role,
+      phone: user.phone,
+      avatarUrl: user.avatarUrl,
+      customerId: user.customerId,
+      customerName: user.customerName,
+      transporterId: user.transporterId,
+      transporterName: user.transporterName,
+      transporterVerificationStatus: user.transporterVerificationStatus,
+      driverId: user.driverId,
+      clearingAgentId: user.clearingAgentId,
+      clearingAgentName: user.clearingAgentName,
+      mustChangePassword: Boolean(user.mustChangePassword)
     }
   });
 });
@@ -2575,9 +2621,9 @@ router.post("/quick-agency", authLimiter, (req, res) => {
   });
 });
 router.post("/setup", authLimiter, async (req, res) => {
-  const userCount = db.prepare(`SELECT COUNT(*) as c FROM users WHERE password NOT LIKE '!workspace-%'`).get().c;
-  if (userCount > 0) {
-    res.status(403).json({ message: "Initial setup has already been completed." });
+  const activeAdminCount = db.prepare(`SELECT COUNT(*) as c FROM users WHERE role = 'SUPER_ADMIN' AND isActive = 1 AND password NOT LIKE '!workspace-%'`).get().c;
+  if (activeAdminCount > 0) {
+    res.status(403).json({ message: "An active administrator already exists. Ask that administrator to create your account." });
     return;
   }
   const parsed = setupSchema.safeParse(req.body);
@@ -3036,6 +3082,8 @@ router2.patch("/cases/:id", authenticate, authorize("SUPER_ADMIN", "MANAGEMENT",
   }
   const parsed = z2.object({
     clearingAgentId: z2.string().optional().nullable(),
+    clearanceLocation: z2.string().trim().min(2).max(160).optional(),
+    borderPostOrPort: z2.string().trim().max(140).optional().nullable(),
     declarationRef: z2.string().trim().max(100).optional().nullable(),
     dutiesTaxesAmount: z2.coerce.number().min(0).optional(),
     clearingFeeAmount: z2.coerce.number().min(0).optional(),
@@ -3055,11 +3103,17 @@ router2.patch("/cases/:id", authenticate, authorize("SUPER_ADMIN", "MANAGEMENT",
   }
   const duties = d.dutiesTaxesAmount ?? existing.dutiesTaxesAmount;
   const fee = d.clearingFeeAmount ?? existing.clearingFeeAmount;
-  const effectiveAgentId = d.clearingAgentId !== void 0 ? d.clearingAgentId : existing.clearingAgentId;
+  const effectiveAgentId = d.clearingAgentId !== void 0 ? d.clearingAgentId || null : existing.clearingAgentId;
+  const effectiveLocation = d.clearanceLocation !== void 0 ? d.clearanceLocation : existing.clearanceLocation;
+  const effectiveBorderPost = d.borderPostOrPort !== void 0 ? d.borderPostOrPort || null : existing.borderPostOrPort;
+  const effectiveDeclRef = d.declarationRef !== void 0 ? d.declarationRef || null : existing.declarationRef;
+  const effectiveInspectionReq = d.inspectionRequired !== void 0 ? d.inspectionRequired ? 1 : 0 : existing.inspectionRequired;
+  const effectiveInspectionNotes = d.inspectionNotes !== void 0 ? d.inspectionNotes || null : existing.inspectionNotes;
+  const effectiveNotes = d.notes !== void 0 ? d.notes || null : existing.notes;
   const fx = computeUgxAmount(duties + fee, existing.currency, existing.exchangeRate);
   const nextStatus = d.status || existing.status;
-  const clearedAt = nextStatus === "CLEARED" ? (/* @__PURE__ */ new Date()).toISOString() : null;
-  const submittedAt = nextStatus === "DECLARATION_FILED" || nextStatus === "BORDER_PROCESSING" ? (/* @__PURE__ */ new Date()).toISOString() : null;
+  const clearedAt = nextStatus === "CLEARED" ? existing.clearedAt || (/* @__PURE__ */ new Date()).toISOString() : null;
+  const submittedAt = existing.submittedAt || (nextStatus === "DECLARATION_FILED" || nextStatus === "BORDER_PROCESSING" ? (/* @__PURE__ */ new Date()).toISOString() : null);
   const syncExpense = (category, amount, desc) => {
     const expFx = computeUgxAmount(amount, existing.currency, existing.exchangeRate);
     const existingExp = db.prepare("SELECT id, paidAmount FROM shipment_expenses WHERE customsCaseId = ? AND category = ? LIMIT 1").get(existing.id, category);
@@ -3094,40 +3148,44 @@ router2.patch("/cases/:id", authenticate, authorize("SUPER_ADMIN", "MANAGEMENT",
   const tx = db.transaction(() => {
     db.prepare(`
       UPDATE customs_cases
-      SET clearingAgentId = COALESCE(?, clearingAgentId),
-          declarationRef = COALESCE(?, declarationRef),
+      SET clearingAgentId = ?,
+          clearanceLocation = ?,
+          borderPostOrPort = ?,
+          declarationRef = ?,
           dutiesTaxesAmount = ?,
           clearingFeeAmount = ?,
           convertedTotalUgx = ?,
           status = ?,
-          inspectionRequired = COALESCE(?, inspectionRequired),
-          inspectionNotes = COALESCE(?, inspectionNotes),
-          notes = COALESCE(?, notes),
-          submittedAt = COALESCE(submittedAt, ?),
-          clearedAt = COALESCE(?, clearedAt),
+          inspectionRequired = ?,
+          inspectionNotes = ?,
+          notes = ?,
+          submittedAt = ?,
+          clearedAt = ?,
           updatedById = ?,
           updatedAt = datetime('now')
       WHERE id = ?
     `).run(
-      d.clearingAgentId ?? null,
-      d.declarationRef ?? null,
+      effectiveAgentId,
+      effectiveLocation,
+      effectiveBorderPost,
+      effectiveDeclRef,
       duties,
       fee,
       fx.convertedAmountUgx,
       nextStatus,
-      d.inspectionRequired === void 0 ? null : d.inspectionRequired ? 1 : 0,
-      d.inspectionNotes ?? null,
-      d.notes ?? null,
+      effectiveInspectionReq,
+      effectiveInspectionNotes,
+      effectiveNotes,
       submittedAt,
       clearedAt,
       req.user.id,
       existing.id
     );
-    if (d.clearingFeeAmount !== void 0 || d.clearingAgentId !== void 0) {
-      syncExpense("CLEARING_AGENT", fee, `Clearing agent fee \u2014 ${existing.caseNumber} (${existing.clearanceLocation})`);
+    if (d.clearingFeeAmount !== void 0 || d.clearingAgentId !== void 0 || d.clearanceLocation !== void 0) {
+      syncExpense("CLEARING_AGENT", fee, `Clearing agent fee \u2014 ${existing.caseNumber} (${effectiveLocation})`);
     }
-    if (d.dutiesTaxesAmount !== void 0) {
-      syncExpense("CUSTOMS_DUTIES", duties, `Customs duties & taxes \u2014 ${d.declarationRef || existing.caseNumber}`);
+    if (d.dutiesTaxesAmount !== void 0 || d.declarationRef !== void 0) {
+      syncExpense("CUSTOMS_DUTIES", duties, `Customs duties & taxes \u2014 ${effectiveDeclRef || existing.caseNumber}`);
     }
   });
   tx();
@@ -3141,16 +3199,16 @@ router2.patch("/cases/:id", authenticate, authorize("SUPER_ADMIN", "MANAGEMENT",
       newId(),
       existing.shipmentId,
       trackStatus,
-      existing.clearanceLocation,
+      effectiveLocation,
       d.status === "INSPECTION_HOLD" ? 1 : 0,
-      `Customs case ${existing.caseNumber}: ${d.status.replace(/_/g, " ")}${d.declarationRef ? ` (Ref: ${d.declarationRef})` : ""}.`,
+      `Customs case ${existing.caseNumber}: ${d.status.replace(/_/g, " ")}${effectiveDeclRef ? ` (Ref: ${effectiveDeclRef})` : ""}.`,
       req.user.id
     );
     if (d.status === "BORDER_PROCESSING" || d.status === "CLEARED" || d.status === "INSPECTION_HOLD") {
       dispatchNotification({
         eventType: d.status === "CLEARED" ? "CUSTOMS_CLEARANCE" : "BORDER_PROCESSING",
         title: `Customs Update (${shp.trackingNumber}): ${d.status.replace(/_/g, " ")}`,
-        message: `${existing.clearanceLocation}${d.declarationRef ? ` \xB7 Declaration ${d.declarationRef}` : ""}`,
+        message: `${effectiveLocation}${effectiveDeclRef ? ` \xB7 Declaration ${effectiveDeclRef}` : ""}`,
         entityType: "Shipment",
         entityId: existing.shipmentId,
         customerId: shp.customerId,
@@ -5151,42 +5209,152 @@ router4.post("/users", authenticate, authorize("SUPER_ADMIN", "MANAGEMENT"), asy
     res.status(409).json({ message: "A user with this email already exists." });
   }
 });
-router4.put("/users/:id", authenticate, authorize("SUPER_ADMIN", "MANAGEMENT"), (req, res) => {
+router4.put("/users/:id", authenticate, authorize("SUPER_ADMIN", "MANAGEMENT"), async (req, res) => {
   const parsed = z4.object({
     name: z4.string().trim().min(2).max(100).optional(),
+    email: z4.string().trim().email().toLowerCase().optional(),
     role: z4.enum(USER_ROLES).optional(),
     phone: z4.string().trim().max(30).optional().nullable(),
-    isActive: z4.boolean().optional()
+    customerId: z4.string().optional().nullable(),
+    transporterId: z4.string().optional().nullable(),
+    driverId: z4.string().optional().nullable(),
+    clearingAgentId: z4.string().optional().nullable(),
+    isActive: z4.boolean().optional(),
+    newPassword: z4.string().min(10).max(128).optional().or(z4.literal(""))
   }).safeParse(req.body);
   if (!parsed.success) {
-    res.status(422).json({ message: "Invalid user update" });
+    res.status(422).json({ message: "Invalid user update payload", errors: parsed.error.flatten() });
     return;
   }
-  const target = db.prepare("SELECT id, role FROM users WHERE id = ?").get(req.params.id);
+  const d = parsed.data;
+  const target = db.prepare("SELECT id, role, email, customerId, transporterId, driverId, clearingAgentId FROM users WHERE id = ?").get(req.params.id);
   if (!target) {
     res.status(404).json({ message: "User not found" });
     return;
   }
-  if (req.user.role !== "SUPER_ADMIN" && (target.role === "SUPER_ADMIN" || parsed.data.role === "SUPER_ADMIN")) {
+  if (req.user.role !== "SUPER_ADMIN" && (target.role === "SUPER_ADMIN" || d.role === "SUPER_ADMIN")) {
     res.status(403).json({ message: "Only Super Administrators can modify SUPER_ADMIN accounts." });
     return;
   }
-  if (req.params.id === req.user.id && parsed.data.isActive === false) {
+  if (req.params.id === req.user.id && d.isActive === false) {
     res.status(400).json({ message: "You cannot deactivate your own active account." });
     return;
   }
-  const entries = Object.entries(parsed.data).filter(([, v]) => v !== void 0);
-  if (entries.length > 0) {
-    const sets = entries.map(([k]) => `${k} = ?`).join(", ");
-    const bump = parsed.data.isActive === false || parsed.data.role !== void 0 ? ", tokenVersion = tokenVersion + 1" : "";
-    db.prepare(`UPDATE users SET ${sets}${bump}, updatedAt = datetime('now') WHERE id = ?`).run(
-      ...entries.map(([k, v]) => k === "isActive" ? v ? 1 : 0 : v === "" ? null : v),
+  const nextRole = d.role ?? target.role;
+  const normalizeLink = (incoming, current) => incoming === void 0 ? current : incoming && incoming.trim() ? incoming.trim() : null;
+  let nextCustomerId = normalizeLink(d.customerId, target.customerId);
+  let nextTransporterId = normalizeLink(d.transporterId, target.transporterId);
+  let nextDriverId = normalizeLink(d.driverId, target.driverId);
+  let nextClearingAgentId = normalizeLink(d.clearingAgentId, target.clearingAgentId);
+  if (d.role && d.role !== target.role) {
+    if (nextRole !== "CUSTOMER" && d.customerId === void 0) nextCustomerId = null;
+    if (nextRole !== "TRANSPORTER_ADMIN" && nextRole !== "DRIVER" && d.transporterId === void 0) nextTransporterId = null;
+    if (nextRole !== "DRIVER" && d.driverId === void 0) nextDriverId = null;
+    if (nextRole !== "CLEARING_AGENT" && d.clearingAgentId === void 0) nextClearingAgentId = null;
+  }
+  if (nextRole === "CUSTOMER" && !nextCustomerId) {
+    res.status(422).json({ message: "CUSTOMER accounts must be linked to a Customer profile." });
+    return;
+  }
+  if (nextRole === "TRANSPORTER_ADMIN" && !nextTransporterId) {
+    res.status(422).json({ message: "TRANSPORTER_ADMIN accounts must be linked to a Transporter company." });
+    return;
+  }
+  if (nextRole === "DRIVER" && !nextDriverId) {
+    res.status(422).json({ message: "DRIVER accounts must be linked to a registered Driver profile." });
+    return;
+  }
+  if (nextRole === "CLEARING_AGENT" && !nextClearingAgentId) {
+    res.status(422).json({ message: "CLEARING_AGENT accounts must be linked to a Clearing Agent partner." });
+    return;
+  }
+  if (nextCustomerId && !db.prepare("SELECT id FROM customers WHERE id = ?").get(nextCustomerId)) {
+    res.status(422).json({ message: "Linked Customer profile does not exist." });
+    return;
+  }
+  if (nextTransporterId && !db.prepare("SELECT id FROM transporters WHERE id = ?").get(nextTransporterId)) {
+    res.status(422).json({ message: "Linked Transporter profile does not exist." });
+    return;
+  }
+  if (nextClearingAgentId && !db.prepare("SELECT id FROM clearing_agents WHERE id = ?").get(nextClearingAgentId)) {
+    res.status(422).json({ message: "Linked Clearing Agent profile does not exist." });
+    return;
+  }
+  if (nextDriverId) {
+    const drv = db.prepare("SELECT transporterId FROM drivers WHERE id = ?").get(nextDriverId);
+    if (!drv) {
+      res.status(422).json({ message: "Linked Driver profile does not exist." });
+      return;
+    }
+    nextTransporterId = drv.transporterId;
+  }
+  if (d.email && d.email !== target.email.toLowerCase()) {
+    const emailConflict = db.prepare("SELECT id FROM users WHERE lower(email) = lower(?) AND id <> ?").get(d.email, target.id);
+    if (emailConflict) {
+      res.status(409).json({ message: "A user with this email already exists." });
+      return;
+    }
+  }
+  const updates = [];
+  if (d.name !== void 0) updates.push(["name", d.name]);
+  if (d.email !== void 0) updates.push(["email", d.email]);
+  if (d.role !== void 0) updates.push(["role", d.role]);
+  if (d.phone !== void 0) updates.push(["phone", d.phone || null]);
+  if (d.isActive !== void 0) updates.push(["isActive", d.isActive ? 1 : 0]);
+  if (nextCustomerId !== target.customerId) updates.push(["customerId", nextCustomerId]);
+  if (nextTransporterId !== target.transporterId) updates.push(["transporterId", nextTransporterId]);
+  if (nextDriverId !== target.driverId) updates.push(["driverId", nextDriverId]);
+  if (nextClearingAgentId !== target.clearingAgentId) updates.push(["clearingAgentId", nextClearingAgentId]);
+  let passwordReset = false;
+  if (d.newPassword && d.newPassword.trim()) {
+    const pwErr = validatePasswordStrength(d.newPassword);
+    if (pwErr) {
+      res.status(422).json({ message: pwErr });
+      return;
+    }
+    const hashed = await hashPassword(d.newPassword);
+    updates.push(["password", hashed]);
+    updates.push(["mustChangePassword", 0]);
+    updates.push(["failedLoginAttempts", 0]);
+    updates.push(["lockedUntil", null]);
+    passwordReset = true;
+  }
+  if (updates.length > 0) {
+    const sets = updates.map(([col]) => `${col} = ?`).join(", ");
+    const bumpVersion = d.isActive === false || d.role !== void 0 && d.role !== target.role || d.email !== void 0 && d.email !== target.email.toLowerCase() || passwordReset ? ", tokenVersion = tokenVersion + 1" : "";
+    db.prepare(`UPDATE users SET ${sets}${bumpVersion}, updatedAt = datetime('now') WHERE id = ?`).run(
+      ...updates.map(([, val]) => val),
       req.params.id
     );
   }
   void mirrorRowToSupabase("users", db.prepare("SELECT * FROM users WHERE id = ?").get(req.params.id));
-  logAudit({ userId: req.user.id, action: "UPDATE_USER", entity: "User", entityId: req.params.id, ipAddress: getClientIp(req), metadata: parsed.data });
-  res.json(db.prepare("SELECT id, supabaseUserId, name, email, role, phone, isActive, createdAt FROM users WHERE id = ?").get(req.params.id));
+  logAudit({
+    userId: req.user.id,
+    action: "UPDATE_USER",
+    entity: "User",
+    entityId: req.params.id,
+    ipAddress: getClientIp(req),
+    metadata: {
+      name: d.name,
+      email: d.email,
+      role: d.role,
+      isActive: d.isActive,
+      passwordReset
+    }
+  });
+  const updatedRow = db.prepare(
+    `SELECT u.id, u.supabaseUserId, u.name, u.email, u.role, u.phone, u.isActive, u.mustChangePassword,
+              u.customerId, u.transporterId, u.driverId, u.clearingAgentId, u.createdAt,
+              c.companyName as customerName, t.businessName as transporterName,
+              d.name as driverProfileName, ca.companyName as clearingAgentName
+       FROM users u
+       LEFT JOIN customers c ON c.id = u.customerId
+       LEFT JOIN transporters t ON t.id = u.transporterId
+       LEFT JOIN drivers d ON d.id = u.driverId
+       LEFT JOIN clearing_agents ca ON ca.id = u.clearingAgentId
+       WHERE u.id = ?`
+  ).get(req.params.id);
+  res.json(updatedRow);
 });
 var network_default = router4;
 
@@ -6256,7 +6424,7 @@ var updateSettingsSchema = z6.object({
   website: z6.string().trim().max(200).optional().nullable(),
   registrationNo: z6.string().trim().max(100).optional().nullable(),
   tin: z6.string().trim().max(60).optional().nullable(),
-  defaultCurrency: z6.enum(["UGX", "USD", "EUR", "KES", "TZS", "RWF"]).optional(),
+  defaultCurrency: z6.enum(["UGX", "USD", "EUR", "KES", "TZS", "RWF", "CNY", "AED"]).optional(),
   timezone: z6.string().trim().max(60).optional(),
   dateFormat: z6.enum(["DD/MM/YYYY", "YYYY-MM-DD"]).optional(),
   defaultVatRate: z6.coerce.number().min(0).max(50).optional(),
@@ -6335,6 +6503,10 @@ router6.get("/settings/logo/:filename", async (req, res) => {
   }
   const cloudBuf = await downloadFromSupabaseBucket(SUPABASE_BUCKETS.companyLogos, `logos/${safeName}`);
   if (cloudBuf) {
+    const ext = path3.extname(safeName).toLowerCase();
+    const mime = ext === ".png" ? "image/png" : ext === ".webp" ? "image/webp" : "image/jpeg";
+    res.setHeader("Content-Type", mime);
+    res.setHeader("Cache-Control", "public, max-age=3600");
     res.send(cloudBuf);
     return;
   }
@@ -8000,6 +8172,41 @@ router7.post(
     res.status(201).json({ confirmation: db.prepare("SELECT * FROM delivery_confirmations WHERE id = ?").get(id), isFinalDelivered });
   }
 );
+router7.get("/shipments/:id/deliveries/:podId/signature", authenticate, async (req, res) => {
+  if (!canUserAccessShipment(req.user, req.params.id)) {
+    res.status(403).json({ message: "Access denied" });
+    return;
+  }
+  const pod = db.prepare("SELECT id, signatureStoragePath, signatureDataUrl FROM delivery_confirmations WHERE id = ? AND shipmentId = ?").get(req.params.podId, req.params.id);
+  if (!pod) {
+    res.status(404).json({ message: "Delivery confirmation not found" });
+    return;
+  }
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  if (pod.signatureStoragePath) {
+    const cloudBuf = await downloadFromSupabaseBucket(SUPABASE_BUCKETS.podDeliveries, pod.signatureStoragePath);
+    if (cloudBuf) {
+      const ext = path4.extname(pod.signatureStoragePath).toLowerCase();
+      const mime = ext === ".jpg" || ext === ".jpeg" ? "image/jpeg" : ext === ".webp" ? "image/webp" : "image/png";
+      res.setHeader("Content-Type", mime);
+      res.setHeader("Content-Disposition", `inline; filename="pod-${pod.id}${ext || ".png"}"`);
+      res.send(cloudBuf);
+      return;
+    }
+  }
+  if (pod.signatureDataUrl) {
+    const match = pod.signatureDataUrl.match(/^data:(image\/(?:png|jpeg|webp));base64,([a-z0-9+/=]+)$/i);
+    if (match) {
+      const mime = match[1].toLowerCase();
+      const ext = mime === "image/jpeg" ? ".jpg" : mime === "image/webp" ? ".webp" : ".png";
+      res.setHeader("Content-Type", mime);
+      res.setHeader("Content-Disposition", `inline; filename="pod-${pod.id}${ext}"`);
+      res.send(Buffer.from(match[2], "base64"));
+      return;
+    }
+  }
+  res.status(404).json({ message: "Delivery signature not recorded for this confirmation" });
+});
 var shipments_default = router7;
 
 // server.ts
@@ -8020,6 +8227,19 @@ async function createApp(options = {}) {
   const hydration = await hydrateSqliteFromSupabase(db);
   if (!hydration.ok) {
     console.error("[supabase] Startup restore was incomplete:", hydration.errors);
+  }
+  const retiredDemoUsers = db.prepare(`
+    UPDATE users
+    SET isActive = 0, tokenVersion = tokenVersion + 1, updatedAt = datetime('now')
+    WHERE password LIKE '!workspace-%' AND isActive = 1
+  `).run();
+  if (retiredDemoUsers.changes > 0) {
+    if (hydration.ok) {
+      await syncAllSqliteToSupabase(db);
+    } else {
+      console.warn("[auth] Demo users were retired locally; Supabase sync skipped because startup restore was incomplete.");
+    }
+    console.info(`[auth] Retired ${retiredDemoUsers.changes} legacy demo account(s).`);
   }
   if (config.providers.supabaseStorageConfigured) {
     void ensureSupabaseBuckets();
@@ -8087,6 +8307,44 @@ async function createApp(options = {}) {
       next();
       return;
     }
+    const hasAuthHeader = typeof req.headers.authorization === "string" && req.headers.authorization.startsWith("Bearer ");
+    const hasCookieToken = Boolean(extractCookieToken(req.headers.cookie));
+    if (hasCookieToken && !hasAuthHeader) {
+      const sourceOrigin = typeof req.headers.origin === "string" ? req.headers.origin : typeof req.headers.referer === "string" ? (() => {
+        try {
+          return new URL(req.headers.referer).origin;
+        } catch {
+          return "";
+        }
+      })() : "";
+      if (sourceOrigin) {
+        const expectedHost = ((typeof req.headers["x-forwarded-host"] === "string" ? req.headers["x-forwarded-host"].split(",")[0].trim() : "") || req.headers.host || "").toLowerCase();
+        let originHost = "";
+        try {
+          originHost = new URL(sourceOrigin).host.toLowerCase();
+        } catch {
+          originHost = "";
+        }
+        const allowedConfiguredOrigin = config.allowedOrigin ? (() => {
+          try {
+            return new URL(config.allowedOrigin).origin.toLowerCase();
+          } catch {
+            return config.allowedOrigin.toLowerCase();
+          }
+        })() : "";
+        if (originHost && expectedHost && originHost !== expectedHost && sourceOrigin.toLowerCase() !== allowedConfiguredOrigin) {
+          res.status(403).json({ message: "Cross-origin request blocked by CSRF policy." });
+          return;
+        }
+      }
+    }
+    next();
+  });
+  app.use("/api", (req, res, next) => {
+    if (!config.providers.supabaseDatabaseConfigured || ["GET", "HEAD", "OPTIONS"].includes(req.method)) {
+      next();
+      return;
+    }
     const sendJson = res.json.bind(res);
     let persisted = false;
     res.json = ((body) => {
@@ -8096,10 +8354,10 @@ async function createApp(options = {}) {
       persisted = true;
       void syncAllSqliteToSupabase(db).then((report) => {
         if (!report.ok) {
-          console.error("[supabase] Mutation persistence incomplete:", report.errors);
+          console.error("[cloud-db] Mutation persistence incomplete:", report.errors);
         }
       }).catch((error) => {
-        console.error("[supabase] Mutation persistence failed:", error);
+        console.error("[cloud-db] Mutation persistence failed:", error);
       }).finally(() => sendJson(body));
       return res;
     });

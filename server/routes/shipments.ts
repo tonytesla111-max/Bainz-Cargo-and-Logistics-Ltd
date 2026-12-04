@@ -371,11 +371,15 @@ router.post(
       }
     }
     if (driverId) {
-      const drv = db.prepare('SELECT id, transporterId, vehicleId FROM drivers WHERE id = ?').get(driverId) as
-        | { id: string; transporterId: string; vehicleId: string | null }
+      const drv = db.prepare('SELECT id, transporterId, vehicleId, isActive, status FROM drivers WHERE id = ?').get(driverId) as
+        | { id: string; transporterId: string; vehicleId: string | null; isActive: number; status: string }
         | undefined;
       if (!drv) {
         res.status(404).json({ message: 'Selected driver does not exist.' });
+        return;
+      }
+      if (!drv.isActive || drv.status === 'INACTIVE') {
+        res.status(422).json({ message: 'Selected driver is inactive and cannot be dispatched.' });
         return;
       }
       if (transporterId && drv.transporterId !== transporterId) {
@@ -384,15 +388,27 @@ router.post(
       }
       if (drv.vehicleId && !matchedVehicleId) {
         matchedVehicleId = drv.vehicleId;
-        const veh = db.prepare('SELECT registrationNo FROM vehicles WHERE id = ?').get(drv.vehicleId) as { registrationNo: string } | undefined;
+        const veh = db.prepare('SELECT registrationNo, isActive, status FROM vehicles WHERE id = ?').get(drv.vehicleId) as
+          | { registrationNo: string; isActive: number; status: string }
+          | undefined;
+        if (veh && (!veh.isActive || veh.status === 'OUT_OF_SERVICE')) {
+          res.status(422).json({ message: 'Driver primary vehicle is out of service or inactive.' });
+          return;
+        }
         if (veh && !resolvedVehicleReg) resolvedVehicleReg = veh.registrationNo;
       }
     }
     if (resolvedVehicleReg && transporterId && !matchedVehicleId) {
       const veh = db
-        .prepare('SELECT id FROM vehicles WHERE transporterId = ? AND UPPER(registrationNo) = ?')
-        .get(transporterId, resolvedVehicleReg) as { id: string } | undefined;
-      if (veh) matchedVehicleId = veh.id;
+        .prepare('SELECT id, isActive, status FROM vehicles WHERE transporterId = ? AND UPPER(registrationNo) = ?')
+        .get(transporterId, resolvedVehicleReg) as { id: string; isActive: number; status: string } | undefined;
+      if (veh) {
+        if (!veh.isActive || veh.status === 'OUT_OF_SERVICE') {
+          res.status(422).json({ message: 'Selected vehicle is out of service or inactive.' });
+          return;
+        }
+        matchedVehicleId = veh.id;
+      }
     }
 
     const shipmentId = newId();
@@ -634,11 +650,15 @@ router.patch('/shipments/:id/transport', authenticate, authorize('SUPER_ADMIN', 
   let resolvedVehicleReg = d.vehicleReg?.trim().toUpperCase() || null;
 
   if (d.vehicleId) {
-    const veh = db.prepare('SELECT id, transporterId, registrationNo FROM vehicles WHERE id = ?').get(d.vehicleId) as
-      | { id: string; transporterId: string; registrationNo: string }
+    const veh = db.prepare('SELECT id, transporterId, registrationNo, isActive, status FROM vehicles WHERE id = ?').get(d.vehicleId) as
+      | { id: string; transporterId: string; registrationNo: string; isActive: number; status: string }
       | undefined;
     if (!veh) {
       res.status(404).json({ message: 'Selected vehicle not found.' });
+      return;
+    }
+    if (!veh.isActive || veh.status === 'OUT_OF_SERVICE') {
+      res.status(422).json({ message: 'Selected vehicle is out of service or inactive.' });
       return;
     }
     if (veh.transporterId !== d.transporterId) {
@@ -649,11 +669,15 @@ router.patch('/shipments/:id/transport', authenticate, authorize('SUPER_ADMIN', 
   }
 
   if (d.driverId) {
-    const drv = db.prepare('SELECT id, transporterId, name, vehicleId FROM drivers WHERE id = ?').get(d.driverId) as
-      | { id: string; transporterId: string; name: string; vehicleId: string | null }
+    const drv = db.prepare('SELECT id, transporterId, name, vehicleId, isActive, status FROM drivers WHERE id = ?').get(d.driverId) as
+      | { id: string; transporterId: string; name: string; vehicleId: string | null; isActive: number; status: string }
       | undefined;
     if (!drv) {
       res.status(404).json({ message: 'Selected driver not found.' });
+      return;
+    }
+    if (!drv.isActive || drv.status === 'INACTIVE') {
+      res.status(422).json({ message: 'Selected driver is inactive and cannot be dispatched.' });
       return;
     }
     if (drv.transporterId !== d.transporterId) {
@@ -661,8 +685,14 @@ router.patch('/shipments/:id/transport', authenticate, authorize('SUPER_ADMIN', 
       return;
     }
     if (!resolvedVehicleId && drv.vehicleId) {
+      const veh = db.prepare('SELECT registrationNo, isActive, status FROM vehicles WHERE id = ?').get(drv.vehicleId) as
+        | { registrationNo: string; isActive: number; status: string }
+        | undefined;
+      if (veh && (!veh.isActive || veh.status === 'OUT_OF_SERVICE')) {
+        res.status(422).json({ message: 'Driver primary vehicle is out of service or inactive.' });
+        return;
+      }
       resolvedVehicleId = drv.vehicleId;
-      const veh = db.prepare('SELECT registrationNo FROM vehicles WHERE id = ?').get(drv.vehicleId) as { registrationNo: string } | undefined;
       if (veh && !resolvedVehicleReg) resolvedVehicleReg = veh.registrationNo;
     }
   }
@@ -1085,11 +1115,11 @@ router.patch(
 
     // Verification gate if changing transporter
     if (d.transporterId && ['SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS'].includes(req.user!.role)) {
-      const trn = db.prepare('SELECT verificationStatus, businessName FROM transporters WHERE id = ?').get(d.transporterId) as
-        | { verificationStatus: string; businessName: string }
+      const trn = db.prepare('SELECT verificationStatus, businessName, isActive FROM transporters WHERE id = ?').get(d.transporterId) as
+        | { verificationStatus: string; businessName: string; isActive: number }
         | undefined;
-      if (!trn || trn.verificationStatus !== 'VERIFIED') {
-        res.status(403).json({ message: `Transporter ${trn?.businessName || ''} is not VERIFIED. Complete compliance verification first.` });
+      if (!trn || !trn.isActive || trn.verificationStatus !== 'VERIFIED') {
+        res.status(403).json({ message: `Transporter ${trn?.businessName || ''} must be active and VERIFIED. Complete compliance verification first.` });
         return;
       }
     }
@@ -1100,11 +1130,15 @@ router.patch(
         : existingLeg.transporterId;
 
     if (d.vehicleId) {
-      const veh = db.prepare('SELECT id, transporterId FROM vehicles WHERE id = ?').get(d.vehicleId) as
-        | { id: string; transporterId: string }
+      const veh = db.prepare('SELECT id, transporterId, isActive, status FROM vehicles WHERE id = ?').get(d.vehicleId) as
+        | { id: string; transporterId: string; isActive: number; status: string }
         | undefined;
       if (!veh) {
         res.status(404).json({ message: 'Selected vehicle not found.' });
+        return;
+      }
+      if (!veh.isActive || veh.status === 'OUT_OF_SERVICE') {
+        res.status(422).json({ message: 'Selected vehicle is out of service or inactive.' });
         return;
       }
       if (effectiveTransporterId && veh.transporterId !== effectiveTransporterId) {
@@ -1114,11 +1148,15 @@ router.patch(
     }
 
     if (d.driverId) {
-      const drv = db.prepare('SELECT id, transporterId FROM drivers WHERE id = ?').get(d.driverId) as
-        | { id: string; transporterId: string }
+      const drv = db.prepare('SELECT id, transporterId, isActive, status FROM drivers WHERE id = ?').get(d.driverId) as
+        | { id: string; transporterId: string; isActive: number; status: string }
         | undefined;
       if (!drv) {
         res.status(404).json({ message: 'Selected driver not found.' });
+        return;
+      }
+      if (!drv.isActive || drv.status === 'INACTIVE') {
+        res.status(422).json({ message: 'Selected driver is inactive and cannot be assigned.' });
         return;
       }
       if (effectiveTransporterId && drv.transporterId !== effectiveTransporterId) {
@@ -1301,6 +1339,10 @@ router.post(
       res.status(422).json({ message: 'Use the Delivery Confirmation tab to confirm final delivery with recipient POD.' });
       return;
     }
+    if (d.status === 'CANCELLED' && !['SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS'].includes(req.user!.role)) {
+      res.status(403).json({ message: 'Only Operations Desk or Management can cancel a shipment.' });
+      return;
+    }
     const shp = db.prepare('SELECT trackingNumber, customerId, status, manualStatusOverride FROM shipments WHERE id = ?').get(req.params.id) as
       | { trackingNumber: string; customerId: string; status: string; manualStatusOverride: number }
       | undefined;
@@ -1308,9 +1350,15 @@ router.post(
       res.status(404).json({ message: 'Shipment not found' });
       return;
     }
-    if (d.shipmentLegId && !db.prepare('SELECT id FROM shipment_legs WHERE id = ? AND shipmentId = ?').get(d.shipmentLegId, req.params.id)) {
-      res.status(404).json({ message: 'Transport leg not found for this shipment' });
-      return;
+    if (d.shipmentLegId) {
+      if (!db.prepare('SELECT id FROM shipment_legs WHERE id = ? AND shipmentId = ?').get(d.shipmentLegId, req.params.id)) {
+        res.status(404).json({ message: 'Transport leg not found for this shipment' });
+        return;
+      }
+      if (['DRIVER', 'TRANSPORTER_ADMIN'].includes(req.user!.role) && !canUserAccessLeg(req.user!, d.shipmentLegId)) {
+        res.status(403).json({ message: 'You are not authorized to record tracking updates for this transport leg.' });
+        return;
+      }
     }
 
     const id = newId();
@@ -1453,6 +1501,23 @@ router.post(
     }
 
     const d = parsed.data;
+    if (d.customsCaseId && !db.prepare('SELECT id FROM customs_cases WHERE id = ? AND shipmentId = ?').get(d.customsCaseId, req.params.id)) {
+      fs.unlink(req.file.path, () => {});
+      res.status(422).json({ message: 'Selected customs case does not belong to this shipment.' });
+      return;
+    }
+    if (d.shipmentLegId) {
+      if (!db.prepare('SELECT id FROM shipment_legs WHERE id = ? AND shipmentId = ?').get(d.shipmentLegId, req.params.id)) {
+        fs.unlink(req.file.path, () => {});
+        res.status(422).json({ message: 'Selected transport leg does not belong to this shipment.' });
+        return;
+      }
+      if (['DRIVER', 'TRANSPORTER_ADMIN'].includes(req.user!.role) && !canUserAccessLeg(req.user!, d.shipmentLegId)) {
+        fs.unlink(req.file.path, () => {});
+        res.status(403).json({ message: 'You are not authorized to attach documents to this transport leg.' });
+        return;
+      }
+    }
     const isVisible = d.isCustomerVisible === false || d.isCustomerVisible === 'false' || d.isCustomerVisible === '0' ? 0 : 1;
     const id = newId();
     const detectedMime = magic.detectedMime || req.file.mimetype;
@@ -1506,7 +1571,13 @@ router.get('/shipments/:id/documents/:docId/file', authenticate, async (req: Aut
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Content-Disposition', `inline; filename="${doc.originalName.replace(/[^a-zA-Z0-9._-]/g, '_')}"`);
 
-  const fullPath = path.resolve(DOCS_UPLOAD_DIR, path.basename(doc.fileName));
+  const safeName = path.basename(doc.fileName);
+  const fullPath = path.resolve(DOCS_UPLOAD_DIR, safeName);
+  const rel = path.relative(DOCS_UPLOAD_DIR, fullPath);
+  if (rel.startsWith('..') || path.isAbsolute(rel)) {
+    res.status(404).json({ message: 'Document not found' });
+    return;
+  }
   if (fs.existsSync(fullPath)) {
     res.sendFile(fullPath);
     return;
@@ -1576,8 +1647,24 @@ router.post(
       res.status(404).json({ message: 'Shipment not found' });
       return;
     }
-    if (d.shipmentLegId && !db.prepare('SELECT id FROM shipment_legs WHERE id = ? AND shipmentId = ?').get(d.shipmentLegId, req.params.id)) {
-      res.status(404).json({ message: 'Transport leg not found for this shipment' });
+    if (d.shipmentLegId) {
+      if (!db.prepare('SELECT id FROM shipment_legs WHERE id = ? AND shipmentId = ?').get(d.shipmentLegId, req.params.id)) {
+        res.status(404).json({ message: 'Transport leg not found for this shipment' });
+        return;
+      }
+      if (['DRIVER', 'TRANSPORTER_ADMIN'].includes(req.user!.role) && !canUserAccessLeg(req.user!, d.shipmentLegId)) {
+        res.status(403).json({ message: 'You are not authorized to confirm delivery for this transport leg.' });
+        return;
+      }
+    } else if (['DRIVER', 'TRANSPORTER_ADMIN'].includes(req.user!.role)) {
+      const legs = db.prepare('SELECT id FROM shipment_legs WHERE shipmentId = ?').all(req.params.id) as Array<{ id: string }>;
+      if (legs.length > 1 || (legs.length === 1 && !canUserAccessLeg(req.user!, legs[0].id))) {
+        res.status(403).json({ message: 'Specify your assigned transport leg to record delivery confirmation.' });
+        return;
+      }
+    }
+    if (d.photoDocumentId && !db.prepare('SELECT id FROM shipment_documents WHERE id = ? AND shipmentId = ?').get(d.photoDocumentId, req.params.id)) {
+      res.status(422).json({ message: 'Referenced POD photo document does not belong to this shipment.' });
       return;
     }
     let signatureStoragePath: string | null = null;
@@ -1701,5 +1788,46 @@ router.post(
     res.status(201).json({ confirmation: db.prepare('SELECT * FROM delivery_confirmations WHERE id = ?').get(id), isFinalDelivered });
   }
 );
+
+router.get('/shipments/:id/deliveries/:podId/signature', authenticate, async (req: AuthedRequest, res: Response) => {
+  if (!canUserAccessShipment(req.user!, req.params.id)) {
+    res.status(403).json({ message: 'Access denied' });
+    return;
+  }
+  const pod = db
+    .prepare('SELECT id, signatureStoragePath, signatureDataUrl FROM delivery_confirmations WHERE id = ? AND shipmentId = ?')
+    .get(req.params.podId, req.params.id) as
+    | { id: string; signatureStoragePath: string | null; signatureDataUrl: string | null }
+    | undefined;
+  if (!pod) {
+    res.status(404).json({ message: 'Delivery confirmation not found' });
+    return;
+  }
+
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  if (pod.signatureStoragePath) {
+    const cloudBuf = await downloadFromSupabaseBucket(SUPABASE_BUCKETS.podDeliveries, pod.signatureStoragePath);
+    if (cloudBuf) {
+      const ext = path.extname(pod.signatureStoragePath).toLowerCase();
+      const mime = ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg' : ext === '.webp' ? 'image/webp' : 'image/png';
+      res.setHeader('Content-Type', mime);
+      res.setHeader('Content-Disposition', `inline; filename="pod-${pod.id}${ext || '.png'}"`);
+      res.send(cloudBuf);
+      return;
+    }
+  }
+  if (pod.signatureDataUrl) {
+    const match = pod.signatureDataUrl.match(/^data:(image\/(?:png|jpeg|webp));base64,([a-z0-9+/=]+)$/i);
+    if (match) {
+      const mime = match[1].toLowerCase();
+      const ext = mime === 'image/jpeg' ? '.jpg' : mime === 'image/webp' ? '.webp' : '.png';
+      res.setHeader('Content-Type', mime);
+      res.setHeader('Content-Disposition', `inline; filename="pod-${pod.id}${ext}"`);
+      res.send(Buffer.from(match[2], 'base64'));
+      return;
+    }
+  }
+  res.status(404).json({ message: 'Delivery signature not recorded for this confirmation' });
+});
 
 export default router;

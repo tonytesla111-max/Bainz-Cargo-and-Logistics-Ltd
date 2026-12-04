@@ -10,12 +10,24 @@ export function getTimeGreeting(): string {
   return 'Good evening';
 }
 
-const INVALID_GREETING_NAMES = new Set(['public', 'public user', 'anonymous', 'user', 'guest', 'unknown']);
+const INVALID_GREETING_NAMES = new Set([
+  'public',
+  'public user',
+  'public demo',
+  'public demo workspace',
+  'demo',
+  'anonymous',
+  'user',
+  'guest',
+  'unknown',
+]);
 
-export function getGreetingName(rawName?: string | null, fallback = 'Team'): string {
+export function getGreetingName(rawName?: string | null, fallback = 'Operations Team'): string {
   const cleaned = (rawName || '').trim();
   if (!cleaned) return fallback;
-  if (INVALID_GREETING_NAMES.has(cleaned.toLowerCase())) return fallback;
+  const lower = cleaned.toLowerCase();
+  if (INVALID_GREETING_NAMES.has(lower)) return fallback;
+  if (lower === 'operations team') return 'Operations Team';
   const first = cleaned.split(/\s+/)[0] || '';
   if (!first || INVALID_GREETING_NAMES.has(first.toLowerCase())) return fallback;
   return first;
@@ -364,6 +376,7 @@ export function Modal({
   subtitle,
   children,
   wide = false,
+  printable = false,
 }: {
   open: boolean;
   onClose: () => void;
@@ -371,11 +384,14 @@ export function Modal({
   subtitle?: string;
   children: ReactNode;
   wide?: boolean;
+  printable?: boolean;
 }) {
   if (!open) return null;
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-[#0B1A2E]/65 backdrop-blur-[3px] no-print"
+      className={`fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-[#0B1A2E]/65 backdrop-blur-[3px] ${
+        printable ? 'print:static print:inset-auto print:bg-white print:p-0 print:block' : 'no-print'
+      }`}
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -383,12 +399,17 @@ export function Modal({
       <div
         className={`bg-white border border-black/[0.08] rounded-t-[28px] sm:rounded-3xl w-full ${
           wide ? 'sm:max-w-3xl' : 'sm:max-w-xl'
-        } max-h-[90dvh] sm:max-h-[88dvh] flex flex-col shadow-2xl overflow-hidden`}
+        } max-h-[90dvh] sm:max-h-[88dvh] flex flex-col shadow-2xl overflow-hidden ${
+          printable ? 'print:max-h-none print:shadow-none print:border-0 print:rounded-none print:overflow-visible print:max-w-none' : ''
+        }`}
         role="dialog"
         aria-modal="true"
       >
-        <div className="w-10 h-1 rounded-full bg-slate-300 mx-auto mt-2.5 sm:hidden shrink-0" aria-hidden="true" />
-        <div className="flex items-start justify-between gap-3 px-4 py-3.5 sm:px-6 sm:py-5 border-b border-slate-100 shrink-0">
+        <div
+          className={`w-10 h-1 rounded-full bg-slate-300 mx-auto mt-2.5 sm:hidden shrink-0 ${printable ? 'no-print' : ''}`}
+          aria-hidden="true"
+        />
+        <div className={`flex items-start justify-between gap-3 px-4 py-3.5 sm:px-6 sm:py-5 border-b border-slate-100 shrink-0 ${printable ? 'no-print' : ''}`}>
           <div className="min-w-0">
             <h3 className="font-display text-base sm:text-lg font-bold text-[#0B1A2E] break-words">{title}</h3>
             {subtitle && <p className="text-xs text-slate-500 mt-0.5 break-words">{subtitle}</p>}
@@ -402,7 +423,11 @@ export function Modal({
             <X size={17} />
           </button>
         </div>
-        <div className="p-4 sm:p-6 pb-[calc(1.25rem+env(safe-area-inset-bottom))] sm:pb-6 flex-1 min-h-0 overflow-y-auto overscroll-contain">
+        <div
+          className={`p-4 sm:p-6 pb-[calc(1.25rem+env(safe-area-inset-bottom))] sm:pb-6 flex-1 min-h-0 overflow-y-auto overscroll-contain ${
+            printable ? 'print:overflow-visible print:p-0' : ''
+          }`}
+        >
           {children}
         </div>
       </div>

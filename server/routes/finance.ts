@@ -103,6 +103,10 @@ router.post('/customer-invoices', authenticate, authorize('SUPER_ADMIN', 'MANAGE
   const subtotal = d.items.reduce((sum, item) => sum + item.quantity * item.unitPrice, 0);
   const vatAmount = Math.round((subtotal * d.vatRate) / 100);
   const totalAmount = subtotal + vatAmount;
+  if (totalAmount <= 0) {
+    res.status(422).json({ message: 'Invoice total must be greater than zero.' });
+    return;
+  }
   const fx = computeUgxAmount(totalAmount, d.currency, d.exchangeRate);
 
   const id = newId();
@@ -449,8 +453,15 @@ router.patch('/transporter-invoices/:id/approve', authenticate, authorize('SUPER
     res.status(422).json({ message: 'Invalid status' });
     return;
   }
-  if (!db.prepare('SELECT id FROM transporter_invoices WHERE id = ?').get(req.params.id)) {
+  const existing = db.prepare('SELECT id, status, paidAmount FROM transporter_invoices WHERE id = ?').get(req.params.id) as
+    | { id: string; status: string; paidAmount: number }
+    | undefined;
+  if (!existing) {
     res.status(404).json({ message: 'Transporter invoice not found' });
+    return;
+  }
+  if ((existing.status === 'PAID' || existing.status === 'PARTIALLY_PAID' || Number(existing.paidAmount || 0) > 0) && parsed.data.status !== 'APPROVED') {
+    res.status(409).json({ message: `Cannot mark a paid or partially settled transporter invoice as ${parsed.data.status}.` });
     return;
   }
   db.prepare(`
@@ -649,8 +660,12 @@ router.post('/expenses', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT', 'F
     res.status(422).json({ message: 'Customs case does not belong to this shipment.' });
     return;
   }
+  if (d.paidAmount > d.amount + 0.01) {
+    res.status(422).json({ message: 'Paid amount cannot exceed total expense amount.' });
+    return;
+  }
   const fx = computeUgxAmount(d.amount, d.currency, d.exchangeRate);
-  const paymentStatus = d.paidAmount >= d.amount ? 'PAID' : d.paidAmount > 0 ? 'PARTIALLY_PAID' : 'ACCRUED';
+  const paymentStatus = d.paidAmount >= d.amount - 0.01 ? 'PAID' : d.paidAmount > 0 ? 'PARTIALLY_PAID' : 'ACCRUED';
   const id = newId();
 
   db.prepare(`
@@ -682,13 +697,26 @@ router.patch('/expenses/:id/pay', authenticate, authorize('SUPER_ADMIN', 'MANAGE
     res.status(422).json({ message: 'Valid payment amount and method required.' });
     return;
   }
-  const exp = db.prepare('SELECT amount, paidAmount FROM shipment_expenses WHERE id = ?').get(req.params.id) as { amount: number; paidAmount: number } | undefined;
+  const exp = db.prepare('SELECT amount, paidAmount, paymentStatus, currency FROM shipment_expenses WHERE id = ?').get(req.params.id) as
+    | { amount: number; paidAmount: number; paymentStatus: string; currency: string }
+    | undefined;
   if (!exp) {
     res.status(404).json({ message: 'Expense not found' });
     return;
   }
+  const remaining = Math.max(0, Number(exp.amount) - Number(exp.paidAmount || 0));
+  if (exp.paymentStatus === 'PAID' || remaining <= 0.01) {
+    res.status(400).json({ message: 'This expense is already fully paid.' });
+    return;
+  }
+  if (parsed.data.paidAmount > remaining + 0.01) {
+    res.status(422).json({
+      message: `Settlement amount (${parsed.data.paidAmount.toLocaleString()} ${exp.currency}) exceeds remaining unpaid balance (${remaining.toLocaleString()} ${exp.currency}).`,
+    });
+    return;
+  }
   const newPaid = Math.min(exp.amount, Number(exp.paidAmount || 0) + parsed.data.paidAmount);
-  const status = newPaid >= exp.amount ? 'PAID' : 'PARTIALLY_PAID';
+  const status = newPaid >= exp.amount - 0.01 ? 'PAID' : 'PARTIALLY_PAID';
   db.prepare(`
     UPDATE shipment_expenses SET paidAmount = ?, paymentStatus = ?, paymentMethod = ?, referenceNumber = COALESCE(?, referenceNumber), updatedAt = datetime('now')
     WHERE id = ?

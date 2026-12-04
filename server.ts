@@ -135,10 +135,60 @@ export async function createApp(options: { attachVite?: boolean } = {}) {
   app.use(express.urlencoded({ extended: true, limit: '4mb' }));
   app.use('/api', apiLimiter);
 
-  // Persist successful API mutations to Supabase before returning the response.
-  // This prevents Vercel's ephemeral /tmp SQLite database from being the only copy.
+  // Origin/Host CSRF protection for browser cookie-authenticated unsafe requests
   app.use('/api', (req: Request, res: Response, next: NextFunction) => {
     if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) {
+      next();
+      return;
+    }
+    const hasAuthHeader = typeof req.headers.authorization === 'string' && req.headers.authorization.startsWith('Bearer ');
+    const hasCookieToken = Boolean(extractCookieToken(req.headers.cookie));
+    if (hasCookieToken && !hasAuthHeader) {
+      const sourceOrigin =
+        typeof req.headers.origin === 'string'
+          ? req.headers.origin
+          : typeof req.headers.referer === 'string'
+            ? (() => {
+                try {
+                  return new URL(req.headers.referer).origin;
+                } catch {
+                  return '';
+                }
+              })()
+            : '';
+
+      if (sourceOrigin) {
+        const expectedHost = (
+          (typeof req.headers['x-forwarded-host'] === 'string' ? req.headers['x-forwarded-host'].split(',')[0].trim() : '') ||
+          req.headers.host ||
+          ''
+        ).toLowerCase();
+        let originHost = '';
+        try {
+          originHost = new URL(sourceOrigin).host.toLowerCase();
+        } catch {
+          originHost = '';
+        }
+        const allowedConfiguredOrigin = config.allowedOrigin ? (() => {
+          try {
+            return new URL(config.allowedOrigin).origin.toLowerCase();
+          } catch {
+            return config.allowedOrigin.toLowerCase();
+          }
+        })() : '';
+
+        if (originHost && expectedHost && originHost !== expectedHost && sourceOrigin.toLowerCase() !== allowedConfiguredOrigin) {
+          res.status(403).json({ message: 'Cross-origin request blocked by CSRF policy.' });
+          return;
+        }
+      }
+    }
+    next();
+  });
+
+  // Persist successful API mutations to PostgreSQL before returning the response when configured.
+  app.use('/api', (req: Request, res: Response, next: NextFunction) => {
+    if (!config.providers.supabaseDatabaseConfigured || ['GET', 'HEAD', 'OPTIONS'].includes(req.method)) {
       next();
       return;
     }
@@ -152,11 +202,11 @@ export async function createApp(options: { attachVite?: boolean } = {}) {
       void syncAllSqliteToSupabase(db)
         .then((report) => {
           if (!report.ok) {
-            console.error('[supabase] Mutation persistence incomplete:', report.errors);
+            console.error('[cloud-db] Mutation persistence incomplete:', report.errors);
           }
         })
         .catch((error) => {
-          console.error('[supabase] Mutation persistence failed:', error);
+          console.error('[cloud-db] Mutation persistence failed:', error);
         })
         .finally(() => sendJson(body));
       return res;

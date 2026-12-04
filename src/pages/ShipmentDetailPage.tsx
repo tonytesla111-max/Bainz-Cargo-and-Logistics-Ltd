@@ -132,7 +132,7 @@ interface ShipmentDetailPayload {
     caseNumber: string;
     clearanceLocation: string;
     borderPostOrPort: string | null;
-    declarationNo: string | null;
+    declarationRef: string | null;
     clearingAgentId: string | null;
     clearingAgentName: string | null;
     dutiesTaxesAmount: number;
@@ -168,6 +168,7 @@ interface ShipmentDetailPayload {
     recipientIdNumber: string | null;
     deliveryLocation: string | null;
     signatureDataUrl: string | null;
+    photoDocumentId?: string | null;
     conditionNotes: string | null;
     confirmedByName: string | null;
     deliveredAt: string;
@@ -259,9 +260,13 @@ const SHIPMENT_DOC_TYPES = [
 
 export function ShipmentDetailPage() {
   const { id } = useParams<{ id: string }>();
-  const { hasRole } = useAuth();
+  const { user, hasRole } = useAuth();
   const canEditOps = hasRole('SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS');
   const canViewFinance = hasRole('SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE');
+  const canManageCustoms = hasRole('SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'CLEARING_AGENT');
+  const canUploadDocs = hasRole('SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE', 'CLEARING_AGENT', 'TRANSPORTER_ADMIN');
+  const canUpdateTimeline = hasRole('SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'CLEARING_AGENT', 'TRANSPORTER_ADMIN');
+  const canRecordPod = hasRole('SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'TRANSPORTER_ADMIN');
 
   const [detail, setDetail] = useState<ShipmentDetailPayload | null>(null);
   const [tab, setTab] = useState<DetailTab>('overview');
@@ -304,6 +309,7 @@ export function ShipmentDetailPage() {
   const [customsStatus, setCustomsStatus] = useState('DOCUMENTS_PENDING');
   const [customsDeclNo, setCustomsDeclNo] = useState('');
   const [customsLocation, setCustomsLocation] = useState('');
+  const [customsBorderPost, setCustomsBorderPost] = useState('');
   const [customsDuties, setCustomsDuties] = useState('');
   const [savingCustoms, setSavingCustoms] = useState(false);
 
@@ -315,6 +321,7 @@ export function ShipmentDetailPage() {
   const [expAmount, setExpAmount] = useState('');
   const [expCurrency, setExpCurrency] = useState('UGX');
   const [expDate, setExpDate] = useState(todayIsoDate());
+  const [savingExpense, setSavingExpense] = useState(false);
 
   // POD Delivery Confirmation form
   const [recipientName, setRecipientName] = useState('');
@@ -323,6 +330,7 @@ export function ShipmentDetailPage() {
   const [deliveryLocation, setDeliveryLocation] = useState('');
   const [conditionNotes, setConditionNotes] = useState('');
   const [signatureDataUrl, setSignatureDataUrl] = useState<string | null>(null);
+  const [podPhotoFile, setPodPhotoFile] = useState<File | null>(null);
   const [submittingPod, setSubmittingPod] = useState(false);
 
   // Edit Shipment modal
@@ -334,6 +342,7 @@ export function ShipmentDetailPage() {
   const [editFreight, setEditFreight] = useState('');
   const [editAdditional, setEditAdditional] = useState('');
   const [editWaybill, setEditWaybill] = useState('');
+  const [savingEdit, setSavingEdit] = useState(false);
 
   const loadDetail = useCallback(async () => {
     if (!id) return;
@@ -348,8 +357,9 @@ export function ShipmentDetailPage() {
       if (res.customsCases[0]) {
         setCustomsEditId(res.customsCases[0].id);
         setCustomsStatus(res.customsCases[0].status);
-        setCustomsDeclNo(res.customsCases[0].declarationNo || '');
+        setCustomsDeclNo(res.customsCases[0].declarationRef || '');
         setCustomsLocation(res.customsCases[0].clearanceLocation || '');
+        setCustomsBorderPost(res.customsCases[0].borderPostOrPort || '');
         setCustomsDuties(String(res.customsCases[0].dutiesTaxesAmount || 0));
       }
     } catch (err) {
@@ -364,6 +374,7 @@ export function ShipmentDetailPage() {
   }, [loadDetail]);
 
   useEffect(() => {
+    if (!canEditOps) return;
     Promise.all([
       api.get<{ data: TransporterOpt[] }>('/transporters?verificationStatus=VERIFIED'),
       api.get<{ data: DriverOpt[] }>('/drivers'),
@@ -375,7 +386,7 @@ export function ShipmentDetailPage() {
         setVehicles(v.data || []);
       })
       .catch(() => {});
-  }, []);
+  }, [canEditOps]);
 
   const handleStatusUpdate = async (e: FormEvent) => {
     e.preventDefault();
@@ -493,15 +504,17 @@ export function ShipmentDetailPage() {
       if (customsEditId) {
         await api.patch(`/customs/cases/${customsEditId}`, {
           status: customsStatus,
-          declarationNo: customsDeclNo || null,
+          declarationRef: customsDeclNo || null,
           clearanceLocation: customsLocation || undefined,
+          borderPostOrPort: customsBorderPost || null,
           dutiesTaxesAmount: Number(customsDuties || 0),
         });
       } else {
         await api.post('/customs/cases', {
           shipmentId: id,
           clearanceLocation: customsLocation || detail?.shipment.destCity || 'Border Clearance',
-          declarationNo: customsDeclNo || null,
+          borderPostOrPort: customsBorderPost || null,
+          declarationRef: customsDeclNo || null,
           dutiesTaxesAmount: Number(customsDuties || 0),
         });
       }
@@ -518,6 +531,7 @@ export function ShipmentDetailPage() {
     e.preventDefault();
     if (!id) return;
     setError(null);
+    setSavingExpense(true);
     try {
       await api.post('/finance/expenses', {
         shipmentId: id,
@@ -536,6 +550,8 @@ export function ShipmentDetailPage() {
       void loadDetail();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Unable to record cost.');
+    } finally {
+      setSavingExpense(false);
     }
   };
 
@@ -545,20 +561,40 @@ export function ShipmentDetailPage() {
     setError(null);
     setSubmittingPod(true);
     try {
+      let uploadedPhotoDocId: string | null = null;
+      if (podPhotoFile) {
+        const fd = new FormData();
+        fd.append('file', podPhotoFile);
+        fd.append('docType', 'POD');
+        fd.append('title', `POD Photo - ${recipientName.trim() || podPhotoFile.name}`);
+        fd.append('isCustomerVisible', 'true');
+        const uploadedDoc = await api.upload<{ id: string }>(`/shipments/${id}/documents`, fd);
+        uploadedPhotoDocId = uploadedDoc.id || null;
+      }
+
+      const ownLegId =
+        user?.role === 'TRANSPORTER_ADMIN'
+          ? detail?.legs.find((l) => l.transporterId === user.transporterId && l.status !== 'COMPLETED')?.id ||
+            detail?.legs.find((l) => l.transporterId === user.transporterId)?.id
+          : undefined;
+
       await api.post(`/shipments/${id}/deliver`, {
+        shipmentLegId: ownLegId,
         recipientName: recipientName.trim(),
         recipientPhone: recipientPhone.trim() || null,
         recipientIdNumber: recipientIdNumber.trim() || null,
         deliveryLocation: deliveryLocation.trim() || null,
         conditionNotes: conditionNotes.trim() || null,
         signatureDataUrl,
-        markFinalDelivery: true,
+        photoDocumentId: uploadedPhotoDocId,
+        markFinalDelivery: canEditOps,
       });
       setRecipientName('');
       setRecipientPhone('');
       setRecipientIdNumber('');
       setConditionNotes('');
       setSignatureDataUrl(null);
+      setPodPhotoFile(null);
       setSuccess('Delivery Confirmation (POD) recorded and shipment marked Delivered.');
       void loadDetail();
     } catch (err) {
@@ -584,6 +620,7 @@ export function ShipmentDetailPage() {
     e.preventDefault();
     if (!id) return;
     setError(null);
+    setSavingEdit(true);
     try {
       await api.put(`/shipments/${id}`, {
         cargoDescription: editCargoDesc,
@@ -599,6 +636,8 @@ export function ShipmentDetailPage() {
       void loadDetail();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Unable to update shipment.');
+    } finally {
+      setSavingEdit(false);
     }
   };
 
@@ -833,13 +872,13 @@ export function ShipmentDetailPage() {
       {/* 2. TRACKING TIMELINE */}
       {tab === 'timeline' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-          {canEditOps && (
+          {canUpdateTimeline && (
             <div className="lg:col-span-5">
               <SectionCard title="Update Shipment Status" icon={MapPin} subtitle="Records previous status, new status, user, and location">
                 <form onSubmit={handleStatusUpdate} className="space-y-3.5">
                   <FormField label="New Status" required>
                     <select className="bcl-input" value={nextStatus} onChange={(e) => setNextStatus(e.target.value)}>
-                      {MANUAL_STATUS_OPTIONS.map((st) => (
+                      {MANUAL_STATUS_OPTIONS.filter((st) => st !== 'CANCELLED' || canEditOps).map((st) => (
                         <option key={st} value={st}>
                           {SHIPMENT_STATUS_META[st]?.label || st}
                         </option>
@@ -883,7 +922,7 @@ export function ShipmentDetailPage() {
             </div>
           )}
 
-          <div className={canEditOps ? 'lg:col-span-7' : 'lg:col-span-12'}>
+          <div className={canUpdateTimeline ? 'lg:col-span-7' : 'lg:col-span-12'}>
             <SectionCard title="Shipment History" icon={Clock} subtitle="Complete chronological audit of every status transition">
               {detail.trackingEvents.length === 0 ? (
                 <EmptyState title="No checkpoints recorded" description="Status updates will appear here chronologically." />
@@ -1069,7 +1108,8 @@ export function ShipmentDetailPage() {
                             <span className="font-mono text-slate-800">{leg.vehicleReg || shp.vehicleReg || '—'}</span>
                           </div>
                         </div>
-                        {canEditOps && leg.status !== 'COMPLETED' && (
+                        {(canEditOps || (user?.role === 'TRANSPORTER_ADMIN' && leg.transporterId === user.transporterId)) &&
+                          leg.status !== 'COMPLETED' && (
                           <div className="flex flex-wrap gap-1.5 pt-1">
                             {leg.status !== 'COLLECTED' && (
                               <Button size="sm" variant="secondary" onClick={() => handleLegStatus(leg.id, 'COLLECTED')}>
@@ -1107,7 +1147,7 @@ export function ShipmentDetailPage() {
       {tab === 'documents' && (
         <div className="space-y-5">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-            {canEditOps && (
+            {canUploadDocs && (
               <div className="lg:col-span-5">
                 <SectionCard title="Upload Shipment Document" icon={Upload} subtitle="PDF, JPEG, PNG, or WebP up to 15 MB">
                   <form onSubmit={handleUploadDoc} className="space-y-3.5">
@@ -1159,7 +1199,7 @@ export function ShipmentDetailPage() {
               </div>
             )}
 
-            <div className={canEditOps ? 'lg:col-span-7' : 'lg:col-span-12'}>
+            <div className={canUploadDocs ? 'lg:col-span-7' : 'lg:col-span-12'}>
               <SectionCard title="Shipment Documents" icon={FileText} subtitle="Download shipping, customs, and delivery files">
                 {detail.documents.length === 0 ? (
                   <EmptyState
@@ -1212,13 +1252,21 @@ export function ShipmentDetailPage() {
 
           {/* Inline Customs Clearance Section */}
           <SectionCard title="Customs Documentation & Border Clearance" icon={FileText} subtitle="Manage customs declaration status and duties for this shipment">
-            <form onSubmit={handleSaveCustoms} className="grid sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end">
+            <form onSubmit={handleSaveCustoms} className="grid sm:grid-cols-2 lg:grid-cols-6 gap-3 items-end">
               <FormField label="Clearance Location">
                 <input
                   className="bcl-input"
                   value={customsLocation}
                   onChange={(e) => setCustomsLocation(e.target.value)}
-                  placeholder="e.g. Malaba OSBP / Entebbe"
+                  placeholder="e.g. Malaba OSBP"
+                />
+              </FormField>
+              <FormField label="Border Post / Port">
+                <input
+                  className="bcl-input"
+                  value={customsBorderPost}
+                  onChange={(e) => setCustomsBorderPost(e.target.value)}
+                  placeholder="e.g. Entebbe / Malaba"
                 />
               </FormField>
               <FormField label="Declaration #">
@@ -1248,7 +1296,7 @@ export function ShipmentDetailPage() {
                 </select>
               </FormField>
               <div>
-                <Button type="submit" disabled={savingCustoms || !canEditOps} className="w-full">
+                <Button type="submit" disabled={savingCustoms || !canManageCustoms} className="w-full">
                   {savingCustoms ? 'Saving...' : customsEditId ? 'Update Customs' : 'Create Customs Case'}
                 </Button>
               </div>
@@ -1381,7 +1429,7 @@ export function ShipmentDetailPage() {
       {/* 6. DELIVERY CONFIRMATION */}
       {tab === 'delivery' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-          {canEditOps && (
+          {canRecordPod && (
             <div className="lg:col-span-6">
               <SectionCard title="Record Proof of Delivery (POD)" icon={CheckCircle2} subtitle="Completing POD marks this shipment as Delivered">
                 <form onSubmit={handleConfirmDelivery} className="space-y-3.5">
@@ -1431,6 +1479,14 @@ export function ShipmentDetailPage() {
                       placeholder="All seals intact, zero damaged cartons..."
                     />
                   </FormField>
+                  <FormField label="Delivery / POD Photo or Scan (Optional)">
+                    <input
+                      type="file"
+                      accept=".pdf,.png,.jpg,.jpeg,.webp"
+                      onChange={(e) => setPodPhotoFile(e.target.files?.[0] || null)}
+                      className="block w-full text-xs text-slate-600"
+                    />
+                  </FormField>
                   <FormField label="Recipient Signature">
                     <SignaturePad onChange={setSignatureDataUrl} />
                   </FormField>
@@ -1443,7 +1499,7 @@ export function ShipmentDetailPage() {
             </div>
           )}
 
-          <div className={canEditOps ? 'lg:col-span-6' : 'lg:col-span-12'}>
+          <div className={canRecordPod ? 'lg:col-span-6' : 'lg:col-span-12'}>
             <SectionCard title="Recorded Delivery Confirmations" icon={CheckCircle2} noPadding>
               {detail.deliveryConfirmations.length === 0 ? (
                 <EmptyState
@@ -1469,6 +1525,17 @@ export function ShipmentDetailPage() {
                         {pod.confirmedByName ? ` · Recorded by ${pod.confirmedByName}` : ''}
                       </p>
                       {pod.conditionNotes && <p className="text-xs text-slate-700">{pod.conditionNotes}</p>}
+                      <div className="flex flex-wrap items-center gap-2">
+                        {pod.photoDocumentId && (
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            onClick={() => openAuthenticatedFile(`/api/shipments/${shp.id}/documents/${pod.photoDocumentId}/file`)}
+                          >
+                            <Download size={13} /> Open POD Photo
+                          </Button>
+                        )}
+                      </div>
                       {pod.signatureDataUrl && (
                         <div className="bg-slate-50 rounded-xl p-2 border border-slate-200 w-fit">
                           <img src={pod.signatureDataUrl} alt={`Signature of ${pod.recipientName}`} className="max-h-24 object-contain" />
@@ -1513,7 +1580,7 @@ export function ShipmentDetailPage() {
           </div>
           <div className="flex justify-end gap-2 pt-2">
             <Button type="button" variant="secondary" onClick={() => setEditOpen(false)}>Cancel</Button>
-            <Button type="submit" variant="accent">Save Changes</Button>
+            <Button type="submit" variant="accent" disabled={savingEdit}>{savingEdit ? 'Saving...' : 'Save Changes'}</Button>
           </div>
         </form>
       </Modal>
@@ -1536,7 +1603,7 @@ export function ShipmentDetailPage() {
           </FormField>
           <div className="grid sm:grid-cols-3 gap-3">
             <FormField label="Amount" required>
-              <input type="number" min={1} step="0.01" className="bcl-input font-mono" value={expAmount} onChange={(e) => setExpAmount(e.target.value)} required />
+              <input type="number" min="0.01" step="0.01" className="bcl-input font-mono" value={expAmount} onChange={(e) => setExpAmount(e.target.value)} required />
             </FormField>
             <FormField label="Currency">
               <select className="bcl-input" value={expCurrency} onChange={(e) => setExpCurrency(e.target.value)}>
@@ -1549,7 +1616,7 @@ export function ShipmentDetailPage() {
           </div>
           <div className="flex justify-end gap-2 pt-2">
             <Button type="button" variant="secondary" onClick={() => setExpModalOpen(false)}>Cancel</Button>
-            <Button type="submit" variant="accent">Save Cost</Button>
+            <Button type="submit" variant="accent" disabled={savingExpense}>{savingExpense ? 'Saving...' : 'Save Cost'}</Button>
           </div>
         </form>
       </Modal>

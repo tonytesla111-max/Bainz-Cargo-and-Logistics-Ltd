@@ -3,6 +3,7 @@ import {
   Cloud,
   CloudUpload,
   Database,
+  Edit3,
   HardDrive,
   KeyRound,
   LogOut,
@@ -29,7 +30,7 @@ import {
 } from '../components/ui';
 import { useAuth, type UserRole } from '../context/AuthContext';
 import { api, ApiError, setStoredToken } from '../lib/api';
-import { CORE_ROLE_LABELS, ROLE_LABELS } from '../lib/format';
+import { CORE_ROLE_LABELS, CURRENCIES, ROLE_LABELS } from '../lib/format';
 import { useRegisterTabCreateAction } from '../lib/tabAction';
 
 interface UserRow {
@@ -39,10 +40,29 @@ interface UserRow {
   role: UserRole;
   phone?: string | null;
   isActive: number;
+  customerId?: string | null;
+  transporterId?: string | null;
+  driverId?: string | null;
+  clearingAgentId?: string | null;
   customerName?: string | null;
   transporterName?: string | null;
   clearingAgentName?: string | null;
   driverProfileName?: string | null;
+}
+
+const BUCKET_META: Record<string, { label: string; scope: string }> = {
+  'shipment-documents': { label: 'Shipment Documents', scope: 'Private bucket (PDF / images)' },
+  'transporter-documents': { label: 'Transporter Compliance Docs', scope: 'Private bucket (certificates)' },
+  'pod-deliveries': { label: 'Delivery POD Signatures', scope: 'Private bucket (PNG / proof)' },
+  'company-logos': { label: 'Company Logos', scope: 'Public branding bucket' },
+};
+
+function sanitizeCloudText(msg?: string | null): string {
+  if (!msg) return '';
+  return msg
+    .replace(/Supabase Auth/gi, 'Cloud Auth')
+    .replace(/Supabase Storage/gi, 'Cloud Storage')
+    .replace(/Supabase/gi, 'Cloud');
 }
 
 interface CompanySettings {
@@ -96,7 +116,7 @@ const ROLE_GUIDANCE: Record<UserRole, string> = {
 };
 
 export function SettingsUsersPage() {
-  const { user, branding, hasRole, providers, supabaseConfig, allowDemoWorkspaces, logout, refreshSession } = useAuth();
+  const { user, branding, hasRole, providers, supabaseConfig, logout, refreshSession } = useAuth();
   const [searchParams, setSearchParams] = useSearchParams();
   const location = useLocation();
   const navigate = useNavigate();
@@ -108,6 +128,7 @@ export function SettingsUsersPage() {
 
   const [activeTab, setActiveTab] = useState<SettingsTabId>('account');
   const [settings, setSettings] = useState<CompanySettings | null>(null);
+  const [savingSettings, setSavingSettings] = useState(false);
   const [users, setUsers] = useState<UserRow[]>([]);
   const [customers, setCustomers] = useState<RefOption[]>([]);
   const [drivers, setDrivers] = useState<RefOption[]>([]);
@@ -117,7 +138,7 @@ export function SettingsUsersPage() {
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
 
-  // Supabase modal & diagnostics
+  // Cloud auth modal & diagnostics
   const [sbModalOpen, setSbModalOpen] = useState(false);
   const [sbChecking, setSbChecking] = useState(false);
   const [sbSyncing, setSbSyncing] = useState(false);
@@ -150,11 +171,25 @@ export function SettingsUsersPage() {
   const [uTransporterId, setUTransporterId] = useState('');
   const [uClearingAgentId, setUClearingAgentId] = useState('');
 
+  // Edit user & reset password modal
+  const [editUser, setEditUser] = useState<UserRow | null>(null);
+  const [eName, setEName] = useState('');
+  const [eEmail, setEEmail] = useState('');
+  const [ePhone, setEPhone] = useState('');
+  const [eRole, setERole] = useState<UserRole>('OPERATIONS');
+  const [eCustomerId, setECustomerId] = useState('');
+  const [eDriverId, setEDriverId] = useState('');
+  const [eTransporterId, setETransporterId] = useState('');
+  const [eClearingAgentId, setEClearingAgentId] = useState('');
+  const [eNewPass, setENewPass] = useState('');
+  const [eIsActive, setEIsActive] = useState(true);
+  const [savingUser, setSavingUser] = useState(false);
+
   // Change password state
   const [curPw, setCurPw] = useState('');
   const [newPw, setNewPw] = useState('');
 
-  const checkSupabaseStatus = useCallback(async () => {
+  const checkCloudStatus = useCallback(async () => {
     setSbChecking(true);
     try {
       const res = await api.get<typeof sbLiveStatus>('/auth/supabase-status');
@@ -177,7 +212,7 @@ export function SettingsUsersPage() {
           { name: supabaseConfig.buckets.companyLogos, exists: false, public: true },
         ],
         needsSqlMigration: true,
-        message: err instanceof ApiError ? err.message : 'Unable to reach /api/auth/supabase-status.',
+        message: err instanceof ApiError ? sanitizeCloudText(err.message) : 'Unable to check cloud sync and storage status.',
       });
     } finally {
       setSbChecking(false);
@@ -190,10 +225,10 @@ export function SettingsUsersPage() {
     setSbBucketBusy(true);
     try {
       const res = await api.post<{ ok: boolean; message: string }>('/auth/supabase-buckets/ensure');
-      setSuccess(res.message);
-      await checkSupabaseStatus();
+      setSuccess(sanitizeCloudText(res.message));
+      await checkCloudStatus();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Unable to verify storage buckets.');
+      setError(err instanceof ApiError ? sanitizeCloudText(err.message) : 'Unable to verify storage buckets.');
     } finally {
       setSbBucketBusy(false);
     }
@@ -205,11 +240,11 @@ export function SettingsUsersPage() {
     setSbSyncing(true);
     try {
       const res = await api.post<{ ok: boolean; message: string }>('/auth/supabase-sync');
-      if (res.ok) setSuccess(res.message);
-      else setError(res.message);
-      await checkSupabaseStatus();
+      if (res.ok) setSuccess(sanitizeCloudText(res.message));
+      else setError(sanitizeCloudText(res.message));
+      await checkCloudStatus();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Unable to sync database.');
+      setError(err instanceof ApiError ? sanitizeCloudText(err.message) : 'Unable to sync database.');
     } finally {
       setSbSyncing(false);
     }
@@ -291,9 +326,9 @@ export function SettingsUsersPage() {
 
   useEffect(() => {
     if (activeTab === 'channels' && !sbLiveStatus && !sbChecking) {
-      void checkSupabaseStatus();
+      void checkCloudStatus();
     }
-  }, [activeTab, sbLiveStatus, sbChecking, checkSupabaseStatus]);
+  }, [activeTab, sbLiveStatus, sbChecking, checkCloudStatus]);
 
   useRegisterTabCreateAction(
     activeTab === 'team' && canManageUsers
@@ -304,8 +339,10 @@ export function SettingsUsersPage() {
 
   const handleSaveSettings = async (e: FormEvent) => {
     e.preventDefault();
-    if (!settings) return;
+    if (!settings || savingSettings) return;
     setError(null);
+    setSuccess(null);
+    setSavingSettings(true);
     try {
       await api.put('/settings', {
         companyName: settings.companyName,
@@ -317,6 +354,8 @@ export function SettingsUsersPage() {
         registrationNo: settings.registrationNo || null,
         tin: settings.tin || null,
         defaultCurrency: settings.defaultCurrency,
+        timezone: settings.timezone,
+        dateFormat: settings.dateFormat,
         defaultVatRate: Number(settings.defaultVatRate) || 0,
         invoicePrefix: settings.invoicePrefix,
         nextInvoiceSeq: Number(settings.nextInvoiceSeq) || 1,
@@ -328,6 +367,8 @@ export function SettingsUsersPage() {
       await refreshSession();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Unable to update company settings.');
+    } finally {
+      setSavingSettings(false);
     }
   };
 
@@ -376,6 +417,50 @@ export function SettingsUsersPage() {
     }
   };
 
+  const openEditUser = (u: UserRow) => {
+    setEditUser(u);
+    setEName(u.name);
+    setEEmail(u.email);
+    setEPhone(u.phone || '');
+    setERole(u.role);
+    setECustomerId(u.customerId || '');
+    setEDriverId(u.driverId || '');
+    setETransporterId(u.transporterId || '');
+    setEClearingAgentId(u.clearingAgentId || '');
+    setENewPass('');
+    setEIsActive(Boolean(u.isActive));
+  };
+
+  const handleEditUser = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!editUser || savingUser) return;
+    setError(null);
+    setSuccess(null);
+    setSavingUser(true);
+    try {
+      await api.put(`/users/${editUser.id}`, {
+        name: eName,
+        email: eEmail,
+        phone: ePhone || null,
+        role: eRole,
+        isActive: eIsActive,
+        customerId: eRole === 'CUSTOMER' ? eCustomerId || null : null,
+        driverId: eRole === 'DRIVER' ? eDriverId || null : null,
+        transporterId: eRole === 'TRANSPORTER_ADMIN' ? eTransporterId || null : null,
+        clearingAgentId: eRole === 'CLEARING_AGENT' ? eClearingAgentId || null : null,
+        ...(eNewPass.trim() ? { newPassword: eNewPass } : {}),
+      });
+      setEditUser(null);
+      setENewPass('');
+      setSuccess(`Updated account for ${eName}.`);
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Unable to update user details.');
+    } finally {
+      setSavingUser(false);
+    }
+  };
+
   const handleToggleUser = async (u: UserRow) => {
     try {
       await api.put(`/users/${u.id}`, { isActive: !u.isActive });
@@ -403,13 +488,13 @@ export function SettingsUsersPage() {
   };
 
   const profileInitials =
-    (user?.name || 'Bainz')
+    (user?.name || 'Operations Team')
       .trim()
       .split(/\s+/)
       .slice(0, 2)
       .map((p) => p[0] || '')
       .join('')
-      .toUpperCase() || 'BC';
+      .toUpperCase() || 'OT';
 
   return (
     <div className="space-y-5">
@@ -450,13 +535,12 @@ export function SettingsUsersPage() {
             title="My Profile"
             icon={User}
             action={
-              !allowDemoWorkspaces &&
               user && (
                 <Button
                   size="sm"
                   variant="danger"
                   onClick={() => {
-                    void logout().then(() => navigate('/', { replace: true }));
+                    void logout().then(() => navigate('/login', { replace: true }));
                   }}
                 >
                   <LogOut size={13} /> Sign Out
@@ -469,7 +553,7 @@ export function SettingsUsersPage() {
                 {profileInitials}
               </span>
               <div className="min-w-0 flex-1 space-y-0.5">
-                <p className="font-display font-bold text-sm text-[#0B1A2E] truncate">{user?.name || 'Staff Member'}</p>
+                <p className="font-display font-bold text-sm text-[#0B1A2E] truncate">{user?.name || 'Operations Team'}</p>
                 <p className="text-slate-600 truncate">
                   {user ? CORE_ROLE_LABELS[user.role] || ROLE_LABELS[user.role] : 'Staff'} ·{' '}
                   {user?.customerName || user?.transporterName || branding.companyName}
@@ -537,14 +621,33 @@ export function SettingsUsersPage() {
                   <FormField label="Tax Identification Number (TIN)">
                     <input className="bcl-input font-mono" disabled={!isSuperAdmin} value={settings.tin || ''} onChange={(e) => setSettings({ ...settings, tin: e.target.value })} />
                   </FormField>
-                  <FormField label="Telephone">
+                  <FormField label="Primary Telephone">
                     <input className="bcl-input font-mono" disabled={!isSuperAdmin} value={settings.phone || ''} onChange={(e) => setSettings({ ...settings, phone: e.target.value })} />
                   </FormField>
-                  <FormField label="Email">
+                  <FormField label="Secondary Telephone">
+                    <input className="bcl-input font-mono" disabled={!isSuperAdmin} value={settings.secondaryPhone || ''} onChange={(e) => setSettings({ ...settings, secondaryPhone: e.target.value })} />
+                  </FormField>
+                  <FormField label="Official Email">
                     <input className="bcl-input" disabled={!isSuperAdmin} value={settings.email || ''} onChange={(e) => setSettings({ ...settings, email: e.target.value })} />
                   </FormField>
                   <FormField label="Website">
                     <input className="bcl-input" disabled={!isSuperAdmin} value={settings.website || ''} onChange={(e) => setSettings({ ...settings, website: e.target.value })} />
+                  </FormField>
+                  <FormField label="Timezone">
+                    <select className="bcl-input" disabled={!isSuperAdmin} value={settings.timezone || 'Africa/Kampala'} onChange={(e) => setSettings({ ...settings, timezone: e.target.value })}>
+                      <option value="Africa/Kampala">Africa/Kampala (EAT)</option>
+                      <option value="Africa/Nairobi">Africa/Nairobi (EAT)</option>
+                      <option value="Africa/Kigali">Africa/Kigali (CAT)</option>
+                      <option value="Africa/Dar_es_Salaam">Africa/Dar es Salaam (EAT)</option>
+                      <option value="Africa/Juba">Africa/Juba (CAT)</option>
+                      <option value="UTC">UTC</option>
+                    </select>
+                  </FormField>
+                  <FormField label="Date Format">
+                    <select className="bcl-input" disabled={!isSuperAdmin} value={settings.dateFormat || 'DD/MM/YYYY'} onChange={(e) => setSettings({ ...settings, dateFormat: e.target.value })}>
+                      <option value="DD/MM/YYYY">DD/MM/YYYY</option>
+                      <option value="YYYY-MM-DD">YYYY-MM-DD</option>
+                    </select>
                   </FormField>
                 </div>
 
@@ -552,13 +655,16 @@ export function SettingsUsersPage() {
                   <input className="bcl-input" disabled={!isSuperAdmin} value={settings.address || ''} onChange={(e) => setSettings({ ...settings, address: e.target.value })} />
                 </FormField>
 
-                <div className="grid sm:grid-cols-4 gap-4">
+                <div className="grid sm:grid-cols-5 gap-4">
                   <FormField label="Default Currency">
                     <select className="bcl-input" disabled={!isSuperAdmin} value={settings.defaultCurrency} onChange={(e) => setSettings({ ...settings, defaultCurrency: e.target.value })}>
-                      <option value="UGX">UGX</option>
-                      <option value="USD">USD</option>
-                      <option value="KES">KES</option>
+                      {CURRENCIES.map((cur) => (
+                        <option key={cur} value={cur}>{cur}</option>
+                      ))}
                     </select>
+                  </FormField>
+                  <FormField label="Tracking Prefix">
+                    <input className="bcl-input font-mono" disabled={!isSuperAdmin} value={settings.trackingPrefix || 'BCL'} onChange={(e) => setSettings({ ...settings, trackingPrefix: e.target.value })} />
                   </FormField>
                   <FormField label="Invoice Prefix">
                     <input className="bcl-input font-mono" disabled={!isSuperAdmin} value={settings.invoicePrefix} onChange={(e) => setSettings({ ...settings, invoicePrefix: e.target.value })} />
@@ -571,14 +677,19 @@ export function SettingsUsersPage() {
                   </FormField>
                 </div>
 
-                <FormField label="Invoice Payment Instructions">
-                  <textarea className="bcl-input min-h-[70px]" disabled={!isSuperAdmin} value={settings.paymentInstructions || ''} onChange={(e) => setSettings({ ...settings, paymentInstructions: e.target.value })} />
-                </FormField>
+                <div className="grid sm:grid-cols-2 gap-4">
+                  <FormField label="Invoice Payment Instructions">
+                    <textarea className="bcl-input min-h-[76px]" disabled={!isSuperAdmin} value={settings.paymentInstructions || ''} onChange={(e) => setSettings({ ...settings, paymentInstructions: e.target.value })} />
+                  </FormField>
+                  <FormField label="Invoice Terms & Conditions">
+                    <textarea className="bcl-input min-h-[76px]" disabled={!isSuperAdmin} value={settings.invoiceTerms || ''} onChange={(e) => setSettings({ ...settings, invoiceTerms: e.target.value })} />
+                  </FormField>
+                </div>
 
                 {isSuperAdmin && (
                   <div className="flex justify-end">
-                    <Button type="submit" variant="accent">
-                      <ShieldCheck size={14} /> Save Settings
+                    <Button type="submit" variant="accent" disabled={savingSettings}>
+                      <ShieldCheck size={14} /> {savingSettings ? 'Saving...' : 'Save Settings'}
                     </Button>
                   </div>
                 )}
@@ -623,7 +734,10 @@ export function SettingsUsersPage() {
                   {CORE_ROLE_LABELS[u.role] || ROLE_LABELS[u.role] || u.role} ·{' '}
                   {u.customerName || u.transporterName || u.clearingAgentName || u.driverProfileName || 'Bainz Staff'}
                 </p>
-                <div className="flex justify-end">
+                <div className="flex justify-end gap-2">
+                  <Button size="sm" variant="secondary" onClick={() => openEditUser(u)}>
+                    <Edit3 size={12} /> Edit
+                  </Button>
                   <Button size="sm" variant="secondary" onClick={() => handleToggleUser(u)}>
                     {u.isActive ? 'Deactivate' : 'Activate'}
                   </Button>
@@ -659,9 +773,14 @@ export function SettingsUsersPage() {
                       <StatusText label={u.isActive ? 'Active' : 'Inactive'} tone={u.isActive ? 'success' : 'danger'} />
                     </td>
                     <td className="px-4 py-2.5 text-right">
-                      <Button size="sm" variant="secondary" onClick={() => handleToggleUser(u)}>
-                        {u.isActive ? 'Deactivate' : 'Activate'}
-                      </Button>
+                      <div className="inline-flex items-center gap-2">
+                        <Button size="sm" variant="secondary" onClick={() => openEditUser(u)}>
+                          <Edit3 size={12} /> Edit
+                        </Button>
+                        <Button size="sm" variant="secondary" onClick={() => handleToggleUser(u)}>
+                          {u.isActive ? 'Deactivate' : 'Activate'}
+                        </Button>
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -674,11 +793,11 @@ export function SettingsUsersPage() {
       {/* TAB 4: CLOUD & STORAGE */}
       {activeTab === 'channels' && (
         <SectionCard
-          title="Supabase Cloud & File Storage"
+          title="Cloud Sync & File Storage"
           icon={Cloud}
           action={
             <div className="flex flex-wrap items-center gap-2">
-              <Button size="sm" variant="secondary" onClick={checkSupabaseStatus} disabled={sbChecking}>
+              <Button size="sm" variant="secondary" onClick={checkCloudStatus} disabled={sbChecking}>
                 <RefreshCw size={13} /> {sbChecking ? 'Checking...' : 'Check Status'}
               </Button>
               {isSuperAdmin && (
@@ -705,7 +824,7 @@ export function SettingsUsersPage() {
               </div>
             </div>
             <div className="px-4 py-3">
-              <p className="text-slate-500">Supabase Auth &amp; Postgres</p>
+              <p className="text-slate-500">Cloud Auth &amp; Database</p>
               <div className="mt-1">
                 <StatusText
                   label={sbLiveStatus?.databaseReachable ? 'Connected' : supabaseConfig.configured ? 'Configured' : 'Local Only'}
@@ -717,14 +836,50 @@ export function SettingsUsersPage() {
               <p className="text-slate-500">Document Storage</p>
               <div className="mt-1">
                 <StatusText
-                  label={providers.supabaseStorageConfigured ? 'Supabase Storage' : 'Local Storage'}
+                  label={providers.supabaseStorageConfigured ? 'Cloud Storage' : 'Local Storage'}
                   tone={providers.supabaseStorageConfigured ? 'success' : 'info'}
                 />
               </div>
             </div>
           </div>
+
+          <div className="mt-4">
+            <p className="text-xs font-semibold text-[#0B1A2E] mb-2">Configured Storage Buckets</p>
+            <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
+              {(sbLiveStatus?.buckets || [
+                { name: supabaseConfig.buckets.shipmentDocuments, exists: false, public: false },
+                { name: supabaseConfig.buckets.transporterDocuments, exists: false, public: false },
+                { name: supabaseConfig.buckets.podDeliveries, exists: false, public: false },
+                { name: supabaseConfig.buckets.companyLogos, exists: false, public: true },
+              ]).map((bucket) => {
+                const meta = BUCKET_META[bucket.name];
+                return (
+                  <div key={bucket.name} className="rounded-xl border border-black/[0.06] bg-[#F8FAFC] p-3 space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-[#0B1A2E] truncate">{meta?.label || bucket.name}</span>
+                      <StatusText
+                        label={bucket.exists ? 'Ready' : 'Local / Pending'}
+                        tone={bucket.exists ? 'success' : 'neutral'}
+                      />
+                    </div>
+                    <p className="font-mono text-[11px] text-slate-500 truncate">{bucket.name}</p>
+                    <p className="text-[11px] text-slate-500">{meta?.scope || (bucket.public ? 'Public bucket' : 'Private bucket')}</p>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {sbLiveStatus?.tableCounts && (
+            <div className="mt-3 flex flex-wrap items-center gap-4 text-xs text-slate-600">
+              <span>Cloud Users: <strong className="font-mono text-[#0B1A2E]">{sbLiveStatus.tableCounts.users ?? 0}</strong></span>
+              <span>Cloud Shipments: <strong className="font-mono text-[#0B1A2E]">{sbLiveStatus.tableCounts.shipments ?? 0}</strong></span>
+              <span>Cloud Customers: <strong className="font-mono text-[#0B1A2E]">{sbLiveStatus.tableCounts.customers ?? 0}</strong></span>
+            </div>
+          )}
+
           {sbLiveStatus?.message && (
-            <p className="text-xs text-slate-600 mt-3 font-mono">{sbLiveStatus.message}</p>
+            <p className="text-xs text-slate-600 mt-3 font-mono">{sanitizeCloudText(sbLiveStatus.message)}</p>
           )}
         </SectionCard>
       )}
@@ -790,6 +945,79 @@ export function SettingsUsersPage() {
           <div className="flex justify-end gap-2">
             <Button type="button" variant="secondary" onClick={() => setNewUserOpen(false)}>Cancel</Button>
             <Button type="submit" variant="accent">Create User</Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Edit User & Reset Password Modal */}
+      <Modal open={Boolean(editUser)} onClose={() => setEditUser(null)} title="Edit User & Reset Password">
+        <form onSubmit={handleEditUser} className="space-y-4">
+          <div className="grid sm:grid-cols-2 gap-3">
+            <FormField label="Full Name" required><input className="bcl-input" value={eName} onChange={(e) => setEName(e.target.value)} required /></FormField>
+            <FormField label="Email" required><input type="email" className="bcl-input" value={eEmail} onChange={(e) => setEEmail(e.target.value)} required /></FormField>
+          </div>
+          <div className="grid sm:grid-cols-2 gap-3">
+            <FormField label="Role" required>
+              <select
+                className="bcl-input"
+                value={eRole}
+                disabled={editUser?.role === 'SUPER_ADMIN' && !isSuperAdmin}
+                onChange={(e) => setERole(e.target.value as UserRole)}
+              >
+                {CORE_ROLES.filter((r) => r !== 'SUPER_ADMIN' || isSuperAdmin || editUser?.role === 'SUPER_ADMIN').map((r) => (
+                  <option key={r} value={r}>{CORE_ROLE_LABELS[r] || ROLE_LABELS[r]}</option>
+                ))}
+              </select>
+            </FormField>
+            <FormField label="Phone"><input className="bcl-input font-mono" value={ePhone} onChange={(e) => setEPhone(e.target.value)} /></FormField>
+          </div>
+
+          {eRole === 'CUSTOMER' && (
+            <FormField label="Linked Customer Organization" required>
+              <select className="bcl-input" value={eCustomerId} onChange={(e) => setECustomerId(e.target.value)} required>
+                <option value="">Select customer...</option>
+                {customers.map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}
+              </select>
+            </FormField>
+          )}
+          {eRole === 'TRANSPORTER_ADMIN' && (
+            <FormField label="Linked Transport Company" required>
+              <select className="bcl-input" value={eTransporterId} onChange={(e) => setETransporterId(e.target.value)} required>
+                <option value="">Select transport company...</option>
+                {transporters.map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}
+              </select>
+            </FormField>
+          )}
+          {eRole === 'CLEARING_AGENT' && (
+            <FormField label="Linked Clearing Agency" required>
+              <select className="bcl-input" value={eClearingAgentId} onChange={(e) => setEClearingAgentId(e.target.value)} required>
+                <option value="">Select clearing agency...</option>
+                {clearingAgents.map((a) => <option key={a.id} value={a.id}>{a.label}</option>)}
+              </select>
+            </FormField>
+          )}
+          {eRole === 'DRIVER' && (
+            <FormField label="Linked Driver Profile" required>
+              <select className="bcl-input" value={eDriverId} onChange={(e) => setEDriverId(e.target.value)} required>
+                <option value="">Select driver...</option>
+                {drivers.map((d) => <option key={d.id} value={d.id}>{d.label}</option>)}
+              </select>
+            </FormField>
+          )}
+
+          <div className="grid sm:grid-cols-2 gap-3 items-center">
+            <FormField label="Reset Password (Optional)" hint="Leave blank to keep existing password.">
+              <input type="password" className="bcl-input" value={eNewPass} onChange={(e) => setENewPass(e.target.value)} placeholder="New password (optional)" />
+            </FormField>
+            <label className="inline-flex items-center gap-2 text-xs font-medium text-[#0B1A2E] pt-5 cursor-pointer">
+              <input type="checkbox" className="rounded border-slate-300" checked={eIsActive} onChange={(e) => setEIsActive(e.target.checked)} />
+              <span>Account active</span>
+            </label>
+          </div>
+
+          <div className="flex justify-end gap-2">
+            <Button type="button" variant="secondary" onClick={() => setEditUser(null)}>Cancel</Button>
+            <Button type="submit" variant="accent" disabled={savingUser}>{savingUser ? 'Saving...' : 'Save Changes'}</Button>
           </div>
         </form>
       </Modal>

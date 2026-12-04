@@ -1,6 +1,6 @@
-import { ArrowRight, KeyRound, Mail, ShieldCheck, UserPlus } from 'lucide-react';
+import { ArrowRight, KeyRound, LayoutDashboard, Mail, ShieldCheck, UserPlus } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { ApiError } from '../lib/api';
 import { BrandMark } from './BrandMark';
@@ -42,7 +42,10 @@ export function ProductionAuthGate() {
     sendMagicLink,
     sendPasswordReset,
     registerCustomer,
+    enterOperationsWorkspace,
+    getHomePath,
   } = useAuth();
+  const navigate = useNavigate();
   // Do not expose public first-admin bootstrap until the owner explicitly authorizes the admin identity.
   const needsSetup = false;
   const [mode, setMode] = useState<'login' | 'register' | 'magic' | 'reset'>('login');
@@ -78,7 +81,8 @@ export function ProductionAuthGate() {
     setSubmitting(true);
     try {
       if (needsSetup) {
-        await setupInitialAdmin({ name, email, password, phone: phone || undefined });
+        const signed = await setupInitialAdmin({ name, email, password, phone: phone || undefined });
+        navigate(getHomePath(signed.role), { replace: true });
       } else if (supabaseConfig.configured) {
         if (mode === 'magic') {
           await sendMagicLink(email);
@@ -102,14 +106,19 @@ export function ProductionAuthGate() {
           if (res.requiresEmailConfirmation || !res.user) {
             setInfoMsg(`Verification email sent to ${email}. Confirm your address, then sign in.`);
             setMode('login');
+          } else {
+            navigate(getHomePath(res.user.role), { replace: true });
           }
           return;
         }
-        await loginWithSupabase(email, password);
+        const signed = await loginWithSupabase(email, password);
+        navigate(getHomePath(signed.role), { replace: true });
       } else if (mode === 'register') {
-        await registerCustomer({ companyName, name, email, phone, password, city });
+        const signed = await registerCustomer({ companyName, name, email, phone, password, city });
+        navigate(getHomePath(signed.role), { replace: true });
       } else {
-        await login(email, password);
+        const signed = await login(email, password);
+        navigate(getHomePath(signed.role), { replace: true });
       }
     } catch (err) {
       setError(
@@ -119,6 +128,19 @@ export function ProductionAuthGate() {
             ? err.message
             : 'Authentication failed. Check your details and try again.'
       );
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleOpenDashboard = async () => {
+    setError(null);
+    setSubmitting(true);
+    try {
+      const opsUser = await enterOperationsWorkspace();
+      navigate(getHomePath(opsUser.role), { replace: true });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to open operations workspace.');
     } finally {
       setSubmitting(false);
     }
@@ -162,7 +184,7 @@ export function ProductionAuthGate() {
               </button>
               {!supabaseConfig.googleEnabled && (
                 <p className="text-[11px] text-slate-500 text-center">
-                  Enable Google in Supabase Auth &rarr; Providers to activate Google Sign-In.
+                  Google Sign-In is currently disabled in authentication provider settings.
                 </p>
               )}
               <div className="relative py-1">
@@ -205,7 +227,7 @@ export function ProductionAuthGate() {
           )}
 
           {!needsSetup && mode === 'login' && (
-            <p className="rounded-xl border border-slate-100 bg-[#F3F6FA] p-3 text-xs leading-relaxed text-slate-600">Use your own Bainz account. Staff and logistics partners receive their login details from a Bainz administrator. Customers can create a customer portal account using the registration link below. Demo and shared administrator accounts are no longer available.</p>
+            <p className="rounded-xl border border-slate-100 bg-[#F3F6FA] p-3 text-xs leading-relaxed text-slate-600">Sign in with your Bainz staff, customer, driver, or partner account. Customers can register a portal account below, or open the Operations Dashboard directly.</p>
           )}
 
           <FormField label="Email Address" required>
@@ -254,6 +276,10 @@ export function ProductionAuthGate() {
                 <KeyRound size={15} /> {submitting ? 'Signing In...' : 'Sign In'}
               </>
             )}
+          </Button>
+
+          <Button type="button" variant="secondary" className="w-full" onClick={handleOpenDashboard} disabled={submitting}>
+            <LayoutDashboard size={15} /> Open Operations Dashboard
           </Button>
 
           {!needsSetup && (

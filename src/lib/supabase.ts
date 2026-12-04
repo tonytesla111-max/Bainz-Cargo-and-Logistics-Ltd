@@ -93,7 +93,7 @@ export async function getSupabaseBrowserClient(): Promise<{
         persistSession: true,
         autoRefreshToken: true,
         detectSessionInUrl: false,
-        storageKey: 'bainz-supabase-auth',
+        storageKey: 'bainz-cloud-auth',
       },
     });
     cachedClient = { cacheKey, client };
@@ -105,7 +105,7 @@ export async function getSupabaseBrowserClient(): Promise<{
 export async function signInWithSupabaseEmail(email: string, password: string): Promise<{ accessToken: string }> {
   const { client } = await getSupabaseBrowserClient();
   if (!client) {
-    throw new Error('Supabase Auth is not configured. Set SUPABASE_URL and SUPABASE_ANON_KEY in environment secrets.');
+    throw new Error('Cloud authentication is not configured for this workspace.');
   }
 
   const { data, error } = await client.auth.signInWithPassword({
@@ -114,7 +114,7 @@ export async function signInWithSupabaseEmail(email: string, password: string): 
   });
 
   if (error || !data.session?.access_token) {
-    throw new Error(error?.message || 'Unable to sign in with Supabase Auth.');
+    throw new Error(error?.message || 'Unable to sign in with cloud authentication.');
   }
 
   return { accessToken: data.session.access_token };
@@ -129,7 +129,7 @@ export async function signUpWithSupabaseEmail(payload: {
 }): Promise<{ accessToken: string | null; requiresEmailConfirmation: boolean }> {
   const { client } = await getSupabaseBrowserClient();
   if (!client) {
-    throw new Error('Supabase Auth is not configured. Set SUPABASE_URL and SUPABASE_ANON_KEY in environment secrets.');
+    throw new Error('Cloud authentication is not configured for this workspace.');
   }
 
   const redirectTo = typeof window !== 'undefined' ? `${window.location.origin}/auth/callback` : undefined;
@@ -161,7 +161,7 @@ export async function signUpWithSupabaseEmail(payload: {
 export async function signInWithSupabaseGoogle(nextPath?: string): Promise<void> {
   const { client } = await getSupabaseBrowserClient();
   if (!client) {
-    throw new Error('Supabase Auth is not configured. Set SUPABASE_URL and SUPABASE_ANON_KEY in environment secrets.');
+    throw new Error('Cloud authentication is not configured for Google Sign-In.');
   }
 
   const callbackUrl = new URL('/auth/callback', window.location.origin);
@@ -188,7 +188,7 @@ export async function signInWithSupabaseGoogle(nextPath?: string): Promise<void>
 export async function sendSupabaseMagicLink(email: string): Promise<void> {
   const { client } = await getSupabaseBrowserClient();
   if (!client) {
-    throw new Error('Supabase Auth is not configured. Set SUPABASE_URL and SUPABASE_ANON_KEY in environment secrets.');
+    throw new Error('Cloud authentication is not configured for Magic Link sign-in.');
   }
 
   const { error } = await client.auth.signInWithOtp({
@@ -206,7 +206,7 @@ export async function sendSupabaseMagicLink(email: string): Promise<void> {
 export async function sendSupabasePasswordReset(email: string): Promise<void> {
   const { client } = await getSupabaseBrowserClient();
   if (!client) {
-    throw new Error('Supabase Auth is not configured. Set SUPABASE_URL and SUPABASE_ANON_KEY in environment secrets.');
+    throw new Error('Cloud authentication is not configured for password reset.');
   }
 
   const { error } = await client.auth.resetPasswordForEmail(email.trim().toLowerCase(), {
@@ -221,7 +221,7 @@ export async function sendSupabasePasswordReset(email: string): Promise<void> {
 export async function updateSupabasePassword(newPassword: string): Promise<void> {
   const { client } = await getSupabaseBrowserClient();
   if (!client) {
-    throw new Error('Supabase Auth is not configured.');
+    throw new Error('Cloud authentication is not configured.');
   }
   const { error } = await client.auth.updateUser({ password: newPassword });
   if (error) {
@@ -236,7 +236,7 @@ export async function handleSupabaseAuthCallback(): Promise<{
 }> {
   const { client } = await getSupabaseBrowserClient();
   if (!client) {
-    throw new Error('Supabase Auth is not configured.');
+    throw new Error('Cloud authentication is not configured.');
   }
 
   const search = new URLSearchParams(window.location.search);
@@ -321,6 +321,6 @@ export async function signOutSupabaseBrowser(): Promise<void> {
     if (!client) return;
     await client.auth.signOut();
   } catch {
-    // ignore sign-out error when browser has no active Supabase session
+    // ignore sign-out error when browser has no active cloud session
   }
 }

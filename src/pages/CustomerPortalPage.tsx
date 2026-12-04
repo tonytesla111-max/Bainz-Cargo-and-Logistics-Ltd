@@ -157,6 +157,9 @@ export function CustomerPortalPage() {
   const [tkCat, setTkCat] = useState('TRACKING');
   const [tkMsg, setTkMsg] = useState('');
 
+  const [submittingBookingOrQuote, setSubmittingBookingOrQuote] = useState(false);
+  const [submittingTicket, setSubmittingTicket] = useState(false);
+
   const loadAll = useCallback(async () => {
     try {
       const [sh, qt, inv, tk, rt] = await Promise.all([
@@ -220,6 +223,7 @@ export function CustomerPortalPage() {
   const handleRequestQuote = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
+    setSubmittingBookingOrQuote(true);
     try {
       await api.post('/procurement/quotations', {
         routeId: selectedRouteId || null,
@@ -235,17 +239,22 @@ export function CustomerPortalPage() {
       });
       setQuoteModal(false);
       setCargoDesc('');
+      setWeightKg('');
+      setDeliveryAddress('');
       setTab('quotations');
       setSuccess('Quotation request submitted to Bainz Operations.');
       await loadAll();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to request quotation.');
+    } finally {
+      setSubmittingBookingOrQuote(false);
     }
   };
 
   const handleCreateBooking = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
+    setSubmittingBookingOrQuote(true);
     try {
       const res = await api.post<{ trackingNumber: string }>('/shipments', {
         routeId: selectedRouteId || null,
@@ -261,11 +270,15 @@ export function CustomerPortalPage() {
       });
       setBookModal(false);
       setCargoDesc('');
+      setWeightKg('');
+      setDeliveryAddress('');
       setTab('shipments');
       setSuccess(`Cargo booking received. Tracking number: ${res.trackingNumber}`);
       await loadAll();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to submit cargo booking.');
+    } finally {
+      setSubmittingBookingOrQuote(false);
     }
   };
 
@@ -282,6 +295,7 @@ export function CustomerPortalPage() {
   const handleCreateTicket = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
+    setSubmittingTicket(true);
     try {
       await api.post('/support', {
         shipmentId: tkShipmentId || null,
@@ -298,6 +312,8 @@ export function CustomerPortalPage() {
       await loadAll();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to send inquiry.');
+    } finally {
+      setSubmittingTicket(false);
     }
   };
 
@@ -680,10 +696,12 @@ export function CustomerPortalPage() {
           </div>
           <FormField label="Delivery Address"><input className="bcl-input" value={deliveryAddress} onChange={(e) => setDeliveryAddress(e.target.value)} /></FormField>
           <FormField label="Cargo Description" required><input className="bcl-input" value={cargoDesc} onChange={(e) => setCargoDesc(e.target.value)} required /></FormField>
-          <FormField label="Estimated Weight (kg)"><input type="number" className="bcl-input font-mono" value={weightKg} onChange={(e) => setWeightKg(e.target.value)} /></FormField>
+          <FormField label="Estimated Weight (kg)"><input type="number" min="0.01" step="0.01" className="bcl-input font-mono" value={weightKg} onChange={(e) => setWeightKg(e.target.value)} /></FormField>
           <div className="flex justify-end gap-2">
             <Button type="button" variant="secondary" onClick={() => { setQuoteModal(false); setBookModal(false); }}>Cancel</Button>
-            <Button type="submit" variant="accent">{quoteModal ? 'Submit Request' : 'Submit Booking'}</Button>
+            <Button type="submit" variant="accent" disabled={submittingBookingOrQuote}>
+              {submittingBookingOrQuote ? 'Submitting...' : quoteModal ? 'Submit Request' : 'Submit Booking'}
+            </Button>
           </div>
         </form>
       </Modal>
@@ -708,7 +726,9 @@ export function CustomerPortalPage() {
           <FormField label="Message" required><textarea className="bcl-input min-h-[100px]" value={tkMsg} onChange={(e) => setTkMsg(e.target.value)} required /></FormField>
           <div className="flex justify-end gap-2">
             <Button type="button" variant="secondary" onClick={() => setTicketModal(false)}>Cancel</Button>
-            <Button type="submit" variant="accent">Send Inquiry</Button>
+            <Button type="submit" variant="accent" disabled={submittingTicket}>
+              {submittingTicket ? 'Sending...' : 'Send Inquiry'}
+            </Button>
           </div>
         </form>
       </Modal>

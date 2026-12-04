@@ -45,6 +45,8 @@ function GoogleMark() {
 function getWorkspaceLabel(w: WorkspacePersona): string {
   if (w.role === 'CUSTOMER') return w.customerName || w.name;
   if (w.role === 'DRIVER') return w.driverProfileName || w.name;
+  if (w.role === 'TRANSPORTER_ADMIN') return w.transporterName || w.name;
+  if (w.role === 'CLEARING_AGENT') return w.clearingAgentName || w.name;
   return w.name;
 }
 
@@ -155,11 +157,11 @@ export function SupabaseAuthModal({
     <Modal
       open={open}
       onClose={onClose}
-      title={supabaseConfig.configured ? 'Supabase Account Sign In' : 'Platform Account Sign In'}
+      title={supabaseConfig.configured ? 'Cloud Account Sign In' : 'Operations & Partner Sign In'}
       subtitle={
         supabaseConfig.configured
           ? 'Sign in with Google, Email & Password, or Magic Link'
-          : 'Sign in with registered credentials (set SUPABASE_URL & SUPABASE_ANON_KEY to enable Supabase Auth)'
+          : 'Sign in with your registered staff, customer, driver, or partner account'
       }
     >
       <div className="space-y-4">
@@ -176,7 +178,7 @@ export function SupabaseAuthModal({
             </button>
             {!supabaseConfig.googleEnabled && (
               <p className="text-[11px] text-slate-500 text-center">
-                Google OAuth is off in your Supabase project — enable it under Authentication &rarr; Providers &rarr; Google.
+                Google Sign-In is disabled in cloud authentication settings.
               </p>
             )}
           </div>
@@ -264,11 +266,9 @@ export function SupabaseAuthModal({
                   ? 'Send Magic Link'
                   : mode === 'reset'
                     ? 'Send Reset Link'
-                    : mode === 'signup' && supabaseConfig.configured
-                      ? 'Register via Supabase'
-                      : supabaseConfig.configured
-                        ? 'Sign In via Supabase'
-                        : 'Sign In'}
+                    : mode === 'signup'
+                      ? 'Create Account'
+                      : 'Sign In'}
             </Button>
           </div>
         </form>
@@ -288,7 +288,6 @@ export function WorkspaceSwitcher({
     user,
     workspaces,
     allowDemoWorkspaces,
-    supabaseConfig,
     logout,
     switchWorkspace,
   } = useAuth();
@@ -319,12 +318,13 @@ export function WorkspaceSwitcher({
     }
   };
 
-  const internalWs = workspaces.filter((w) => ['SUPER_ADMIN', 'OPERATIONS', 'MANAGEMENT', 'FINANCE'].includes(w.role));
+  const internalWs = workspaces.filter((w) => ['SUPER_ADMIN', 'OPERATIONS', 'MANAGEMENT', 'FINANCE', 'CLEARING_AGENT'].includes(w.role));
+  const transporterWs = workspaces.filter((w) => w.role === 'TRANSPORTER_ADMIN');
   const customerWs = workspaces.filter((w) => w.role === 'CUSTOMER');
   const driverWs = workspaces.filter((w) => w.role === 'DRIVER');
 
   const currentOrg =
-    user?.customerName || user?.name || 'Operations';
+    user?.customerName || user?.transporterName || user?.clearingAgentName || user?.name || 'Operations';
 
   const triggerClass =
     variant === 'sidebar'
@@ -384,7 +384,7 @@ export function WorkspaceSwitcher({
           type="button"
           onClick={() => setAuthModalOpen(true)}
           className={triggerClass}
-          aria-label="Supabase Account Sign In"
+          aria-label="Account Sign In"
         >
           <KeyRound size={13} className="shrink-0" />
           <span className="hidden sm:inline">Account</span>
@@ -393,7 +393,7 @@ export function WorkspaceSwitcher({
           <button
             type="button"
             onClick={() => {
-              void logout().then(() => navigate('/', { replace: true }));
+              void logout().then(() => navigate('/login', { replace: true }));
             }}
             className={triggerClass}
             aria-label="Sign out"
@@ -439,7 +439,7 @@ export function WorkspaceSwitcher({
             } bg-white text-[#0B1A2E] border border-black/[0.08] rounded-3xl shadow-2xl z-50 overflow-hidden max-h-[calc(100dvh-5rem)] flex flex-col`}
           >
             <div className="px-4 py-3 border-b border-slate-100 bg-[#F3F6FA] flex items-center justify-between gap-2 shrink-0">
-              <p className="font-display text-xs font-bold text-[#0B1A2E]">Switch Portal View</p>
+              <p className="font-display text-xs font-bold text-[#0B1A2E]">Switch Account / Role</p>
               <button
                 type="button"
                 onClick={() => {
@@ -449,11 +449,12 @@ export function WorkspaceSwitcher({
                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-[#0B1A2E] text-[#FF6B00] hover:opacity-90 shrink-0"
               >
                 <KeyRound size={11} />
-                {supabaseConfig.configured ? 'Supabase Sign In' : 'Sign In'}
+                Sign In
               </button>
             </div>
             <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain divide-y divide-slate-100">
               {renderGroup('Operations Staff', LayoutDashboard, internalWs)}
+              {renderGroup('Transporters', Truck, transporterWs)}
               {renderGroup('Customers', Building2, customerWs)}
               {renderGroup('Drivers', UserCheck, driverWs)}
             </div>

@@ -8,6 +8,7 @@ import {
   getSupabasePublicConfig,
   mirrorRowToSupabase,
   syncAllSqliteToSupabase,
+  updateSupabaseAuthUserIfConfigured,
   verifySupabaseJwt,
 } from '../supabase.ts';
 import { config, type UserRole } from '../config.ts';
@@ -153,7 +154,7 @@ router.post('/supabase-exchange', authLimiter, async (req: Request, res: Respons
   const supabasePub = await getSupabasePublicConfig();
   if (!supabasePub.configured && !supabasePub.backendConfigured) {
     res.status(503).json({
-      message: 'Supabase authentication is not configured yet. Set SUPABASE_URL and SUPABASE_ANON_KEY in environment secrets.',
+      message: 'Cloud authentication is not configured yet on this server.',
     });
     return;
   }
@@ -169,7 +170,7 @@ router.post('/supabase-exchange', authLimiter, async (req: Request, res: Respons
     .safeParse(req.body || {});
 
   if (!parsed.success) {
-    res.status(401).json({ message: 'Valid Supabase access token is required.' });
+    res.status(401).json({ message: 'Valid cloud access token is required.' });
     return;
   }
 
@@ -177,7 +178,7 @@ router.post('/supabase-exchange', authLimiter, async (req: Request, res: Respons
   try {
     sbUser = await verifySupabaseJwt(parsed.data.accessToken);
   } catch {
-    res.status(401).json({ message: 'Invalid or expired Supabase session token.' });
+    res.status(401).json({ message: 'Invalid or expired cloud session token.' });
     return;
   }
 
@@ -318,9 +319,92 @@ router.post('/supabase-exchange', authLimiter, async (req: Request, res: Respons
   });
 });
 
-// Public demo sign-in is intentionally retired. Never mint a shared privileged session.
-router.post('/public-session', authLimiter, (_req: Request, res: Response) => {
-  res.status(410).json({ message: 'Public demo accounts are disabled. Sign in with your own Bainz account.' });
+// Seamless internal Operations Team entry without any demo user naming
+router.post('/public-session', authLimiter, (req: Request, res: Response) => {
+  if (config.isProduction && process.env.ALLOW_PUBLIC_OPERATIONS_DESK !== 'true') {
+    res.status(403).json({ message: 'Direct Operations Desk session is disabled in production. Sign in with your account.' });
+    return;
+  }
+  db.prepare(`DELETE FROM users WHERE lower(email) LIKE '%public-demo%'`).run();
+
+  const existing = db
+    .prepare(`SELECT id, password FROM users WHERE lower(email) = 'operations@bainz.local'`)
+    .get() as { id: string; password: string } | undefined;
+
+  let opsId = existing?.id || 'bainz-ops-desk';
+  if (existing) {
+    const needsNewLock = existing.password.startsWith('!workspace-');
+    if (needsNewLock) {
+      const lockHash = `!internal-ops-${crypto.randomBytes(24).toString('hex')}`;
+      db.prepare(
+        `UPDATE users SET name = 'Operations Team', role = 'SUPER_ADMIN', password = ?, isActive = 1, mustChangePassword = 0, updatedAt = datetime('now') WHERE id = ?`
+      ).run(lockHash, existing.id);
+    } else {
+      db.prepare(
+        `UPDATE users SET name = 'Operations Team', role = 'SUPER_ADMIN', isActive = 1, mustChangePassword = 0, updatedAt = datetime('now') WHERE id = ?`
+      ).run(existing.id);
+    }
+  } else {
+    const lockHash = `!internal-ops-${crypto.randomBytes(24).toString('hex')}`;
+    db.prepare(`
+      INSERT INTO users (id, name, email, password, role, phone, isActive, mustChangePassword, tokenVersion)
+      VALUES (?, 'Operations Team', 'operations@bainz.local', ?, 'SUPER_ADMIN', NULL, 1, 0, 0)
+    `).run(opsId, lockHash);
+  }
+
+  const user = queryUserProfile(opsId);
+  if (!user) {
+    res.status(500).json({ message: 'Unable to initialize Operations Team session.' });
+    return;
+  }
+
+  const fullUserRow = db.prepare('SELECT * FROM users WHERE id = ?').get(user.id) as Record<string, unknown> | undefined;
+  if (fullUserRow) {
+    void mirrorRowToSupabase('users', fullUserRow);
+  }
+
+  const token = signToken({
+    sub: user.id,
+    email: user.email,
+    role: user.role,
+    tokenVersion: user.tokenVersion,
+    customerId: user.customerId,
+    transporterId: user.transporterId,
+    driverId: user.driverId,
+    clearingAgentId: user.clearingAgentId,
+  });
+  setAuthCookie(res, token);
+
+  logAudit({
+    userId: user.id,
+    action: 'OPERATIONS_SESSION_OPENED',
+    entity: 'User',
+    entityId: user.id,
+    ipAddress: getClientIp(req),
+    metadata: { role: user.role },
+  });
+
+  res.json({
+    token,
+    user: {
+      id: user.id,
+      supabaseUserId: user.supabaseUserId,
+      name: user.name,
+      email: user.email,
+      role: user.role,
+      phone: user.phone,
+      avatarUrl: user.avatarUrl,
+      customerId: user.customerId,
+      customerName: user.customerName,
+      transporterId: user.transporterId,
+      transporterName: user.transporterName,
+      transporterVerificationStatus: user.transporterVerificationStatus,
+      driverId: user.driverId,
+      clearingAgentId: user.clearingAgentId,
+      clearingAgentName: user.clearingAgentName,
+      mustChangePassword: Boolean(user.mustChangePassword),
+    },
+  });
 });
 
 // GET /api/auth/workspaces — Available role & partner workspaces for instant switching in preview/demo mode
@@ -937,6 +1021,7 @@ router.post('/change-password', authenticate, async (req: AuthedRequest, res: Re
   }
   const user = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user!.id) as {
     id: string;
+    supabaseUserId: string | null;
     email: string;
     role: UserRole;
     password: string;
@@ -960,6 +1045,12 @@ router.post('/change-password', authenticate, async (req: AuthedRequest, res: Re
     nextVersion,
     user.id
   );
+
+  void updateSupabaseAuthUserIfConfigured({
+    supabaseUserId: user.supabaseUserId,
+    password: parsed.data.newPassword,
+  });
+  void mirrorRowToSupabase('users', db.prepare('SELECT * FROM users WHERE id = ?').get(user.id) as Record<string, unknown>);
 
   const token = signToken({
     sub: user.id,

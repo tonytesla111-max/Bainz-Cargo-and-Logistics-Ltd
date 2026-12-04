@@ -13,6 +13,13 @@ const NESTED_API_NAMESPACES = new Set([
   'public',
   'driver',
   'customers',
+  'vehicles',
+  'drivers',
+  'clearing-agents',
+  'routes',
+  'goods',
+  'rates',
+  'roles',
 ]);
 
 export default function proxy(request: Request): Response {

@@ -1,8 +1,11 @@
 import crypto from 'crypto';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 
 const isProduction = process.env.NODE_ENV === 'production';
+const isVercel = Boolean(process.env.VERCEL);
+const runtimeDataDir = isVercel ? path.join(os.tmpdir(), 'bainz') : path.resolve(process.cwd(), 'data');
 
 const FORBIDDEN_SECRETS = new Set([
   'change_this_to_a_random_64_char_string',
@@ -22,9 +25,8 @@ function resolveJwtSecret(): string {
       'SECURITY ERROR: JWT_SECRET must be set to a cryptographically random string of at least 32 characters in production.'
     );
   }
-  const dataDir = path.resolve(process.cwd(), 'data');
-  fs.mkdirSync(dataDir, { recursive: true });
-  const secretFile = path.join(dataDir, '.dev_jwt_secret');
+  fs.mkdirSync(runtimeDataDir, { recursive: true });
+  const secretFile = path.join(runtimeDataDir, '.dev_jwt_secret');
   if (fs.existsSync(secretFile)) {
     const existing = fs.readFileSync(secretFile, 'utf8').trim();
     if (existing.length >= 32) return existing;
@@ -37,9 +39,8 @@ function resolveJwtSecret(): string {
 function resolveGpsSecret(): string {
   const configured = (process.env.GPS_WEBHOOK_SECRET || '').trim();
   if (configured) return configured;
-  const dataDir = path.resolve(process.cwd(), 'data');
-  fs.mkdirSync(dataDir, { recursive: true });
-  const secretFile = path.join(dataDir, '.dev_gps_secret');
+  fs.mkdirSync(runtimeDataDir, { recursive: true });
+  const secretFile = path.join(runtimeDataDir, '.dev_gps_secret');
   if (fs.existsSync(secretFile)) {
     return fs.readFileSync(secretFile, 'utf8').trim();
   }
@@ -48,12 +49,18 @@ function resolveGpsSecret(): string {
   return generated;
 }
 
-export const UPLOAD_ROOT = path.resolve(process.cwd(), process.env.UPLOAD_DIR || 'uploads');
+export const UPLOAD_ROOT = process.env.UPLOAD_DIR
+  ? path.resolve(process.cwd(), process.env.UPLOAD_DIR)
+  : isVercel
+    ? path.join(runtimeDataDir, 'uploads')
+    : path.resolve(process.cwd(), 'uploads');
 export const DOCS_UPLOAD_DIR = path.join(UPLOAD_ROOT, 'documents');
 export const TRANSPORTER_DOCS_DIR = path.join(UPLOAD_ROOT, 'transporter-docs');
 export const POD_UPLOAD_DIR = path.join(UPLOAD_ROOT, 'pod');
 export const LOGOS_UPLOAD_DIR = path.join(UPLOAD_ROOT, 'logos');
-export const SQLITE_DB_PATH = path.resolve(process.cwd(), process.env.SQLITE_DB_PATH || 'data/bainz.db');
+export const SQLITE_DB_PATH = process.env.SQLITE_DB_PATH
+  ? path.resolve(process.cwd(), process.env.SQLITE_DB_PATH)
+  : path.join(runtimeDataDir, 'bainz.db');
 
 fs.mkdirSync(path.dirname(SQLITE_DB_PATH), { recursive: true });
 fs.mkdirSync(DOCS_UPLOAD_DIR, { recursive: true });

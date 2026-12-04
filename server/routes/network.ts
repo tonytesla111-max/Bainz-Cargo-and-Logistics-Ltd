@@ -10,6 +10,7 @@ import {
   USER_ROLES,
   VEHICLE_TYPES,
   VERIFICATION_STATUSES,
+  type UserRole,
 } from '../config.ts';
 import { db, newId } from '../db.ts';
 import { authenticate, authorize, uploadLimiter, type AuthedRequest } from '../middleware/auth.ts';
@@ -18,6 +19,7 @@ import {
   createSupabaseAuthUserIfConfigured,
   downloadFromSupabaseBucket,
   mirrorRowToSupabase,
+  updateSupabaseAuthUserIfConfigured,
   uploadToSupabaseBucket,
 } from '../supabase.ts';
 import { dispatchNotification } from '../utils/notifications.ts';
@@ -494,7 +496,13 @@ router.get('/transporters/:id/documents/:docId/file', authenticate, authorize('S
   res.setHeader('Content-Type', doc.mimeType);
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Content-Disposition', `inline; filename="${doc.originalName.replace(/[^a-zA-Z0-9._-]/g, '_')}"`);
-  const fullPath = path.resolve(TRANSPORTER_DOCS_DIR, path.basename(doc.fileName));
+  const safeName = path.basename(doc.fileName);
+  const fullPath = path.resolve(TRANSPORTER_DOCS_DIR, safeName);
+  const rel = path.relative(TRANSPORTER_DOCS_DIR, fullPath);
+  if (rel.startsWith('..') || path.isAbsolute(rel)) {
+    res.status(404).json({ message: 'Document not found' });
+    return;
+  }
   if (fs.existsSync(fullPath)) {
     res.sendFile(fullPath);
     return;
@@ -1037,43 +1045,198 @@ router.post('/users', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT'), asyn
   }
 });
 
-router.put('/users/:id', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT'), (req: AuthedRequest, res: Response) => {
+router.put('/users/:id', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT'), async (req: AuthedRequest, res: Response) => {
   const parsed = z.object({
     name: z.string().trim().min(2).max(100).optional(),
+    email: z.string().trim().email().toLowerCase().optional(),
     role: z.enum(USER_ROLES).optional(),
     phone: z.string().trim().max(30).optional().nullable(),
+    customerId: z.string().optional().nullable(),
+    transporterId: z.string().optional().nullable(),
+    driverId: z.string().optional().nullable(),
+    clearingAgentId: z.string().optional().nullable(),
     isActive: z.boolean().optional(),
+    newPassword: z.string().min(10).max(128).optional().or(z.literal('')),
   }).safeParse(req.body);
   if (!parsed.success) {
-    res.status(422).json({ message: 'Invalid user update' });
+    res.status(422).json({ message: 'Invalid user update payload', errors: parsed.error.flatten() });
     return;
   }
-  const target = db.prepare('SELECT id, role FROM users WHERE id = ?').get(req.params.id) as { id: string; role: string } | undefined;
+
+  const d = parsed.data;
+  const target = db
+    .prepare('SELECT id, supabaseUserId, role, email, customerId, transporterId, driverId, clearingAgentId FROM users WHERE id = ?')
+    .get(req.params.id) as
+    | {
+        id: string;
+        supabaseUserId: string | null;
+        role: UserRole;
+        email: string;
+        customerId: string | null;
+        transporterId: string | null;
+        driverId: string | null;
+        clearingAgentId: string | null;
+      }
+    | undefined;
   if (!target) {
     res.status(404).json({ message: 'User not found' });
     return;
   }
-  if (req.user!.role !== 'SUPER_ADMIN' && (target.role === 'SUPER_ADMIN' || parsed.data.role === 'SUPER_ADMIN')) {
+  if (req.user!.role !== 'SUPER_ADMIN' && (target.role === 'SUPER_ADMIN' || d.role === 'SUPER_ADMIN')) {
     res.status(403).json({ message: 'Only Super Administrators can modify SUPER_ADMIN accounts.' });
     return;
   }
-  if (req.params.id === req.user!.id && parsed.data.isActive === false) {
+  if (req.params.id === req.user!.id && d.isActive === false) {
     res.status(400).json({ message: 'You cannot deactivate your own active account.' });
     return;
   }
 
-  const entries = Object.entries(parsed.data).filter(([, v]) => v !== undefined);
-  if (entries.length > 0) {
-    const sets = entries.map(([k]) => `${k} = ?`).join(', ');
-    const bump = parsed.data.isActive === false || parsed.data.role !== undefined ? ', tokenVersion = tokenVersion + 1' : '';
-    db.prepare(`UPDATE users SET ${sets}${bump}, updatedAt = datetime('now') WHERE id = ?`).run(
-      ...entries.map(([k, v]) => (k === 'isActive' ? (v ? 1 : 0) : v === '' ? null : v)),
+  const nextRole = d.role ?? target.role;
+  const normalizeLink = (incoming: string | null | undefined, current: string | null) =>
+    incoming === undefined ? current : incoming && incoming.trim() ? incoming.trim() : null;
+
+  let nextCustomerId = normalizeLink(d.customerId, target.customerId);
+  let nextTransporterId = normalizeLink(d.transporterId, target.transporterId);
+  let nextDriverId = normalizeLink(d.driverId, target.driverId);
+  let nextClearingAgentId = normalizeLink(d.clearingAgentId, target.clearingAgentId);
+
+  // Clear incompatible partner links when switching between partner/internal roles if not explicitly supplied
+  if (d.role && d.role !== target.role) {
+    if (nextRole !== 'CUSTOMER' && d.customerId === undefined) nextCustomerId = null;
+    if (nextRole !== 'TRANSPORTER_ADMIN' && nextRole !== 'DRIVER' && d.transporterId === undefined) nextTransporterId = null;
+    if (nextRole !== 'DRIVER' && d.driverId === undefined) nextDriverId = null;
+    if (nextRole !== 'CLEARING_AGENT' && d.clearingAgentId === undefined) nextClearingAgentId = null;
+  }
+
+  if (nextRole === 'CUSTOMER' && !nextCustomerId) {
+    res.status(422).json({ message: 'CUSTOMER accounts must be linked to a Customer profile.' });
+    return;
+  }
+  if (nextRole === 'TRANSPORTER_ADMIN' && !nextTransporterId) {
+    res.status(422).json({ message: 'TRANSPORTER_ADMIN accounts must be linked to a Transporter company.' });
+    return;
+  }
+  if (nextRole === 'DRIVER' && !nextDriverId) {
+    res.status(422).json({ message: 'DRIVER accounts must be linked to a registered Driver profile.' });
+    return;
+  }
+  if (nextRole === 'CLEARING_AGENT' && !nextClearingAgentId) {
+    res.status(422).json({ message: 'CLEARING_AGENT accounts must be linked to a Clearing Agent partner.' });
+    return;
+  }
+
+  if (nextCustomerId && !db.prepare('SELECT id FROM customers WHERE id = ?').get(nextCustomerId)) {
+    res.status(422).json({ message: 'Linked Customer profile does not exist.' });
+    return;
+  }
+  if (nextTransporterId && !db.prepare('SELECT id FROM transporters WHERE id = ?').get(nextTransporterId)) {
+    res.status(422).json({ message: 'Linked Transporter profile does not exist.' });
+    return;
+  }
+  if (nextClearingAgentId && !db.prepare('SELECT id FROM clearing_agents WHERE id = ?').get(nextClearingAgentId)) {
+    res.status(422).json({ message: 'Linked Clearing Agent profile does not exist.' });
+    return;
+  }
+  if (nextDriverId) {
+    const drv = db.prepare('SELECT transporterId FROM drivers WHERE id = ?').get(nextDriverId) as { transporterId: string } | undefined;
+    if (!drv) {
+      res.status(422).json({ message: 'Linked Driver profile does not exist.' });
+      return;
+    }
+    nextTransporterId = drv.transporterId;
+  }
+
+  if (d.email && d.email !== target.email.toLowerCase()) {
+    const emailConflict = db.prepare('SELECT id FROM users WHERE lower(email) = lower(?) AND id <> ?').get(d.email, target.id);
+    if (emailConflict) {
+      res.status(409).json({ message: 'A user with this email already exists.' });
+      return;
+    }
+  }
+
+  const updates: Array<[string, unknown]> = [];
+  if (d.name !== undefined) updates.push(['name', d.name]);
+  if (d.email !== undefined) updates.push(['email', d.email]);
+  if (d.role !== undefined) updates.push(['role', d.role]);
+  if (d.phone !== undefined) updates.push(['phone', d.phone || null]);
+  if (d.isActive !== undefined) updates.push(['isActive', d.isActive ? 1 : 0]);
+  if (nextCustomerId !== target.customerId) updates.push(['customerId', nextCustomerId]);
+  if (nextTransporterId !== target.transporterId) updates.push(['transporterId', nextTransporterId]);
+  if (nextDriverId !== target.driverId) updates.push(['driverId', nextDriverId]);
+  if (nextClearingAgentId !== target.clearingAgentId) updates.push(['clearingAgentId', nextClearingAgentId]);
+
+  let passwordReset = false;
+  if (d.newPassword && d.newPassword.trim()) {
+    const pwErr = validatePasswordStrength(d.newPassword);
+    if (pwErr) {
+      res.status(422).json({ message: pwErr });
+      return;
+    }
+    const hashed = await hashPassword(d.newPassword);
+    updates.push(['password', hashed]);
+    updates.push(['mustChangePassword', 0]);
+    updates.push(['failedLoginAttempts', 0]);
+    updates.push(['lockedUntil', null]);
+    passwordReset = true;
+  }
+
+  if (updates.length > 0) {
+    const sets = updates.map(([col]) => `${col} = ?`).join(', ');
+    const bumpVersion =
+      d.isActive === false ||
+      (d.role !== undefined && d.role !== target.role) ||
+      (d.email !== undefined && d.email !== target.email.toLowerCase()) ||
+      passwordReset
+        ? ', tokenVersion = tokenVersion + 1'
+        : '';
+    db.prepare(`UPDATE users SET ${sets}${bumpVersion}, updatedAt = datetime('now') WHERE id = ?`).run(
+      ...updates.map(([, val]) => val),
       req.params.id
     );
   }
+
+  if (target.supabaseUserId && (d.email !== undefined || passwordReset || d.isActive !== undefined || d.name !== undefined || d.role !== undefined)) {
+    void updateSupabaseAuthUserIfConfigured({
+      supabaseUserId: target.supabaseUserId,
+      email: d.email,
+      password: passwordReset ? d.newPassword! : undefined,
+      name: d.name,
+      role: d.role,
+      isActive: d.isActive,
+    });
+  }
+
   void mirrorRowToSupabase('users', db.prepare('SELECT * FROM users WHERE id = ?').get(req.params.id) as Record<string, unknown>);
-  logAudit({ userId: req.user!.id, action: 'UPDATE_USER', entity: 'User', entityId: req.params.id, ipAddress: getClientIp(req), metadata: parsed.data });
-  res.json(db.prepare('SELECT id, supabaseUserId, name, email, role, phone, isActive, createdAt FROM users WHERE id = ?').get(req.params.id));
+  logAudit({
+    userId: req.user!.id,
+    action: 'UPDATE_USER',
+    entity: 'User',
+    entityId: req.params.id,
+    ipAddress: getClientIp(req),
+    metadata: {
+      name: d.name,
+      email: d.email,
+      role: d.role,
+      isActive: d.isActive,
+      passwordReset,
+    },
+  });
+
+  const updatedRow = db
+    .prepare(
+      `SELECT u.id, u.supabaseUserId, u.name, u.email, u.role, u.phone, u.isActive, u.mustChangePassword,
+              u.customerId, u.transporterId, u.driverId, u.clearingAgentId, u.createdAt,
+              c.companyName as customerName, t.businessName as transporterName,
+              d.name as driverProfileName, ca.companyName as clearingAgentName
+       FROM users u
+       LEFT JOIN customers c ON c.id = u.customerId
+       LEFT JOIN transporters t ON t.id = u.transporterId
+       LEFT JOIN drivers d ON d.id = u.driverId
+       LEFT JOIN clearing_agents ca ON ca.id = u.clearingAgentId
+       WHERE u.id = ?`
+    )
+    .get(req.params.id);
+  res.json(updatedRow);
 });
 
 export default router;

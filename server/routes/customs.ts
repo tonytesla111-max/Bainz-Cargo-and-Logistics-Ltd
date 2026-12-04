@@ -197,7 +197,25 @@ router.post('/cases', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT', 'OPER
 // PATCH /api/customs/cases/:id — Update clearance status, declarations, duties, inspection & release
 router.patch('/cases/:id', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'CLEARING_AGENT'), (req: AuthedRequest, res: Response) => {
   const existing = db.prepare('SELECT * FROM customs_cases WHERE id = ?').get(req.params.id) as
-    | { id: string; shipmentId: string; clearingAgentId: string | null; caseNumber: string; clearanceLocation: string; status: string; dutiesTaxesAmount: number; clearingFeeAmount: number; currency: string; exchangeRate: number }
+    | {
+        id: string;
+        shipmentId: string;
+        clearingAgentId: string | null;
+        caseNumber: string;
+        clearanceLocation: string;
+        borderPostOrPort: string | null;
+        declarationRef: string | null;
+        status: string;
+        dutiesTaxesAmount: number;
+        clearingFeeAmount: number;
+        currency: string;
+        exchangeRate: number;
+        inspectionRequired: number;
+        inspectionNotes: string | null;
+        notes: string | null;
+        submittedAt: string | null;
+        clearedAt: string | null;
+      }
     | undefined;
   if (!existing) {
     res.status(404).json({ message: 'Customs case not found' });
@@ -210,6 +228,8 @@ router.patch('/cases/:id', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT', 
 
   const parsed = z.object({
     clearingAgentId: z.string().optional().nullable(),
+    clearanceLocation: z.string().trim().min(2).max(160).optional(),
+    borderPostOrPort: z.string().trim().max(140).optional().nullable(),
     declarationRef: z.string().trim().max(100).optional().nullable(),
     dutiesTaxesAmount: z.coerce.number().min(0).optional(),
     clearingFeeAmount: z.coerce.number().min(0).optional(),
@@ -231,11 +251,19 @@ router.patch('/cases/:id', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT', 
   }
   const duties = d.dutiesTaxesAmount ?? existing.dutiesTaxesAmount;
   const fee = d.clearingFeeAmount ?? existing.clearingFeeAmount;
-  const effectiveAgentId = d.clearingAgentId !== undefined ? d.clearingAgentId : existing.clearingAgentId;
+  const effectiveAgentId = d.clearingAgentId !== undefined ? (d.clearingAgentId || null) : existing.clearingAgentId;
+  const effectiveLocation = d.clearanceLocation !== undefined ? d.clearanceLocation : existing.clearanceLocation;
+  const effectiveBorderPost = d.borderPostOrPort !== undefined ? (d.borderPostOrPort || null) : existing.borderPostOrPort;
+  const effectiveDeclRef = d.declarationRef !== undefined ? (d.declarationRef || null) : existing.declarationRef;
+  const effectiveInspectionReq = d.inspectionRequired !== undefined ? (d.inspectionRequired ? 1 : 0) : existing.inspectionRequired;
+  const effectiveInspectionNotes = d.inspectionNotes !== undefined ? (d.inspectionNotes || null) : existing.inspectionNotes;
+  const effectiveNotes = d.notes !== undefined ? (d.notes || null) : existing.notes;
   const fx = computeUgxAmount(duties + fee, existing.currency, existing.exchangeRate);
   const nextStatus = d.status || existing.status;
-  const clearedAt = nextStatus === 'CLEARED' ? new Date().toISOString() : null;
-  const submittedAt = nextStatus === 'DECLARATION_FILED' || nextStatus === 'BORDER_PROCESSING' ? new Date().toISOString() : null;
+  const clearedAt = nextStatus === 'CLEARED' ? existing.clearedAt || new Date().toISOString() : null;
+  const submittedAt =
+    existing.submittedAt ||
+    (nextStatus === 'DECLARATION_FILED' || nextStatus === 'BORDER_PROCESSING' ? new Date().toISOString() : null);
 
   const syncExpense = (category: 'CLEARING_AGENT' | 'CUSTOMS_DUTIES', amount: number, desc: string) => {
     const expFx = computeUgxAmount(amount, existing.currency, existing.exchangeRate);
@@ -280,31 +308,45 @@ router.patch('/cases/:id', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT', 
   const tx = db.transaction(() => {
     db.prepare(`
       UPDATE customs_cases
-      SET clearingAgentId = COALESCE(?, clearingAgentId),
-          declarationRef = COALESCE(?, declarationRef),
+      SET clearingAgentId = ?,
+          clearanceLocation = ?,
+          borderPostOrPort = ?,
+          declarationRef = ?,
           dutiesTaxesAmount = ?,
           clearingFeeAmount = ?,
           convertedTotalUgx = ?,
           status = ?,
-          inspectionRequired = COALESCE(?, inspectionRequired),
-          inspectionNotes = COALESCE(?, inspectionNotes),
-          notes = COALESCE(?, notes),
-          submittedAt = COALESCE(submittedAt, ?),
-          clearedAt = COALESCE(?, clearedAt),
+          inspectionRequired = ?,
+          inspectionNotes = ?,
+          notes = ?,
+          submittedAt = ?,
+          clearedAt = ?,
           updatedById = ?,
           updatedAt = datetime('now')
       WHERE id = ?
     `).run(
-      d.clearingAgentId ?? null, d.declarationRef ?? null, duties, fee, fx.convertedAmountUgx,
-      nextStatus, d.inspectionRequired === undefined ? null : d.inspectionRequired ? 1 : 0,
-      d.inspectionNotes ?? null, d.notes ?? null, submittedAt, clearedAt, req.user!.id, existing.id
+      effectiveAgentId,
+      effectiveLocation,
+      effectiveBorderPost,
+      effectiveDeclRef,
+      duties,
+      fee,
+      fx.convertedAmountUgx,
+      nextStatus,
+      effectiveInspectionReq,
+      effectiveInspectionNotes,
+      effectiveNotes,
+      submittedAt,
+      clearedAt,
+      req.user!.id,
+      existing.id
     );
 
-    if (d.clearingFeeAmount !== undefined || d.clearingAgentId !== undefined) {
-      syncExpense('CLEARING_AGENT', fee, `Clearing agent fee — ${existing.caseNumber} (${existing.clearanceLocation})`);
+    if (d.clearingFeeAmount !== undefined || d.clearingAgentId !== undefined || d.clearanceLocation !== undefined) {
+      syncExpense('CLEARING_AGENT', fee, `Clearing agent fee — ${existing.caseNumber} (${effectiveLocation})`);
     }
-    if (d.dutiesTaxesAmount !== undefined) {
-      syncExpense('CUSTOMS_DUTIES', duties, `Customs duties & taxes — ${d.declarationRef || existing.caseNumber}`);
+    if (d.dutiesTaxesAmount !== undefined || d.declarationRef !== undefined) {
+      syncExpense('CUSTOMS_DUTIES', duties, `Customs duties & taxes — ${effectiveDeclRef || existing.caseNumber}`);
     }
   });
   tx();
@@ -320,9 +362,9 @@ router.patch('/cases/:id', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT', 
       INSERT INTO tracking_events (id, shipmentId, status, location, isIncident, notes, isPublic, recordedById)
       VALUES (?, ?, ?, ?, ?, ?, 1, ?)
     `).run(
-      newId(), existing.shipmentId, trackStatus, existing.clearanceLocation,
+      newId(), existing.shipmentId, trackStatus, effectiveLocation,
       d.status === 'INSPECTION_HOLD' ? 1 : 0,
-      `Customs case ${existing.caseNumber}: ${d.status.replace(/_/g, ' ')}${d.declarationRef ? ` (Ref: ${d.declarationRef})` : ''}.`,
+      `Customs case ${existing.caseNumber}: ${d.status.replace(/_/g, ' ')}${effectiveDeclRef ? ` (Ref: ${effectiveDeclRef})` : ''}.`,
       req.user!.id
     );
 
@@ -330,7 +372,7 @@ router.patch('/cases/:id', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT', 
       dispatchNotification({
         eventType: d.status === 'CLEARED' ? 'CUSTOMS_CLEARANCE' : 'BORDER_PROCESSING',
         title: `Customs Update (${shp.trackingNumber}): ${d.status.replace(/_/g, ' ')}`,
-        message: `${existing.clearanceLocation}${d.declarationRef ? ` · Declaration ${d.declarationRef}` : ''}`,
+        message: `${effectiveLocation}${effectiveDeclRef ? ` · Declaration ${effectiveDeclRef}` : ''}`,
         entityType: 'Shipment',
         entityId: existing.shipmentId,
         customerId: shp.customerId,

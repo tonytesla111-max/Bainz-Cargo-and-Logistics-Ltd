@@ -165,10 +165,29 @@ router.patch('/quotations/:id', authenticate, authorize('SUPER_ADMIN', 'MANAGEME
       res.status(400).json({ message: 'Customers can only accept or reject a sent quotation.' });
       return;
     }
+    if (existing.status !== 'SENT') {
+      res.status(422).json({ message: `Only SENT quotations can be accepted or rejected (current status: ${String(existing.status)}).` });
+      return;
+    }
+    if (status === 'ACCEPTED') {
+      if (Number(existing.totalAmount || 0) <= 0) {
+        res.status(422).json({ message: 'Quotation has not been priced yet and cannot be accepted.' });
+        return;
+      }
+      if (existing.validUntil && String(existing.validUntil).slice(0, 10) < new Date().toISOString().slice(0, 10)) {
+        res.status(422).json({ message: 'This quotation has expired. Please request a revised quote.' });
+        return;
+      }
+    }
     db.prepare(`UPDATE customer_quotations SET status = ?, updatedAt = datetime('now') WHERE id = ?`).run(status, req.params.id);
     const updatedCustomerQuote = db.prepare('SELECT * FROM customer_quotations WHERE id = ?').get(req.params.id) as Record<string, unknown>;
     void mirrorRowToSupabase('customer_quotations', updatedCustomerQuote);
     res.json(updatedCustomerQuote);
+    return;
+  }
+
+  if (existing.status === 'CONVERTED') {
+    res.status(409).json({ message: 'Converted quotations are locked; update the converted shipment or invoice instead.' });
     return;
   }
 
@@ -236,6 +255,14 @@ router.post('/quotations/:id/convert', authenticate, authorize('SUPER_ADMIN', 'M
     res.status(404).json({ message: 'Quotation not found' });
     return;
   }
+  if (qt.status === 'CONVERTED') {
+    res.status(409).json({ message: 'This quotation has already been converted into a shipment.' });
+    return;
+  }
+  if (qt.status === 'REJECTED' || qt.status === 'EXPIRED') {
+    res.status(422).json({ message: `Cannot convert a ${String(qt.status).toLowerCase()} quotation into a shipment.` });
+    return;
+  }
   const shipmentId = newId();
   const shipmentNumber = generateCode('SHP');
   const trackingNumber = generateTrackingNumber();
@@ -294,6 +321,10 @@ router.post('/quotations/:id/create-invoice', authenticate, authorize('SUPER_ADM
     res.status(404).json({ message: 'Quotation not found' });
     return;
   }
+  if (qt.status === 'REJECTED' || qt.status === 'EXPIRED') {
+    res.status(422).json({ message: `Cannot create an invoice from a ${String(qt.status).toLowerCase()} quotation.` });
+    return;
+  }
 
   let existingShipment = db
     .prepare('SELECT id, trackingNumber FROM shipments WHERE customerQuotationId = ? ORDER BY createdAt DESC LIMIT 1')
@@ -324,6 +355,10 @@ router.post('/quotations/:id/create-invoice', authenticate, authorize('SUPER_ADM
   const vatRate = Number(qt.vatRate || 0);
   const vatAmount = Number(qt.vatAmount || 0);
   const totalAmount = Number(qt.totalAmount || subtotal + vatAmount);
+  if (totalAmount <= 0) {
+    res.status(422).json({ message: 'Price this quotation above zero before creating an invoice.' });
+    return;
+  }
   const fx = computeUgxAmount(totalAmount, currency, exchangeRate);
 
   const tx = db.transaction(() => {
@@ -501,21 +536,21 @@ router.post('/rfqs', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT', 'OPERA
     return;
   }
 
-  // Enforce Transporter Verification Gate: only VERIFIED transporters can be invited to quote!
+  // Enforce Transporter Verification Gate: only active & VERIFIED transporters can be invited to quote!
   const placeholders = uniqueTransporterIds.map(() => '?').join(',');
   const invited = db
-    .prepare(`SELECT id, businessName, verificationStatus FROM transporters WHERE id IN (${placeholders})`)
-    .all(...uniqueTransporterIds) as Array<{ id: string; businessName: string; verificationStatus: string }>;
+    .prepare(`SELECT id, businessName, verificationStatus, isActive FROM transporters WHERE id IN (${placeholders})`)
+    .all(...uniqueTransporterIds) as Array<{ id: string; businessName: string; verificationStatus: string; isActive: number }>;
 
   if (invited.length !== uniqueTransporterIds.length) {
     res.status(404).json({ message: 'One or more selected transporters do not exist.' });
     return;
   }
 
-  const unverified = invited.filter((t) => t.verificationStatus !== 'VERIFIED');
+  const unverified = invited.filter((t) => !t.isActive || t.verificationStatus !== 'VERIFIED');
   if (unverified.length > 0) {
     res.status(403).json({
-      message: `Transporter Verification Gate: Cannot invite unverified transporter(s): ${unverified.map((u) => u.businessName).join(', ')}. Verify their compliance documents first.`,
+      message: `Transporter Verification Gate: Cannot invite inactive or unverified transporter(s): ${unverified.map((u) => u.businessName).join(', ')}. Verify their compliance documents first.`,
     });
     return;
   }
@@ -583,11 +618,11 @@ router.post('/rfqs/:id/bids', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT
     return;
   }
 
-  const trn = db.prepare('SELECT id, businessName, verificationStatus FROM transporters WHERE id = ?').get(transporterId) as
-    | { id: string; businessName: string; verificationStatus: string }
+  const trn = db.prepare('SELECT id, businessName, verificationStatus, isActive FROM transporters WHERE id = ?').get(transporterId) as
+    | { id: string; businessName: string; verificationStatus: string; isActive: number }
     | undefined;
-  if (!trn || trn.verificationStatus !== 'VERIFIED') {
-    res.status(403).json({ message: 'Only VERIFIED transporters may submit quotations.' });
+  if (!trn || !trn.isActive || trn.verificationStatus !== 'VERIFIED') {
+    res.status(403).json({ message: 'Only active VERIFIED transporters may submit quotations.' });
     return;
   }
 
@@ -700,11 +735,11 @@ router.post('/rfqs/:id/approve/:bidId', authenticate, authorize('SUPER_ADMIN', '
     return;
   }
 
-  const trn = db.prepare('SELECT id, businessName, verificationStatus FROM transporters WHERE id = ?').get(bid.transporterId) as
-    | { id: string; businessName: string; verificationStatus: string }
+  const trn = db.prepare('SELECT id, businessName, verificationStatus, isActive FROM transporters WHERE id = ?').get(bid.transporterId) as
+    | { id: string; businessName: string; verificationStatus: string; isActive: number }
     | undefined;
-  if (!trn || trn.verificationStatus !== 'VERIFIED') {
-    res.status(403).json({ message: 'Transporter Verification Gate: Transporter is no longer VERIFIED.' });
+  if (!trn || !trn.isActive || trn.verificationStatus !== 'VERIFIED') {
+    res.status(403).json({ message: 'Transporter Verification Gate: Transporter is no longer active or VERIFIED.' });
     return;
   }
 
@@ -876,11 +911,11 @@ router.post('/assignments/manual', authenticate, authorize('SUPER_ADMIN', 'MANAG
     res.status(422).json({ message: 'Selected transport leg does not belong to this shipment.' });
     return;
   }
-  const trn = db.prepare('SELECT id, businessName, verificationStatus FROM transporters WHERE id = ?').get(d.transporterId) as
-    | { id: string; businessName: string; verificationStatus: string }
+  const trn = db.prepare('SELECT id, businessName, verificationStatus, isActive FROM transporters WHERE id = ?').get(d.transporterId) as
+    | { id: string; businessName: string; verificationStatus: string; isActive: number }
     | undefined;
-  if (!trn || trn.verificationStatus !== 'VERIFIED') {
-    res.status(403).json({ message: 'Transporter Verification Gate: Cannot assign cargo to an unverified transporter.' });
+  if (!trn || !trn.isActive || trn.verificationStatus !== 'VERIFIED') {
+    res.status(403).json({ message: 'Transporter Verification Gate: Cannot assign cargo to an inactive or unverified transporter.' });
     return;
   }
 
@@ -951,19 +986,27 @@ router.patch('/assignments/:id/dispatch', authenticate, authorize('SUPER_ADMIN',
     return;
   }
 
-  const veh = db.prepare('SELECT id, transporterId, registrationNo FROM vehicles WHERE id = ?').get(parsed.data.vehicleId) as
-    | { id: string; transporterId: string; registrationNo: string }
+  const veh = db.prepare('SELECT id, transporterId, registrationNo, isActive, status FROM vehicles WHERE id = ?').get(parsed.data.vehicleId) as
+    | { id: string; transporterId: string; registrationNo: string; isActive: number; status: string }
     | undefined;
-  const drv = db.prepare('SELECT id, transporterId, name FROM drivers WHERE id = ?').get(parsed.data.driverId) as
-    | { id: string; transporterId: string; name: string }
+  const drv = db.prepare('SELECT id, transporterId, name, isActive, status FROM drivers WHERE id = ?').get(parsed.data.driverId) as
+    | { id: string; transporterId: string; name: string; isActive: number; status: string }
     | undefined;
 
   if (!veh || veh.transporterId !== assignment.transporterId) {
     res.status(400).json({ message: 'Selected vehicle does not belong to the assigned transporter.' });
     return;
   }
+  if (!veh.isActive || veh.status === 'OUT_OF_SERVICE') {
+    res.status(422).json({ message: 'Selected vehicle is out of service or inactive.' });
+    return;
+  }
   if (!drv || drv.transporterId !== assignment.transporterId) {
     res.status(400).json({ message: 'Selected driver is not employed by the assigned transporter.' });
+    return;
+  }
+  if (!drv.isActive || drv.status === 'INACTIVE') {
+    res.status(422).json({ message: 'Selected driver is inactive and cannot be dispatched.' });
     return;
   }
 
@@ -1011,14 +1054,15 @@ router.patch('/assignments/:id/rate', authenticate, authorize('SUPER_ADMIN', 'MA
     return;
   }
 
-  const asg = db.prepare('SELECT id, transporterId FROM transporter_assignments WHERE id = ?').get(req.params.id) as
-    | { id: string; transporterId: string }
+  const asg = db.prepare('SELECT id, transporterId, performanceRating FROM transporter_assignments WHERE id = ?').get(req.params.id) as
+    | { id: string; transporterId: string; performanceRating: number | null }
     | undefined;
   if (!asg) {
     res.status(404).json({ message: 'Assignment not found' });
     return;
   }
 
+  const isFirstRating = asg.performanceRating === null;
   const tx = db.transaction(() => {
     db.prepare(`UPDATE transporter_assignments SET performanceRating = ?, performanceNotes = ?, updatedAt = datetime('now') WHERE id = ?`).run(
       parsed.data.performanceRating, parsed.data.performanceNotes || null, asg.id
@@ -1031,7 +1075,7 @@ router.patch('/assignments/:id/rate', authenticate, authorize('SUPER_ADMIN', 'MA
       UPDATE transporters
       SET rating = ?, completedJobsCount = MAX(completedJobsCount, ?), onTimeJobsCount = onTimeJobsCount + ?, updatedAt = datetime('now')
       WHERE id = ?
-    `).run(Number((stats.avgR || 0).toFixed(2)), stats.cnt, parsed.data.wasOnTime ? 1 : 0, asg.transporterId);
+    `).run(Number((stats.avgR || 0).toFixed(2)), stats.cnt, isFirstRating && parsed.data.wasOnTime ? 1 : 0, asg.transporterId);
   });
   tx();
 

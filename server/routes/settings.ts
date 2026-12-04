@@ -35,7 +35,7 @@ const updateSettingsSchema = z.object({
   website: z.string().trim().max(200).optional().nullable(),
   registrationNo: z.string().trim().max(100).optional().nullable(),
   tin: z.string().trim().max(60).optional().nullable(),
-  defaultCurrency: z.enum(['UGX', 'USD', 'EUR', 'KES', 'TZS', 'RWF']).optional(),
+  defaultCurrency: z.enum(['UGX', 'USD', 'EUR', 'KES', 'TZS', 'RWF', 'CNY', 'AED']).optional(),
   timezone: z.string().trim().max(60).optional(),
   dateFormat: z.enum(['DD/MM/YYYY', 'YYYY-MM-DD']).optional(),
   defaultVatRate: z.coerce.number().min(0).max(50).optional(),
@@ -118,6 +118,11 @@ router.get('/settings/logo/:filename', async (req: Request, res: Response) => {
   }
   const cloudBuf = await downloadFromSupabaseBucket(SUPABASE_BUCKETS.companyLogos, `logos/${safeName}`);
   if (cloudBuf) {
+    const ext = path.extname(safeName).toLowerCase();
+    const mime =
+      ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : 'image/jpeg';
+    res.setHeader('Content-Type', mime);
+    res.setHeader('Cache-Control', 'public, max-age=3600');
     res.send(cloudBuf);
     return;
   }

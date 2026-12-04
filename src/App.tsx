@@ -43,11 +43,18 @@ function StartupScreen() {
 }
 
 
+function LoginRoute() {
+  const { loading } = useAuth();
+
+  if (loading) return <StartupScreen />;
+  return <ProductionAuthGate />;
+}
+
 function RoleGuard({ roles, children, useInternalShell = true }: { roles: UserRole[]; children: ReactNode; useInternalShell?: boolean }) {
   const { user, loading, getHomePath } = useAuth();
 
   if (loading) return <StartupScreen />;
-  if (!user) return <ProductionAuthGate />;
+  if (!user) return <Navigate to="/login" replace />;
   if (!roles.includes(user.role)) return <Navigate to={getHomePath(user.role)} replace />;
   return useInternalShell ? <Layout>{children}</Layout> : <>{children}</>;
 }
@@ -56,7 +63,7 @@ function CatchAllRedirect() {
   const { user, loading, getHomePath } = useAuth();
 
   if (loading) return <StartupScreen />;
-  if (!user) return <ProductionAuthGate />;
+  if (!user) return <Navigate to="/login" replace />;
   return <Navigate to={getHomePath(user.role)} replace />;
 }
 
@@ -92,10 +99,10 @@ export default function App() {
           <OfflineIndicator />
           <Suspense fallback={<StartupScreen />}>
             <Routes>
-              {/* Public Cargo Tracking & Supabase OAuth Callback */}
+              {/* Public Cargo Tracking, Auth Callback & Sign In */}
               <Route path="/track" element={<PublicTrackingPage />} />
               <Route path="/auth/callback" element={<AuthCallbackPage />} />
-              <Route path="/login" element={<CatchAllRedirect />} />
+              <Route path="/login" element={<LoginRoute />} />
 
               {/* Dedicated Simplified Partner & Customer Portals */}
               <Route
@@ -106,8 +113,15 @@ export default function App() {
                   </RoleGuard>
                 }
               />
-              <Route path="/transporter/*" element={<CatchAllRedirect />} />
-              <Route path="/agency/*" element={<CatchAllRedirect />} />
+              <Route
+                path="/transporter/*"
+                element={
+                  <RoleGuard roles={['TRANSPORTER_ADMIN', 'SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS']}>
+                    <TransportersProcurementPage />
+                  </RoleGuard>
+                }
+              />
+              <Route path="/agency/*" element={<Navigate to="/shipments" replace />} />
               <Route
                 path="/driver/*"
                 element={
@@ -129,7 +143,7 @@ export default function App() {
               <Route
                 path="/shipments"
                 element={
-                  <RoleGuard roles={['SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE', 'CLEARING_AGENT']}>
+                  <RoleGuard roles={['SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE', 'CLEARING_AGENT', 'TRANSPORTER_ADMIN']}>
                     <ShipmentsPage />
                   </RoleGuard>
                 }
@@ -137,7 +151,7 @@ export default function App() {
               <Route
                 path="/shipments/:id"
                 element={
-                  <RoleGuard roles={['SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE', 'CLEARING_AGENT']}>
+                  <RoleGuard roles={['SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE', 'CLEARING_AGENT', 'TRANSPORTER_ADMIN']}>
                     <ShipmentDetailPage />
                   </RoleGuard>
                 }
@@ -145,7 +159,7 @@ export default function App() {
               <Route
                 path="/procurement"
                 element={
-                  <RoleGuard roles={['SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE']}>
+                  <RoleGuard roles={['SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE', 'TRANSPORTER_ADMIN']}>
                     <TransportersProcurementPage />
                   </RoleGuard>
                 }
@@ -153,6 +167,14 @@ export default function App() {
               <Route path="/customs" element={<Navigate to="/shipments" replace />} />
               <Route
                 path="/finance"
+                element={
+                  <RoleGuard roles={['SUPER_ADMIN', 'MANAGEMENT', 'FINANCE', 'OPERATIONS']}>
+                    <FinancePage />
+                  </RoleGuard>
+                }
+              />
+              <Route
+                path="/quotations"
                 element={
                   <RoleGuard roles={['SUPER_ADMIN', 'MANAGEMENT', 'FINANCE', 'OPERATIONS']}>
                     <FinancePage />
@@ -186,7 +208,7 @@ export default function App() {
               <Route
                 path="/settings"
                 element={
-                  <RoleGuard roles={['SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE', 'CLEARING_AGENT']}>
+                  <RoleGuard roles={['SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE', 'CLEARING_AGENT', 'TRANSPORTER_ADMIN']}>
                     <SettingsUsersPage />
                   </RoleGuard>
                 }
@@ -194,7 +216,7 @@ export default function App() {
               <Route
                 path="/profile"
                 element={
-                  <RoleGuard roles={['SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE', 'CLEARING_AGENT']}>
+                  <RoleGuard roles={['SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE', 'CLEARING_AGENT', 'TRANSPORTER_ADMIN']}>
                     <SettingsUsersPage />
                   </RoleGuard>
                 }

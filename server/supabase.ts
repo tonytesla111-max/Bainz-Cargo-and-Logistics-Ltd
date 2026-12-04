@@ -280,7 +280,7 @@ export async function ensureSupabaseBuckets(): Promise<{
       ok: false,
       created: [],
       existing: [],
-      message: 'SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are required on the server to manage storage buckets.',
+      message: 'Cloud storage URL and service credentials are required on the server to manage storage buckets.',
     };
   }
 
@@ -323,7 +323,7 @@ export async function ensureSupabaseBuckets(): Promise<{
       ok: false,
       created: [],
       existing: [],
-      message: err instanceof Error ? err.message : 'Unable to ensure Supabase storage buckets.',
+      message: err instanceof Error ? err.message : 'Unable to ensure cloud storage buckets.',
     };
   }
 }
@@ -417,6 +417,58 @@ export async function createSupabaseAuthUserIfConfigured(params: {
     return data.user?.id || null;
   } catch {
     return null;
+  }
+}
+
+export async function updateSupabaseAuthUserIfConfigured(params: {
+  supabaseUserId?: string | null;
+  email?: string;
+  password?: string;
+  name?: string;
+  phone?: string | null;
+  role?: string;
+  isActive?: boolean;
+}): Promise<boolean> {
+  if (!params.supabaseUserId) return false;
+  const admin = getSupabaseAdminClient();
+  if (!admin) return false;
+
+  try {
+    const attrs: {
+      email?: string;
+      password?: string;
+      email_confirm?: boolean;
+      ban_duration?: string;
+      user_metadata?: Record<string, unknown>;
+    } = {};
+
+    if (params.email) {
+      attrs.email = params.email.toLowerCase();
+      attrs.email_confirm = true;
+    }
+    if (params.password) {
+      attrs.password = params.password;
+    }
+    if (params.isActive !== undefined) {
+      attrs.ban_duration = params.isActive ? 'none' : '876000h';
+    }
+    if (params.name || params.phone !== undefined || params.role) {
+      attrs.user_metadata = {
+        ...(params.name ? { name: params.name, full_name: params.name } : {}),
+        ...(params.phone !== undefined ? { phone: params.phone || undefined } : {}),
+        ...(params.role ? { role: params.role } : {}),
+      };
+    }
+
+    if (Object.keys(attrs).length === 0) return false;
+    const { error } = await admin.auth.admin.updateUserById(params.supabaseUserId, attrs);
+    if (error) {
+      console.warn('[supabase] Auth user sync skipped:', error.message);
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -592,6 +644,15 @@ export async function hydrateSqliteFromSupabase(sqliteDb: Database.Database): Pr
   return { ok: errors.length === 0, restoredTables, restoredRows, errors };
 }
 
+const SYNC_TABLE_GROUPS: ReadonlyArray<ReadonlyArray<(typeof SYNC_TABLE_ORDER)[number]>> = [
+  ['schema_meta', 'company_settings', 'roles', 'customers', 'transporters', 'clearing_agents', 'routes', 'goods_types'],
+  ['transporter_documents', 'vehicles', 'freight_rates', 'customer_quotations'],
+  ['drivers', 'shipments'],
+  ['users', 'shipment_items', 'shipment_legs', 'rfqs', 'customs_cases', 'customer_invoices', 'transporter_invoices'],
+  ['rfq_invitations', 'transporter_bids', 'transporter_assignments', 'shipment_documents', 'tracking_events', 'gps_locations', 'delivery_confirmations', 'customer_invoice_items', 'credit_notes', 'customer_payments', 'transporter_payments', 'shipment_expenses'],
+  ['notifications', 'support_tickets', 'audit_logs'],
+];
+
 export async function syncAllSqliteToSupabase(sqliteDb: Database.Database): Promise<{
   ok: boolean;
   syncedTables: number;
@@ -605,8 +666,8 @@ export async function syncAllSqliteToSupabase(sqliteDb: Database.Database): Prom
       ok: false,
       syncedTables: 0,
       totalRows: 0,
-      errors: [{ table: 'system', error: 'SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY must be set on the server.' }],
-      message: 'Supabase service credentials are not configured.',
+      errors: [{ table: 'system', error: 'Cloud database URL and service credentials must be set on the server.' }],
+      message: 'Cloud database service credentials are not configured.',
     };
   }
 
@@ -614,22 +675,29 @@ export async function syncAllSqliteToSupabase(sqliteDb: Database.Database): Prom
   let totalRows = 0;
   const errors: Array<{ table: string; error: string }> = [];
 
-  for (const table of SYNC_TABLE_ORDER) {
-    try {
-      const rows = sqliteDb.prepare(`SELECT * FROM ${table}`).all() as Array<Record<string, unknown>>;
-      if (rows.length === 0) {
+  for (const group of SYNC_TABLE_GROUPS) {
+    const results = await Promise.all(
+      group.map(async (table) => {
+        try {
+          const rows = sqliteDb.prepare(`SELECT * FROM ${table}`).all() as Array<Record<string, unknown>>;
+          if (rows.length === 0) {
+            return { table, ok: true, count: 0 };
+          }
+          const res = await mirrorRowsToSupabase(table, rows);
+          return { table, ok: res.ok, count: res.count, error: res.error };
+        } catch (err) {
+          return { table, ok: false, count: 0, error: err instanceof Error ? err.message : 'Sync failed' };
+        }
+      })
+    );
+
+    for (const item of results) {
+      if (item.ok) {
         syncedTables++;
-        continue;
+        totalRows += item.count;
+      } else if (item.error) {
+        errors.push({ table: item.table, error: item.error });
       }
-      const res = await mirrorRowsToSupabase(table, rows);
-      if (res.ok) {
-        syncedTables++;
-        totalRows += res.count;
-      } else if (res.error) {
-        errors.push({ table, error: res.error });
-      }
-    } catch (err) {
-      errors.push({ table, error: err instanceof Error ? err.message : 'Sync failed' });
     }
   }
 
@@ -640,8 +708,8 @@ export async function syncAllSqliteToSupabase(sqliteDb: Database.Database): Prom
     totalRows,
     errors,
     message: ok
-      ? `Synced ${totalRows} records across ${syncedTables} PostgreSQL tables in Supabase.`
-      : `Synced ${totalRows} records (${syncedTables} tables); ${errors.length} table(s) failed — verify SQL migrations 001 & 002 are applied.`,
+      ? `Synced ${totalRows} records across ${syncedTables} PostgreSQL tables.`
+      : `Synced ${totalRows} records (${syncedTables} tables); ${errors.length} table(s) failed — verify SQL migrations 001–004 are applied.`,
   };
 }
 
@@ -663,7 +731,7 @@ export async function checkSupabaseBackendHealth(): Promise<SupabaseHealthReport
       url: env.url,
       buckets: BUCKET_SPECS.map((b) => ({ name: b.name, exists: false, public: b.public })),
       needsSqlMigration: true,
-      message: 'Set SUPABASE_URL, SUPABASE_ANON_KEY, SUPABASE_SERVICE_ROLE_KEY, VITE_SUPABASE_URL, and VITE_SUPABASE_ANON_KEY in environment secrets.',
+      message: 'Configure cloud authentication and PostgreSQL environment variables on the server to enable cloud sync and storage.',
     };
   }
 
@@ -684,8 +752,8 @@ export async function checkSupabaseBackendHealth(): Promise<SupabaseHealthReport
       buckets: BUCKET_SPECS.map((b) => ({ name: b.name, exists: false, public: b.public })),
       needsSqlMigration: true,
       message: authStatus.authReachable
-        ? 'Supabase Auth reachable; add SUPABASE_SERVICE_ROLE_KEY on server for PostgreSQL sync & Storage buckets.'
-        : 'Unable to reach Supabase Auth endpoint.',
+        ? 'Cloud authentication reachable; add server service credentials for PostgreSQL sync & storage buckets.'
+        : 'Unable to reach cloud authentication endpoint.',
     };
   }
 
@@ -736,13 +804,13 @@ export async function checkSupabaseBackendHealth(): Promise<SupabaseHealthReport
   }
 
   const allBucketsReady = bucketReport.every((b) => b.exists);
-  let message = 'Supabase Auth, PostgreSQL & Storage connected.';
+  let message = 'Cloud Auth, PostgreSQL & 4 Storage buckets connected.';
   if (!databaseReachable && needsSqlMigration) {
-    message = 'Supabase Auth & Storage connected. Run supabase/migrations/001 & 002 in Supabase SQL Editor to activate PostgreSQL tables & RLS.';
+    message = 'Cloud Auth & Storage connected. Run SQL migrations 001–004 in the database SQL editor to activate PostgreSQL tables & RLS.';
   } else if (!allBucketsReady) {
-    message = 'Some Supabase Storage buckets are missing. Click "Ensure Buckets" to initialize them.';
+    message = 'Some cloud storage buckets are missing. Click "Verify Buckets" to initialize them.';
   } else if (!authStatus.googleEnabled) {
-    message = 'Supabase connected (Email Auth active). Enable Google provider in Supabase Dashboard -> Authentication -> Providers to allow Google Sign-In.';
+    message = 'Cloud Auth (Email) & Storage active. Enable Google OAuth in your cloud auth provider settings to allow Google Sign-In.';
   }
 
   return {

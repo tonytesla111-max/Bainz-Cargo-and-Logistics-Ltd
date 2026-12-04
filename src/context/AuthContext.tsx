@@ -139,12 +139,32 @@ interface AuthContextValue {
     borderPosts?: string;
   }) => Promise<AuthUser>;
   refreshSession: () => Promise<void>;
+  enterOperationsWorkspace: () => Promise<AuthUser>;
   hasRole: (...roles: UserRole[]) => boolean;
   isInternalStaff: boolean;
   getHomePath: (role?: UserRole) => string;
 }
 
 const ACTIVE_WORKSPACE_KEY = 'bcl_active_workspace_id';
+const EXPLICIT_LOGOUT_KEY = 'bcl_explicit_logout';
+
+function isExplicitlySignedOut(): boolean {
+  try {
+    return typeof window !== 'undefined' && window.sessionStorage.getItem(EXPLICIT_LOGOUT_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function setExplicitSignedOut(flag: boolean): void {
+  try {
+    if (typeof window === 'undefined') return;
+    if (flag) window.sessionStorage.setItem(EXPLICIT_LOGOUT_KEY, '1');
+    else window.sessionStorage.removeItem(EXPLICIT_LOGOUT_KEY);
+  } catch {
+    // ignore storage restrictions
+  }
+}
 
 const DEFAULT_BRANDING: BrandingInfo = {
   companyName: 'Bainz Cargo & Logistics Ltd',
@@ -188,6 +208,10 @@ export function getHomePathForRole(role?: UserRole | null): string {
       return '/customer';
     case 'DRIVER':
       return '/driver';
+    case 'CLEARING_AGENT':
+      return '/shipments';
+    case 'TRANSPORTER_ADMIN':
+      return '/procurement';
     default:
       return '/';
   }
@@ -217,6 +241,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const switchWorkspace = useCallback(async (userId: string) => {
     disconnectRealtimeSocket();
     const res = await api.post<{ token: string; user: AuthUser }>('/auth/switch-workspace', { userId });
+    setExplicitSignedOut(false);
     setStoredToken(res.token);
     try {
       localStorage.setItem(ACTIVE_WORKSPACE_KEY, res.user.id);
@@ -257,12 +282,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
       // A valid existing session takes priority and opens immediately.
       if (!sessionResult.error && sessionResult.value) {
+        setExplicitSignedOut(false);
         setUser(sessionResult.value);
         return;
       }
       setStoredToken(null);
 
-      // Exchange a verified Supabase browser session when one is available.
+      // Exchange a verified cloud browser session when one is available.
       if (status?.supabase?.configured) {
         try {
           const accessToken = await getActiveSupabaseAccessToken();
@@ -270,16 +296,29 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             const exchanged = await api.post<{ token: string; user: AuthUser }>('/auth/supabase-exchange', {
               accessToken,
             });
+            setExplicitSignedOut(false);
             setStoredToken(exchanged.token);
             setUser(exchanged.user);
             return;
           }
         } catch {
-          // No shared/demo workspace fallback: unauthenticated visitors must sign in.
+          // continue to default workspace entry if applicable
         }
       }
 
-      // No public demo account is created or signed in automatically.
+      const onLoginRoute = typeof window !== 'undefined' && window.location.pathname === '/login';
+      if (!onLoginRoute && !isExplicitlySignedOut()) {
+        try {
+          const opsSession = await api.post<{ token: string; user: AuthUser }>('/auth/public-session');
+          setExplicitSignedOut(false);
+          setStoredToken(opsSession.token);
+          setUser(opsSession.user);
+          return;
+        } catch {
+          // fall through to unauthenticated state
+        }
+      }
+
       setUser(null);
       setWorkspaces([]);
     } catch {
@@ -293,9 +332,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     void refreshSession();
   }, [refreshSession]);
 
+  const enterOperationsWorkspace = useCallback(async () => {
+    disconnectRealtimeSocket();
+    setExplicitSignedOut(false);
+    const publicSession = await api.post<{ token: string; user: AuthUser }>('/auth/public-session');
+    setStoredToken(publicSession.token);
+    setUser(publicSession.user);
+    return publicSession.user;
+  }, []);
+
   const login = async (email: string, password: string) => {
     disconnectRealtimeSocket();
     const res = await api.post<{ token: string; user: AuthUser }>('/auth/login', { email, password });
+    setExplicitSignedOut(false);
     setStoredToken(res.token);
     setUser(res.user);
     return res.user;
@@ -305,6 +354,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     disconnectRealtimeSocket();
     const { accessToken } = await signInWithSupabaseEmail(email, password);
     const res = await api.post<{ token: string; user: AuthUser }>('/auth/supabase-exchange', { accessToken });
+    setExplicitSignedOut(false);
     setStoredToken(res.token);
     setUser(res.user);
     if (allowDemoWorkspaces) void loadWorkspaces();
@@ -340,6 +390,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       city: payload.city,
       country: payload.country,
     });
+    setExplicitSignedOut(false);
     setStoredToken(res.token);
     setUser(res.user);
     if (allowDemoWorkspaces) void loadWorkspaces();
@@ -348,6 +399,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const loginWithGoogle = async (nextPath?: string) => {
     disconnectRealtimeSocket();
+    setExplicitSignedOut(false);
     await signInWithSupabaseGoogle(nextPath);
   };
 
@@ -363,11 +415,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     disconnectRealtimeSocket();
     const result = await handleSupabaseAuthCallback();
     if (!result.accessToken) {
-      throw new Error('No Supabase session returned from authentication callback.');
+      throw new Error('No active session was returned from the authentication callback.');
     }
     const res = await api.post<{ token: string; user: AuthUser }>('/auth/supabase-exchange', {
       accessToken: result.accessToken,
     });
+    setExplicitSignedOut(false);
     setStoredToken(res.token);
     setNeedsSetup(false);
     setUser(res.user);
@@ -382,6 +435,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const setupInitialAdmin = async (payload: { name: string; email: string; password: string; phone?: string }) => {
     disconnectRealtimeSocket();
     const res = await api.post<{ token: string; user: AuthUser }>('/auth/setup', payload);
+    setExplicitSignedOut(false);
     setStoredToken(res.token);
     setNeedsSetup(false);
     setUser(res.user);
@@ -400,6 +454,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }) => {
     disconnectRealtimeSocket();
     const res = await api.post<{ token: string; user: AuthUser }>('/auth/register-customer', payload);
+    setExplicitSignedOut(false);
     setStoredToken(res.token);
     setUser(res.user);
     if (allowDemoWorkspaces) void loadWorkspaces();
@@ -407,6 +462,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   };
 
   const logout = async () => {
+    setExplicitSignedOut(true);
     try {
       await api.post('/auth/logout');
     } catch {
@@ -514,6 +570,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         createQuickTransporter,
         createQuickAgency,
         refreshSession,
+        enterOperationsWorkspace,
         hasRole,
         isInternalStaff,
         getHomePath: getHomePathForRole,

@@ -967,4 +967,362 @@ describe('Bainz Cargo & Logistics Ltd — API & Security Integration Suite', () 
     assert.ok(Array.isArray(rep.data.shipmentsByStatus));
     assert.ok(Array.isArray(rep.data.shipmentsByCustomer));
   });
+
+  it('issues non-demo Operations Desk public session, updates users with tokenVersion revocation, streams POD signature PNG, clears customs refs, and persists all settings', async () => {
+    // 1. Public session enters Bainz Operations Desk without demo naming
+    const pubSess = await api('/api/auth/public-session', { method: 'POST' });
+    assert.equal(pubSess.status, 200);
+    assert.equal(pubSess.data.user.email, 'operations@bainz.local');
+    assert.equal(pubSess.data.user.name, 'Operations Team');
+    assert.equal(pubSess.data.user.role, 'SUPER_ADMIN');
+    assert.ok(pubSess.data.token);
+
+    // Ensure legacy demo user does not exist
+    const usersList = await api('/api/users', { token: superAdminToken });
+    assert.equal(usersList.status, 200);
+    const hasDemo = (usersList.data.data as Array<{ email: string }>).some((u) => u.email.includes('public-demo'));
+    assert.equal(hasDemo, false);
+
+    // 2. Edit user role/email/partner link, reset password, verify prior token revocation & new login
+    const agentUserCreate = await api('/api/users', {
+      method: 'POST',
+      token: superAdminToken,
+      body: {
+        name: 'Border Desk Clerk',
+        email: 'clerk@bainz.co.ug',
+        password: 'Clerk!Pass#2026',
+        role: 'OPERATIONS',
+        mustChangePassword: false,
+      },
+    });
+    assert.equal(agentUserCreate.status, 201);
+    const editUserId = agentUserCreate.data.id;
+
+    const oldLogin = await api('/api/auth/login', {
+      method: 'POST',
+      body: { email: 'clerk@bainz.co.ug', password: 'Clerk!Pass#2026' },
+    });
+    assert.equal(oldLogin.status, 200);
+    const staleToken = oldLogin.data.token;
+
+    const updatedUser = await api(`/api/users/${editUserId}`, {
+      method: 'PUT',
+      token: superAdminToken,
+      body: {
+        name: 'Annet Namono (Clearing)',
+        email: 'annet.clearing@bainz.co.ug',
+        role: 'CLEARING_AGENT',
+        clearingAgentId,
+        newPassword: 'Cleared!Agent#2026',
+      },
+    });
+    assert.equal(updatedUser.status, 200);
+    assert.equal(updatedUser.data.role, 'CLEARING_AGENT');
+    assert.equal(updatedUser.data.clearingAgentId, clearingAgentId);
+
+    // Prior JWT must be rejected due to tokenVersion increment
+    const staleMe = await api('/api/auth/me', { token: staleToken });
+    assert.equal(staleMe.status, 401);
+
+    // New credentials work immediately
+    const newLogin = await api('/api/auth/login', {
+      method: 'POST',
+      body: { email: 'annet.clearing@bainz.co.ug', password: 'Cleared!Agent#2026' },
+    });
+    assert.equal(newLogin.status, 200);
+    assert.equal(newLogin.data.user.role, 'CLEARING_AGENT');
+
+    // 3. Customs case PATCH updates & clears declarationRef, clearanceLocation, and borderPostOrPort
+    const detail = await api(`/api/shipments/${shipmentAId}`, { token: opsToken });
+    assert.equal(detail.status, 200);
+    const cCaseId = detail.data.customsCases[0].id;
+    const patchCustoms = await api(`/api/customs/cases/${cCaseId}`, {
+      method: 'PATCH',
+      token: opsToken,
+      body: {
+        declarationRef: '',
+        clearanceLocation: 'Busia OSBP',
+        borderPostOrPort: 'Busia Border Post',
+      },
+    });
+    assert.equal(patchCustoms.status, 200);
+    assert.equal(patchCustoms.data.declarationRef, null);
+    assert.equal(patchCustoms.data.clearanceLocation, 'Busia OSBP');
+    assert.equal(patchCustoms.data.borderPostOrPort, 'Busia Border Post');
+
+    // 4. POD signature endpoint streams PNG binary bytes
+    const podId = detail.data.deliveryConfirmations[0].id;
+    const sigRes = await fetch(`${baseUrl}/api/shipments/${shipmentAId}/deliveries/${podId}/signature`, {
+      headers: { Authorization: `Bearer ${opsToken}` },
+    });
+    assert.equal(sigRes.status, 200);
+    assert.equal(sigRes.headers.get('content-type'), 'image/png');
+    const sigBytes = new Uint8Array(await sigRes.arrayBuffer());
+    assert.equal(sigBytes[0], 0x89);
+    assert.equal(sigBytes[1], 0x50); // 'P'
+    assert.equal(sigBytes[2], 0x4e); // 'N'
+    assert.equal(sigBytes[3], 0x47); // 'G'
+
+    // 5. Company settings persistence for secondaryPhone, timezone, dateFormat, trackingPrefix, invoiceTerms
+    const savedSettings = await api('/api/settings', {
+      method: 'PUT',
+      token: superAdminToken,
+      body: {
+        secondaryPhone: '+256772000999',
+        timezone: 'Africa/Nairobi',
+        dateFormat: 'YYYY-MM-DD',
+        trackingPrefix: 'BNZ',
+        invoiceTerms: 'Net 14 days from invoice date.',
+      },
+    });
+    assert.equal(savedSettings.status, 200);
+    assert.equal(savedSettings.data.secondaryPhone, '+256772000999');
+    assert.equal(savedSettings.data.timezone, 'Africa/Nairobi');
+    assert.equal(savedSettings.data.dateFormat, 'YYYY-MM-DD');
+    assert.equal(savedSettings.data.trackingPrefix, 'BNZ');
+    assert.equal(savedSettings.data.invoiceTerms, 'Net 14 days from invoice date.');
+
+    const fetchedSettings = await api('/api/settings', { token: opsToken });
+    assert.equal(fetchedSettings.status, 200);
+    assert.equal(fetchedSettings.data.secondaryPhone, '+256772000999');
+    assert.equal(fetchedSettings.data.trackingPrefix, 'BNZ');
+  });
+
+  it('prevents cross-shipment IDORs, inactive fleet dispatch, invalid quote states, and expense/payable corruption', async () => {
+    // 1. Cross-shipment customsCaseId / shipmentLegId on document upload & photoDocumentId on POD
+    const detailA = await api(`/api/shipments/${shipmentAId}`, { token: opsToken });
+    assert.equal(detailA.status, 200);
+    const customsCaseA = detailA.data.customsCases[0].id as string;
+
+    const docFormA = new FormData();
+    docFormA.append('docType', 'CARGO_PHOTO');
+    docFormA.append('title', 'Shipment A Proof Image');
+    docFormA.append('file', new Blob([Buffer.from('%PDF-1.4 shipment-a')], { type: 'application/pdf' }), 'doc-a.pdf');
+    const docUploadA = await fetch(`${baseUrl}/api/shipments/${shipmentAId}/documents`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${opsToken}` },
+      body: docFormA,
+    });
+    assert.equal(docUploadA.status, 201);
+    const docA = (await docUploadA.json()) as { id: string };
+    const docAId = docA.id;
+
+    const auditShipment = await api('/api/shipments', {
+      method: 'POST',
+      token: opsToken,
+      body: {
+        customerId: customerAId,
+        shipmentMode: 'ROAD',
+        cargoScope: 'CROSS_BORDER',
+        cargoDescription: 'Audit Electronics Consignment',
+        originCountry: 'Kenya',
+        originCity: 'Mombasa',
+        destCountry: 'Uganda',
+        destCity: 'Kampala',
+        agreedCustomerRevenue: 4000000,
+        currency: 'UGX',
+      },
+    });
+    assert.equal(auditShipment.status, 201);
+    const auditShipmentId = auditShipment.data.id as string;
+
+    const badDocForm = new FormData();
+    badDocForm.append('docType', 'BILL_OF_LADING');
+    badDocForm.append('title', 'Cross Shipment Tamper');
+    badDocForm.append('customsCaseId', customsCaseA);
+    badDocForm.append('file', new Blob([Buffer.from('%PDF-1.4 cross')], { type: 'application/pdf' }), 'cross.pdf');
+
+    const badDocRes = await fetch(`${baseUrl}/api/shipments/${auditShipmentId}/documents`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${opsToken}` },
+      body: badDocForm,
+    });
+    assert.equal(badDocRes.status, 422);
+
+    const badPodRes = await api(`/api/shipments/${auditShipmentId}/deliver`, {
+      method: 'POST',
+      token: opsToken,
+      body: {
+        recipientName: 'Tamper Receiver',
+        photoDocumentId: docAId,
+      },
+    });
+    assert.equal(badPodRes.status, 422);
+
+    // 2. Customer cannot accept unpriced REQUESTED quotation; zero-total invoice rejected
+    const unpricedQuote = await api('/api/procurement/quotations', {
+      method: 'POST',
+      token: customerAToken,
+      body: {
+        shipmentMode: 'ROAD',
+        originCity: 'Mombasa',
+        originCountry: 'Kenya',
+        destCity: 'Kampala',
+        destCountry: 'Uganda',
+        cargoDescription: 'Unpriced Sample Quote',
+      },
+    });
+    assert.equal(unpricedQuote.status, 201);
+
+    const badAccept = await api(`/api/procurement/quotations/${unpricedQuote.data.id}`, {
+      method: 'PATCH',
+      token: customerAToken,
+      body: { status: 'ACCEPTED' },
+    });
+    assert.equal(badAccept.status, 422);
+
+    const zeroInv = await api(`/api/procurement/quotations/${unpricedQuote.data.id}/create-invoice`, {
+      method: 'POST',
+      token: superAdminToken,
+    });
+    assert.equal(zeroInv.status, 422);
+
+    const zeroDirectInv = await api('/api/finance/customer-invoices', {
+      method: 'POST',
+      token: superAdminToken,
+      body: {
+        shipmentId: auditShipmentId,
+        customerId: customerAId,
+        currency: 'UGX',
+        invoiceDate: '2026-04-05',
+        items: [{ description: 'Zero line', quantity: 1, unitPrice: 0 }],
+      },
+    });
+    assert.equal(zeroDirectInv.status, 422);
+
+    // 3. Out-of-service vehicle cannot be dispatched
+    const oosVehicle = await api('/api/vehicles', {
+      method: 'POST',
+      token: opsToken,
+      body: {
+        transporterId: transporter1Id,
+        registrationNo: 'UAZ 999X',
+        type: 'TRUCK',
+        status: 'OUT_OF_SERVICE',
+      },
+    });
+    assert.equal(oosVehicle.status, 201);
+
+    const badTransport = await api(`/api/shipments/${auditShipmentId}/transport`, {
+      method: 'PATCH',
+      token: opsToken,
+      body: {
+        transporterId: transporter1Id,
+        vehicleId: oosVehicle.data.id,
+      },
+    });
+    assert.equal(badTransport.status, 422);
+
+    // 4. Direct expense overpayment is rejected rather than silently clamped
+    const exp = await api('/api/finance/expenses', {
+      method: 'POST',
+      token: superAdminToken,
+      body: {
+        shipmentId: auditShipmentId,
+        category: 'BORDER_FEES',
+        description: 'Malaba Weighbridge Fee',
+        amount: 250000,
+        currency: 'UGX',
+        expenseDate: '2026-04-05',
+      },
+    });
+    assert.equal(exp.status, 201);
+
+    const overpayExp = await api(`/api/finance/expenses/${exp.data.id}/pay`, {
+      method: 'PATCH',
+      token: superAdminToken,
+      body: {
+        paidAmount: 400000,
+        paymentMethod: 'CASH',
+      },
+    });
+    assert.equal(overpayExp.status, 422);
+
+    const exactPayExp = await api(`/api/finance/expenses/${exp.data.id}/pay`, {
+      method: 'PATCH',
+      token: superAdminToken,
+      body: {
+        paidAmount: 250000,
+        paymentMethod: 'CASH',
+      },
+    });
+    assert.equal(exactPayExp.status, 200);
+    assert.equal(exactPayExp.data.paymentStatus, 'PAID');
+
+    const secondPayExp = await api(`/api/finance/expenses/${exp.data.id}/pay`, {
+      method: 'PATCH',
+      token: superAdminToken,
+      body: {
+        paidAmount: 1000,
+        paymentMethod: 'CASH',
+      },
+    });
+    assert.equal(secondPayExp.status, 400);
+
+    // 5. Paid transporter invoice cannot be moved to CANCELLED or DISPUTED
+    const tinv = await api('/api/finance/transporter-invoices', {
+      method: 'POST',
+      token: superAdminToken,
+      body: {
+        supplierInvoiceNo: 'SUP-AUDIT-001',
+        shipmentId: auditShipmentId,
+        transporterId: transporter1Id,
+        amount: 900000,
+        currency: 'UGX',
+        invoiceDate: '2026-04-05',
+      },
+    });
+    assert.equal(tinv.status, 201);
+
+    const tpay = await api('/api/finance/transporter-payments', {
+      method: 'POST',
+      token: superAdminToken,
+      body: {
+        transporterInvoiceId: tinv.data.id,
+        amount: 900000,
+        currency: 'UGX',
+        paymentMethod: 'BANK_TRANSFER',
+        referenceNumber: 'EFT-AUDIT-900',
+        paymentDate: '2026-04-05',
+      },
+    });
+    assert.equal(tpay.status, 201);
+
+    const badCancelPaidTinv = await api(`/api/finance/transporter-invoices/${tinv.data.id}/approve`, {
+      method: 'PATCH',
+      token: superAdminToken,
+      body: { status: 'CANCELLED' },
+    });
+    assert.equal(badCancelPaidTinv.status, 409);
+
+    // 6. Clearing Agent can update assigned customs case, but cannot cancel shipment via /tracking
+    const agentLogin = await api('/api/auth/login', {
+      method: 'POST',
+      body: { email: 'annet.clearing@bainz.co.ug', password: 'Cleared!Agent#2026' },
+    });
+    assert.equal(agentLogin.status, 200);
+    const agentToken = agentLogin.data.token as string;
+
+    const assignAgent = await api(`/api/customs/cases/${customsCaseA}`, {
+      method: 'PATCH',
+      token: opsToken,
+      body: { clearingAgentId },
+    });
+    assert.equal(assignAgent.status, 200);
+
+    const agentUpdateCustoms = await api(`/api/customs/cases/${customsCaseA}`, {
+      method: 'PATCH',
+      token: agentToken,
+      body: { status: 'CLEARED', declarationRef: 'URA-CLEAR-778' },
+    });
+    assert.equal(agentUpdateCustoms.status, 200);
+    assert.equal(agentUpdateCustoms.data.status, 'CLEARED');
+
+    const agentCancelTrack = await api(`/api/shipments/${shipmentAId}/tracking`, {
+      method: 'POST',
+      token: agentToken,
+      body: { status: 'CANCELLED', location: 'Malaba OSBP' },
+    });
+    assert.equal(agentCancelTrack.status, 403);
+  });
 });

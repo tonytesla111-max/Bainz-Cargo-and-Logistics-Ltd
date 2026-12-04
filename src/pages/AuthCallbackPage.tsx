@@ -42,7 +42,7 @@ export function AuthCallbackPage() {
             ? err.message
             : err instanceof Error
               ? err.message
-              : 'Unable to complete Supabase sign-in callback.'
+              : 'Unable to complete sign-in callback.'
         );
         setStatus('error');
       }
@@ -80,7 +80,7 @@ export function AuthCallbackPage() {
           <BrandMark logoUrl={branding.logoUrl} companyName={branding.companyName} size="lg" />
           <div className="min-w-0">
             <h1 className="font-display font-bold text-base truncate">{branding.companyName}</h1>
-            <p className="text-xs text-slate-400">Supabase Authentication Verification</p>
+            <p className="text-xs text-slate-400">Account Authentication Verification</p>
           </div>
         </div>
 
@@ -88,7 +88,7 @@ export function AuthCallbackPage() {
           {status === 'loading' && (
             <div className="py-6 text-center space-y-2">
               <div className="w-10 h-10 rounded-full border-2 border-[#0B1A2E] border-t-[#FF6B00] animate-spin mx-auto" />
-              <p className="text-sm font-semibold text-[#0B1A2E]">Verifying your Supabase session...</p>
+              <p className="text-sm font-semibold text-[#0B1A2E]">Verifying your session...</p>
               <p className="text-xs text-slate-500">Syncing profile and workspace permissions.</p>
             </div>
           )}
@@ -105,7 +105,7 @@ export function AuthCallbackPage() {
             <form onSubmit={handleSetRecoveryPassword} className="space-y-4">
               <AlertBanner type="error" message={error} onClose={() => setError(null)} />
               <p className="text-xs text-slate-600 bg-[#F3F6FA] rounded-2xl p-3 border border-black/5">
-                Enter a new password for your Supabase account, then continue directly to your portal.
+                Enter a new password for your account, then continue directly to your portal.
               </p>
               <FormField label="New Password" required hint="Minimum 10 characters.">
                 <input

@@ -96,6 +96,7 @@ export function TransportersProcurementPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const isManagement = hasRole('SUPER_ADMIN', 'MANAGEMENT');
   const canOperate = hasRole('SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS');
+  const canManageFleet = hasRole('SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'TRANSPORTER_ADMIN');
 
   const [tab, setTab] = useState<'transporters' | 'drivers' | 'vehicles'>('transporters');
   const [search, setSearch] = useState('');
@@ -158,6 +159,12 @@ export function TransportersProcurementPage() {
   const [vInsExp, setVInsExp] = useState('');
   const [vFitExp, setVFitExp] = useState('');
   const [vehStatus, setVehStatus] = useState<VehicleRow['status']>('AVAILABLE');
+
+  const [savingTrn, setSavingTrn] = useState(false);
+  const [uploadingTrnDoc, setUploadingTrnDoc] = useState(false);
+  const [savingVerify, setSavingVerify] = useState(false);
+  const [savingDrv, setSavingDrv] = useState(false);
+  const [savingVeh, setSavingVeh] = useState(false);
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -296,6 +303,7 @@ export function TransportersProcurementPage() {
   const handleSaveTransporter = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
+    setSavingTrn(true);
     try {
       const payload = {
         businessName: tName.trim(),
@@ -321,6 +329,8 @@ export function TransportersProcurementPage() {
       await loadAll();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Unable to save transporter.');
+    } finally {
+      setSavingTrn(false);
     }
   };
 
@@ -338,6 +348,7 @@ export function TransportersProcurementPage() {
     e.preventDefault();
     if (!docsTrn || !tdFile) return;
     setError(null);
+    setUploadingTrnDoc(true);
     try {
       const fd = new FormData();
       fd.append('file', tdFile);
@@ -355,6 +366,8 @@ export function TransportersProcurementPage() {
       await loadAll();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to upload document.');
+    } finally {
+      setUploadingTrnDoc(false);
     }
   };
 
@@ -362,6 +375,7 @@ export function TransportersProcurementPage() {
     e.preventDefault();
     if (!verifyTrn) return;
     setError(null);
+    setSavingVerify(true);
     try {
       await api.patch(`/transporters/${verifyTrn.id}/verify`, {
         verificationStatus: vStatus,
@@ -373,12 +387,15 @@ export function TransportersProcurementPage() {
       await loadAll();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Verification update failed.');
+    } finally {
+      setSavingVerify(false);
     }
   };
 
   const handleSaveDriver = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
+    setSavingDrv(true);
     try {
       const payload = {
         transporterId: dTrnId,
@@ -401,12 +418,15 @@ export function TransportersProcurementPage() {
       await loadAll();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Unable to save driver.');
+    } finally {
+      setSavingDrv(false);
     }
   };
 
   const handleSaveVehicle = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
+    setSavingVeh(true);
     try {
       const payload = {
         transporterId: vTrnId,
@@ -429,6 +449,8 @@ export function TransportersProcurementPage() {
       await loadAll();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Unable to save vehicle.');
+    } finally {
+      setSavingVeh(false);
     }
   };
 
@@ -467,19 +489,19 @@ export function TransportersProcurementPage() {
         title="Transporters & Drivers"
         subtitle={`${verifiedCount} verified carriers · ${drivers.length} drivers · ${vehicles.length} vehicles`}
         action={
-          canOperate && (
+          (canOperate || (canManageFleet && tab !== 'transporters')) && (
             <div className="flex flex-wrap gap-2">
-              {tab === 'transporters' && (
+              {canOperate && tab === 'transporters' && (
                 <Button variant="accent" onClick={openNewTransporter}>
                   <Plus size={15} /> Add Transporter
                 </Button>
               )}
-              {tab === 'drivers' && (
+              {canManageFleet && tab === 'drivers' && (
                 <Button variant="accent" onClick={openNewDriver}>
                   <Plus size={15} /> Add Driver
                 </Button>
               )}
-              {tab === 'vehicles' && (
+              {canManageFleet && tab === 'vehicles' && (
                 <Button variant="accent" onClick={openNewVehicle}>
                   <Plus size={15} /> Add Vehicle
                 </Button>
@@ -652,7 +674,7 @@ export function TransportersProcurementPage() {
               title="No drivers registered"
               description="Add drivers linked to a transporter company and optionally assign their primary vehicle."
               action={
-                canOperate && transporters.length > 0 ? (
+                canManageFleet && transporters.length > 0 ? (
                   <Button variant="accent" size="sm" onClick={openNewDriver}>
                     <Plus size={14} /> Add Driver
                   </Button>
@@ -678,7 +700,7 @@ export function TransportersProcurementPage() {
                         <span className="font-mono text-slate-500">
                           Vehicle: {d.vehicleReg || 'Unassigned'}
                         </span>
-                        {canOperate && (
+                        {canManageFleet && (
                           <Button size="sm" variant="ghost" onClick={() => openEditDriver(d)}>
                             <Edit3 size={13} /> Edit
                           </Button>
@@ -734,7 +756,7 @@ export function TransportersProcurementPage() {
                             <StatusText label={meta.label} tone={meta.tone} />
                           </td>
                           <td className="px-4 py-2.5 text-right">
-                            {canOperate && (
+                            {canManageFleet && (
                               <Button size="sm" variant="ghost" onClick={() => openEditDriver(d)}>
                                 <Edit3 size={13} /> Edit
                               </Button>
@@ -760,7 +782,7 @@ export function TransportersProcurementPage() {
               title="No vehicles registered"
               description="Add carrier trucks or trailers with registration numbers and insurance expiry dates."
               action={
-                canOperate && transporters.length > 0 ? (
+                canManageFleet && transporters.length > 0 ? (
                   <Button variant="accent" size="sm" onClick={openNewVehicle}>
                     <Plus size={14} /> Add Vehicle
                   </Button>
@@ -768,56 +790,85 @@ export function TransportersProcurementPage() {
               }
             />
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="border-b border-slate-100 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-                  <tr>
-                    <th className="px-4 py-2.5">Vehicle</th>
-                    <th className="px-4 py-2.5">Owner Transporter</th>
-                    <th className="px-4 py-2.5">Capacity &amp; Expiry</th>
-                    <th className="px-4 py-2.5">Status</th>
-                    <th className="px-4 py-2.5 text-right">Action</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {filteredVehicles.map((v) => {
-                    const meta = VEHICLE_STATUS_META[v.status] || { label: v.status, tone: 'neutral' as const };
-                    return (
-                      <tr key={v.id} className="hover:bg-[#F3F6FA]/60 transition-colors">
-                        <td className="px-4 py-2.5">
-                          <div className="flex items-center gap-2.5">
-                            <span className="w-8 h-8 rounded-full bg-[#E6ECF4] text-[#0B1A2E] flex items-center justify-center shrink-0">
-                              <Truck size={14} />
-                            </span>
-                            <div>
-                              <p className="font-mono font-bold text-[#0B1A2E]">{v.registrationNo}</p>
-                              {v.make && <p className="text-slate-500">{v.make}</p>}
+            <>
+              <div className="md:hidden divide-y divide-slate-100">
+                {filteredVehicles.map((v) => {
+                  const meta = VEHICLE_STATUS_META[v.status] || { label: v.status, tone: 'neutral' as const };
+                  return (
+                    <div key={v.id} className="p-3.5 space-y-1 text-xs">
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <p className="font-mono font-bold text-[#0B1A2E]">{v.registrationNo}</p>
+                          <p className="text-slate-500">{v.transporterName}{v.make ? ` · ${v.make}` : ''}</p>
+                        </div>
+                        <StatusText label={meta.label} tone={meta.tone} />
+                      </div>
+                      <div className="flex items-center justify-between pt-0.5">
+                        <span className="font-mono text-slate-600">
+                          {v.type} · {v.capacityTonnes ?? '—'} T
+                        </span>
+                        {canManageFleet && (
+                          <Button size="sm" variant="ghost" onClick={() => openEditVehicle(v)}>
+                            <Edit3 size={13} /> Edit
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="hidden md:block overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="border-b border-slate-100 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                    <tr>
+                      <th className="px-4 py-2.5">Vehicle</th>
+                      <th className="px-4 py-2.5">Owner Transporter</th>
+                      <th className="px-4 py-2.5">Capacity &amp; Expiry</th>
+                      <th className="px-4 py-2.5">Status</th>
+                      <th className="px-4 py-2.5 text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {filteredVehicles.map((v) => {
+                      const meta = VEHICLE_STATUS_META[v.status] || { label: v.status, tone: 'neutral' as const };
+                      return (
+                        <tr key={v.id} className="hover:bg-[#F3F6FA]/60 transition-colors">
+                          <td className="px-4 py-2.5">
+                            <div className="flex items-center gap-2.5">
+                              <span className="w-8 h-8 rounded-full bg-[#E6ECF4] text-[#0B1A2E] flex items-center justify-center shrink-0">
+                                <Truck size={14} />
+                              </span>
+                              <div>
+                                <p className="font-mono font-bold text-[#0B1A2E]">{v.registrationNo}</p>
+                                {v.make && <p className="text-slate-500">{v.make}</p>}
+                              </div>
                             </div>
-                          </div>
-                        </td>
-                        <td className="px-4 py-2.5 text-slate-700">{v.transporterName}</td>
-                        <td className="px-4 py-2.5 font-mono text-slate-700 tabular-nums">
-                          <p>{v.type} · {v.capacityTonnes ?? '—'} T</p>
-                          <p className="text-[11px] text-slate-400">
-                            Ins {formatDate(v.insuranceExpiry)} · Fit {formatDate(v.fitnessExpiry)}
-                          </p>
-                        </td>
-                        <td className="px-4 py-2.5">
-                          <StatusText label={meta.label} tone={meta.tone} />
-                        </td>
-                        <td className="px-4 py-2.5 text-right">
-                          {canOperate && (
-                            <Button size="sm" variant="ghost" onClick={() => openEditVehicle(v)}>
-                              <Edit3 size={13} /> Edit
-                            </Button>
-                          )}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
+                          </td>
+                          <td className="px-4 py-2.5 text-slate-700">{v.transporterName}</td>
+                          <td className="px-4 py-2.5 font-mono text-slate-700 tabular-nums">
+                            <p>{v.type} · {v.capacityTonnes ?? '—'} T</p>
+                            <p className="text-[11px] text-slate-400">
+                              Ins {formatDate(v.insuranceExpiry)} · Fit {formatDate(v.fitnessExpiry)}
+                            </p>
+                          </td>
+                          <td className="px-4 py-2.5">
+                            <StatusText label={meta.label} tone={meta.tone} />
+                          </td>
+                          <td className="px-4 py-2.5 text-right">
+                            {canManageFleet && (
+                              <Button size="sm" variant="ghost" onClick={() => openEditVehicle(v)}>
+                                <Edit3 size={13} /> Edit
+                              </Button>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </>
           )}
         </SectionCard>
       )}
@@ -870,7 +921,9 @@ export function TransportersProcurementPage() {
           )}
           <div className="flex justify-end gap-2 pt-2">
             <Button type="button" variant="secondary" onClick={() => setTrnModalOpen(false)}>Cancel</Button>
-            <Button type="submit" variant="accent">{editingTrn ? 'Save Changes' : 'Register Transporter'}</Button>
+            <Button type="submit" variant="accent" disabled={savingTrn}>
+              {savingTrn ? 'Saving...' : editingTrn ? 'Save Changes' : 'Register Transporter'}
+            </Button>
           </div>
         </form>
       </Modal>
@@ -909,7 +962,7 @@ export function TransportersProcurementPage() {
             </div>
           )}
 
-          {canOperate && (
+          {canManageFleet && (
             <form onSubmit={handleUploadDoc} className="pt-3 border-t border-slate-100 space-y-3">
               <p className="text-xs font-bold text-[#0B1A2E]">Upload New Document</p>
               <div className="grid sm:grid-cols-2 gap-3">
@@ -934,8 +987,8 @@ export function TransportersProcurementPage() {
                 <input type="file" accept=".pdf,.png,.jpg,.jpeg,.webp" onChange={(e) => setTdFile(e.target.files?.[0] || null)} required className="text-xs" />
               </FormField>
               <div className="flex justify-end">
-                <Button type="submit" variant="accent" disabled={!tdFile}>
-                  <Upload size={13} /> Upload Document
+                <Button type="submit" variant="accent" disabled={!tdFile || uploadingTrnDoc}>
+                  <Upload size={13} /> {uploadingTrnDoc ? 'Uploading...' : 'Upload Document'}
                 </Button>
               </div>
             </form>
@@ -962,7 +1015,9 @@ export function TransportersProcurementPage() {
           </FormField>
           <div className="flex justify-end gap-2 pt-2">
             <Button type="button" variant="secondary" onClick={() => setVerifyTrn(null)}>Cancel</Button>
-            <Button type="submit" variant="accent">Save Verification</Button>
+            <Button type="submit" variant="accent" disabled={savingVerify}>
+              {savingVerify ? 'Saving...' : 'Save Verification'}
+            </Button>
           </div>
         </form>
       </Modal>
@@ -1016,7 +1071,9 @@ export function TransportersProcurementPage() {
           </div>
           <div className="flex justify-end gap-2 pt-2">
             <Button type="button" variant="secondary" onClick={() => setDrvModalOpen(false)}>Cancel</Button>
-            <Button type="submit" variant="accent">{editingDrv ? 'Save Changes' : 'Add Driver'}</Button>
+            <Button type="submit" variant="accent" disabled={savingDrv}>
+              {savingDrv ? 'Saving...' : editingDrv ? 'Save Changes' : 'Add Driver'}
+            </Button>
           </div>
         </form>
       </Modal>
@@ -1074,7 +1131,9 @@ export function TransportersProcurementPage() {
           )}
           <div className="flex justify-end gap-2 pt-2">
             <Button type="button" variant="secondary" onClick={() => setVehModalOpen(false)}>Cancel</Button>
-            <Button type="submit" variant="accent">{editingVeh ? 'Save Changes' : 'Register Vehicle'}</Button>
+            <Button type="submit" variant="accent" disabled={savingVeh}>
+              {savingVeh ? 'Saving...' : editingVeh ? 'Save Changes' : 'Register Vehicle'}
+            </Button>
           </div>
         </form>
       </Modal>

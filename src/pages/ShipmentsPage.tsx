@@ -208,13 +208,14 @@ export function ShipmentsPage() {
   }, [statusFilter, modeFilter, paymentFilter, search]);
 
   const loadFeed = useCallback(async () => {
+    if (!hasRole('SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE', 'CUSTOMER')) return;
     try {
       const res = await api.get<ShipmentsFeed>('/finance/analytics/dashboard');
       setFeed(res);
     } catch {
       // Secondary corridor feed is optional if analytics endpoint is unavailable
     }
-  }, []);
+  }, [hasRole]);
 
   useEffect(() => {
     void loadShipments();
@@ -225,11 +226,17 @@ export function ShipmentsPage() {
   }, [loadFeed]);
 
   useEffect(() => {
+    const canFetchCustomers = hasRole('SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE', 'CUSTOMER');
+    const canFetchTransporters = hasRole('SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE', 'TRANSPORTER_ADMIN');
+    const canFetchDrivers = hasRole('SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'TRANSPORTER_ADMIN', 'DRIVER');
+
     Promise.all([
-      api.get<{ data: CustomerOpt[] }>('/customers'),
+      canFetchCustomers ? api.get<{ data: CustomerOpt[] }>('/customers') : Promise.resolve({ data: [] as CustomerOpt[] }),
       api.get<{ data: GoodsOpt[] }>('/goods'),
-      api.get<{ data: TransporterOpt[] }>('/transporters?verificationStatus=VERIFIED'),
-      api.get<{ data: DriverOpt[] }>('/drivers'),
+      canFetchTransporters
+        ? api.get<{ data: TransporterOpt[] }>('/transporters?verificationStatus=VERIFIED')
+        : Promise.resolve({ data: [] as TransporterOpt[] }),
+      canFetchDrivers ? api.get<{ data: DriverOpt[] }>('/drivers') : Promise.resolve({ data: [] as DriverOpt[] }),
     ])
       .then(([custRes, goodsRes, trnRes, drvRes]) => {
         setCustomers(custRes.data || []);
@@ -238,7 +245,7 @@ export function ShipmentsPage() {
         setDrivers(drvRes.data || []);
       })
       .catch(() => {});
-  }, []);
+  }, [hasRole]);
 
   const resetForm = useCallback(() => {
     setCustomerId('');
