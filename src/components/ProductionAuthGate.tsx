@@ -294,7 +294,7 @@ export function ProductionAuthGate() {
                   Track Cargo <ArrowRight size={12} />
                 </Link>
               </div>
-              {supabaseConfig.configured && (
+              {supabaseConfig.configured && !isAdminRoute && (
                 <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-500">
                   <button
                     type="button"
