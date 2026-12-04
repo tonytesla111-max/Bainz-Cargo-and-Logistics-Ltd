@@ -256,6 +256,68 @@ router.get('/shipments', authenticate, (req: AuthedRequest, res: Response) => {
   res.json({ data: enriched, total: enriched.length });
 });
 
+// Customer-only map feed. It returns only the signed-in customer's active shipments
+// and uses consent-verified driver GPS first, then public tracking-event coordinates.
+// When neither exists, the client map shows the route corridor, not a live position.
+router.get('/shipments/customer/map', authenticate, authorize('CUSTOMER'), (req: AuthedRequest, res: Response) => {
+  const customerId = req.user!.customerId;
+  if (!customerId) {
+    res.json({ data: [] });
+    return;
+  }
+
+  const rows = db.prepare(`
+    SELECT
+      s.id,
+      s.trackingNumber,
+      s.originCity,
+      s.destCity,
+      s.status,
+      COALESCE(
+        (SELECT gl.latitude FROM gps_locations gl
+         WHERE gl.shipmentId = s.id AND gl.consentVerified = 1
+         ORDER BY gl.recordedAt DESC LIMIT 1),
+        (SELECT te.latitude FROM tracking_events te
+         WHERE te.shipmentId = s.id AND te.isPublic = 1 AND te.latitude IS NOT NULL
+         ORDER BY te.recordedAt DESC LIMIT 1)
+      ) as lat,
+      COALESCE(
+        (SELECT gl.longitude FROM gps_locations gl
+         WHERE gl.shipmentId = s.id AND gl.consentVerified = 1
+         ORDER BY gl.recordedAt DESC LIMIT 1),
+        (SELECT te.longitude FROM tracking_events te
+         WHERE te.shipmentId = s.id AND te.isPublic = 1 AND te.longitude IS NOT NULL
+         ORDER BY te.recordedAt DESC LIMIT 1)
+      ) as lng,
+      COALESCE(
+        (SELECT gl.recordedAt FROM gps_locations gl
+         WHERE gl.shipmentId = s.id AND gl.consentVerified = 1
+         ORDER BY gl.recordedAt DESC LIMIT 1),
+        (SELECT te.recordedAt FROM tracking_events te
+         WHERE te.shipmentId = s.id AND te.isPublic = 1 AND te.latitude IS NOT NULL AND te.longitude IS NOT NULL
+         ORDER BY te.recordedAt DESC LIMIT 1)
+      ) as locationUpdatedAt,
+      CASE
+        WHEN EXISTS (SELECT 1 FROM gps_locations gl WHERE gl.shipmentId = s.id AND gl.consentVerified = 1) THEN 'GPS'
+        WHEN EXISTS (SELECT 1 FROM tracking_events te WHERE te.shipmentId = s.id AND te.isPublic = 1 AND te.latitude IS NOT NULL AND te.longitude IS NOT NULL) THEN 'MILESTONE'
+        ELSE 'ROUTE'
+      END as locationSource,
+      COALESCE(
+        (SELECT te.location FROM tracking_events te
+         WHERE te.shipmentId = s.id AND te.isPublic = 1
+         ORDER BY te.recordedAt DESC LIMIT 1),
+        s.destCity
+      ) as lastLocation
+    FROM shipments s
+    WHERE s.customerId = ?
+      AND s.status NOT IN ('DELIVERED', 'CANCELLED')
+    ORDER BY s.updatedAt DESC
+  `).all(customerId);
+
+  res.json({ data: rows });
+});
+
+
 // ── CREATE MULTI-LEG SHIPMENT / CARGO BOOKING ────────────────────────────────
 const createShipmentSchema = z.object({
   customerId: z.string().optional(),
