@@ -27,20 +27,12 @@ import {
 const router = Router();
 
 function getSuperAdminEmails(): Set<string> {
-  // These explicitly approved Bainz administrators must be recognized by the
-  // server regardless of whether their account was first created through
-  // Supabase Auth or the legacy Bainz password-login flow.
-  const approvedAdministrators = [
+  // The approved Bainz Super Administrator identities.
+  return new Set([
     'anthonykuc8@gmail.com',
-    'anthonybyamukama111@gmail.com',
     'tonytesla@gmail.com',
-  ];
-
-  return new Set(
-    [...approvedAdministrators, ...(process.env.SUPABASE_ADMIN_EMAILS || '').split(',')]
-      .map((email) => email.trim().toLowerCase())
-      .filter(Boolean)
-  );
+    'arnoldbainz21@gmail.com',
+  ]);
 }
 
 const setupSchema = z.object({
