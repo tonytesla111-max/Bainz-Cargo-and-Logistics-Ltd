@@ -361,7 +361,7 @@ export function TransporterPortalPage() {
               ? `Verified partner · ${complianceDocs.length} doc(s)`
               : 'Upload GIT Insurance & Tax Clearance'
           }
-          mapPoints={assignments.length > 0 ? mapPoints : undefined}
+          mapPoints={assignments.length > 0 || liveMapPoints.length > 0 ? mapPoints : undefined}
           focusCta={{
             label: 'Compliance Doc',
             onClick: () => setDocModal(true),
