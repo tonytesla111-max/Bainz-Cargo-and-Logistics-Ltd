@@ -188,6 +188,17 @@ export function CustomerPortalPage() {
     void loadAll();
   }, [loadAll]);
 
+  useEffect(() => {
+    if (tab !== 'shipments') return;
+    const refreshMap = () => {
+      void api.get<{ data: MapShipmentPoint[] }>('/shipments/customer/map')
+        .then((res) => setMapPoints(res.data || []))
+        .catch(() => undefined);
+    };
+    const interval = window.setInterval(refreshMap, 15000);
+    return () => window.clearInterval(interval);
+  }, [tab]);
+
   const applyRoutePreset = (routeId: string) => {
     setSelectedRouteId(routeId);
     const preset = routes.find((r) => r.id === routeId);
