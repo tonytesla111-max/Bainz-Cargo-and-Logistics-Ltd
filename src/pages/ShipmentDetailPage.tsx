@@ -351,11 +351,13 @@ export function ShipmentDetailPage() {
     try {
       const res = await api.get<ShipmentDetailPayload>(`/shipments/${id}`);
       setDetail(res);
-      setAssignTransporterId(res.shipment.transporterId || '');
-      setAssignDriverId(res.shipment.driverId || '');
-      setAssignVehicleReg(res.shipment.vehicleReg || '');
-      setDeliveryLocation(res.shipment.deliveryAddress || res.shipment.destCity || '');
-      if (res.customsCases[0]) {
+      if (!silent) {
+        setAssignTransporterId(res.shipment.transporterId || '');
+        setAssignDriverId(res.shipment.driverId || '');
+        setAssignVehicleReg(res.shipment.vehicleReg || '');
+        setDeliveryLocation(res.shipment.deliveryAddress || res.shipment.destCity || '');
+      }
+      if (!silent && res.customsCases[0]) {
         setCustomsEditId(res.customsCases[0].id);
         setCustomsStatus(res.customsCases[0].status);
         setCustomsDeclNo(res.customsCases[0].declarationRef || '');
