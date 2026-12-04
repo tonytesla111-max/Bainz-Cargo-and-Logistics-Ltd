@@ -57,11 +57,16 @@ export function DashboardPage() {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    api
-      .get<DashboardData>('/finance/analytics/dashboard')
-      .then(setData)
-      .catch((err) => setError(err instanceof ApiError ? err.message : 'Unable to load operational dashboard.'))
-      .finally(() => setLoading(false));
+    const loadDashboard = () => {
+      api
+        .get<DashboardData>('/finance/analytics/dashboard')
+        .then(setData)
+        .catch((err) => setError(err instanceof ApiError ? err.message : 'Unable to load operational dashboard.'))
+        .finally(() => setLoading(false));
+    };
+    loadDashboard();
+    const refresh = window.setInterval(loadDashboard, 15000);
+    return () => window.clearInterval(refresh);
   }, []);
 
   const greeting = getTimeGreeting();
