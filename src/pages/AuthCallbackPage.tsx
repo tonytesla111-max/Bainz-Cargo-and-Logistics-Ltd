@@ -3,7 +3,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { BrandMark } from '../components/BrandMark';
 import { AlertBanner, Button, FormField } from '../components/ui';
-import { getHomePathForRole, useAuth } from '../context/AuthContext';
+import { useAuth } from '../context/AuthContext';
 import { ApiError } from '../lib/api';
 import { updateSupabasePassword } from '../lib/supabase';
 
@@ -30,7 +30,9 @@ export function AuthCallbackPage() {
           await logout();
           throw new Error('This email is not authorized as a Bainz Super Administrator. Use an approved administrator email.');
         }
-        const destination = result.nextPath === '/admin' ? getHomePathForRole(result.user.role) : (result.nextPath || getHomePathForRole(result.user.role));
+        // Successful sign-in always returns to the public operations dashboard.
+        // Keep the /admin role check above so non-admins cannot use the admin entry point.
+        const destination = '/';
         setTargetPath(destination);
 
         if (result.type === 'recovery') {
