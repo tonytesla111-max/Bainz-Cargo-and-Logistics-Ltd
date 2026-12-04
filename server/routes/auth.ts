@@ -193,7 +193,7 @@ router.post('/supabase-exchange', authLimiter, async (req: Request, res: Respons
 
   // Look up existing user by verified Supabase UUID or verified email
   const existing = db
-    .prepare('SELECT id, supabaseUserId FROM users WHERE supabaseUserId = ? OR email = ?')
+    .prepare('SELECT id, supabaseUserId FROM users WHERE supabaseUserId = ? OR lower(email) = lower(?)')
     .get(sbUser.id, sbUser.email) as { id: string; supabaseUserId: string | null } | undefined;
 
   let targetUserId = existing?.id;
@@ -878,6 +878,14 @@ router.post('/login', authLimiter, async (req: Request, res: Response) => {
   }
 
   db.prepare(`UPDATE users SET failedLoginAttempts = 0, lockedUntil = NULL, updatedAt = datetime('now') WHERE id = ?`).run(user.id);
+
+  // An allowlisted identity becomes Super Admin only after this login's password has been verified.
+  // This also repairs accounts that were previously created as customer profiles before the allowlist existed.
+  if (getSuperAdminEmails().has(user.email.trim().toLowerCase())) {
+    db.prepare(`UPDATE users SET role = 'SUPER_ADMIN', isActive = 1, updatedAt = datetime('now') WHERE id = ?`).run(user.id);
+    user.role = 'SUPER_ADMIN';
+    void mirrorRowToSupabase('users', db.prepare('SELECT * FROM users WHERE id = ?').get(user.id) as Record<string, unknown>);
+  }
 
   const token = signToken({
     sub: user.id,
