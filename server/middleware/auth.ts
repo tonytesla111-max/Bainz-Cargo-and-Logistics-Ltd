@@ -57,18 +57,23 @@ export function authenticate(req: AuthedRequest, res: Response, next: NextFuncti
       | (Omit<AuthenticatedUser, 'mustChangePassword'> & { isActive: number; tokenVersion: number; mustChangePassword: number })
       | undefined;
 
-    // During rolling serverless restores, a signed session may still contain
-    // the pre-restore local ID while Supabase has already supplied the
-    // canonical row. Recover by the email inside the verified JWT, then apply
-    // the canonical database user's active flag, role and token version.
-    if (!user && decoded.email) {
-      user = db
+    // A verified session can retain an old local user ID after a database
+    // restore/reconciliation. If that ID is missing OR now points to an
+    // inactive stale row, recover only to an active canonical account with
+    // the same verified JWT email. Never reactivate a deliberately disabled
+    // account as part of session recovery.
+    if ((!user || !user.isActive) && decoded.email) {
+      const canonicalUser = db
         .prepare(
           `SELECT id, name, email, role, phone, customerId, transporterId, driverId, clearingAgentId,
                   isActive, tokenVersion, mustChangePassword
-           FROM users WHERE lower(email) = lower(?)`
+           FROM users
+           WHERE lower(email) = lower(?) AND isActive = 1
+           ORDER BY updatedAt DESC
+           LIMIT 1`
         )
         .get(decoded.email) as typeof user;
+      if (canonicalUser) user = canonicalUser;
     }
 
     if (!user || !user.isActive) {
