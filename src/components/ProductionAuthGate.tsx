@@ -146,7 +146,7 @@ export function ProductionAuthGate() {
             await logout();
             throw new Error('This email is not authorized as a Bainz Super Administrator. Use an approved administrator email.');
           }
-          window.location.replace('/operations');
+          navigate('/operations', { replace: true });
         } else {
           const signed = await loginWithSupabase(email, password);
           navigate(getHomePath(signed.role), { replace: true });
@@ -162,7 +162,7 @@ export function ProductionAuthGate() {
           throw new Error('This email is not authorized as a Bainz Super Administrator. Use an approved administrator email.');
         }
         if (adminLogin) {
-          window.location.replace('/operations');
+          navigate('/operations', { replace: true });
         } else {
           navigate(getHomePath(signed.role), { replace: true });
         }
@@ -263,7 +263,7 @@ export function ProductionAuthGate() {
           )}
 
           {!needsSetup && mode === 'login' && (
-            <p className="rounded-xl border border-slate-100 bg-[#F3F6FA] p-3 text-xs leading-relaxed text-slate-600">{isAdminRoute ? 'Restricted access: only approved Bainz Super Administrator accounts can enter the administration workspace.' : 'Sign in with your Bainz staff, customer, driver, or partner account. Customers can register a portal account below, or open the Operations Dashboard directly.'}</p>
+            <p className="rounded-xl border border-slate-100 bg-[#F3F6FA] p-3 text-xs leading-relaxed text-slate-600">{isAdminRoute ? 'Restricted access: only approved Bainz Super Administrator accounts can enter the administration workspace.' : 'Sign in with your Bainz staff, customer, driver, or partner account. New customers can register a portal account below.'}</p>
           )}
 
           <FormField label="Email Address" required>
@@ -328,9 +328,14 @@ export function ProductionAuthGate() {
                 >
                   {mode === 'login' ? 'New customer? Register account' : 'Already have an account? Sign in'}
                 </button>}
-                <Link to="/track" className="inline-flex items-center gap-1 text-slate-600 hover:text-[#0B1A2E] font-medium">
-                  Track Cargo <ArrowRight size={12} />
-                </Link>
+                <div className="flex items-center gap-3">
+                  <Link to="/" className="text-slate-600 hover:text-[#0B1A2E] font-medium">
+                    Public Overview
+                  </Link>
+                  <Link to="/track" className="inline-flex items-center gap-1 text-slate-600 hover:text-[#0B1A2E] font-medium">
+                    Track Cargo <ArrowRight size={12} />
+                  </Link>
+                </div>
               </div>
               {supabaseConfig.configured && !isAdminRoute && (
                 <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-500">

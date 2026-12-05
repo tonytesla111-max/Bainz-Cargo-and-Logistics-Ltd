@@ -8,7 +8,7 @@ import {
   Truck,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { CorridorMap, type MapShipmentPoint } from '../components/CorridorMap';
 import {
   ActionBannerCard,
@@ -51,6 +51,7 @@ interface DashboardData {
 
 export function DashboardPage() {
   const { user, hasRole } = useAuth();
+  const navigate = useNavigate();
 
   const [data, setData] = useState<DashboardData | null>(null);
   const [loading, setLoading] = useState(true);
@@ -122,6 +123,7 @@ export function DashboardPage() {
         points={data?.activeMapPoints || []}
         height={280}
         mobileHeight={200}
+        onSelectPoint={(p) => navigate(`/shipments/${p.id}`)}
         overlayAction={
           <Link
             to="/shipments"

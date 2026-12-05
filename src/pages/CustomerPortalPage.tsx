@@ -10,7 +10,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import {
   ActionBannerCard,
   AlertBanner,
@@ -378,9 +378,14 @@ export function CustomerPortalPage() {
               <Button variant="secondary" size="sm" onClick={() => setQuoteModal(true)}>
                 <FileText size={13} /> Request Quote
               </Button>
-              <span className="w-10 h-10 rounded-full bg-[#FF6B00] text-[#0B1A2E] font-display font-bold text-xs flex items-center justify-center shrink-0">
+              <Link
+                to="/profile"
+                title="View My Account & Security"
+                aria-label="View My Account & Security"
+                className="w-10 h-10 rounded-full bg-[#FF6B00] hover:bg-[#E65F00] text-[#0B1A2E] font-display font-bold text-xs flex items-center justify-center shrink-0 transition-colors"
+              >
                 {initials}
-              </span>
+              </Link>
             </div>
           </div>
 
@@ -438,7 +443,13 @@ export function CustomerPortalPage() {
                       </span>
                       <span>GPS appears when the assigned driver has consented to share location; other markers show the recorded route or milestone, not a live vehicle position.</span>
                     </div>
-                    <CorridorMap points={mapPoints} height={430} mobileHeight={300} gestureHandling="greedy" />
+                    <CorridorMap
+                      points={mapPoints}
+                      height={430}
+                      mobileHeight={300}
+                      gestureHandling="greedy"
+                      onSelectPoint={(p) => navigate(`/track?code=${encodeURIComponent(p.trackingNumber)}`)}
+                    />
                   </>
                 ) : (
                   <EmptyState
@@ -507,7 +518,7 @@ export function CustomerPortalPage() {
                             return (
                               <div key={label} className="space-y-1">
                                 <div className={`h-1.5 rounded-full ${done ? 'bg-emerald-600' : current ? 'bg-[#0B1A2E]' : 'bg-slate-200'}`} />
-                                <p className={`text-[11px] font-medium truncate ${done ? 'text-emerald-700' : current ? 'text-[#0B1A2E] font-semibold' : 'text-slate-400'}`}>
+                                <p className={`text-[11px] font-medium leading-snug break-words ${done ? 'text-emerald-700' : current ? 'text-[#0B1A2E] font-semibold' : 'text-slate-400'}`}>
                                   {label}
                                 </p>
                               </div>
@@ -654,8 +665,8 @@ export function CustomerPortalPage() {
                 {selectedDetail.legs.map((l) => {
                   const lm = LEG_STATUS_META[l.status] || { label: l.status, tone: 'neutral' as const };
                   return (
-                    <div key={l.id} className="px-3 py-2.5 flex items-center justify-between">
-                      <span>
+                    <div key={l.id} className="px-3 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                      <span className="min-w-0 break-words">
                         <strong className="font-mono">Stage {l.legSequence} ({l.transportMode}):</strong> {l.originLocation} → {l.destLocation}
                       </span>
                       <StatusText label={lm.label} tone={lm.tone} />
@@ -671,9 +682,10 @@ export function CustomerPortalPage() {
               ) : (
                 <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl">
                   {selectedDetail.documents.map((d) => (
-                    <div key={d.id} className="px-3 py-2.5 flex items-center justify-between gap-3">
-                      <span className="flex items-center gap-2">
-                        <FileText size={14} className="text-[#0B1A2E]" /> {d.title} ({DOCUMENT_TYPE_LABELS[d.docType] || d.docType})
+                    <div key={d.id} className="px-3 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                      <span className="flex items-start gap-2 min-w-0 break-words">
+                        <FileText size={14} className="text-[#0B1A2E] shrink-0 mt-0.5" />
+                        <span>{d.title} ({DOCUMENT_TYPE_LABELS[d.docType] || d.docType})</span>
                       </span>
                       <Button size="sm" variant="secondary" onClick={() => downloadDoc(String(selectedDetail.shipment.id), d.id, d.originalName)}>
                         <Download size={12} /> Download

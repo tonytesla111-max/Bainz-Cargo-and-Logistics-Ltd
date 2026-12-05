@@ -40,7 +40,7 @@ const TUTORIAL_CONTENT: Record<
           'Open Operational Reports from the dashboard anytime for shipment and revenue summaries.',
         ],
         actionLabel: 'Open Dashboard',
-        actionRoute: '/',
+        actionRoute: '/operations',
       },
       {
         title: '2. Shipments & Central Shipment Details',

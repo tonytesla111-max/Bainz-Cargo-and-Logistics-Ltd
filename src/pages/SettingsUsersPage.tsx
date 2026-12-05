@@ -1,4 +1,5 @@
 import {
+  ArrowLeft,
   Building2,
   Cloud,
   CloudUpload,
@@ -14,7 +15,7 @@ import {
   User,
   Users,
 } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { BrandMark } from '../components/BrandMark';
 import { SupabaseAuthModal } from '../components/WorkspaceSwitcher';
@@ -24,13 +25,14 @@ import {
   FormField,
   Modal,
   PageHeader,
+  SearchBar,
   SectionCard,
   StatusText,
   TabBar,
 } from '../components/ui';
 import { useAuth, type UserRole } from '../context/AuthContext';
 import { api, ApiError, setStoredToken } from '../lib/api';
-import { CORE_ROLE_LABELS, CURRENCIES, ROLE_LABELS } from '../lib/format';
+import { CORE_ROLE_LABELS, CURRENCIES, formatDate, ROLE_LABELS } from '../lib/format';
 import { useRegisterTabCreateAction } from '../lib/tabAction';
 
 interface UserRow {
@@ -40,8 +42,12 @@ interface UserRow {
   role: UserRole;
   phone?: string | null;
   isActive: number;
+  mustChangePassword?: number;
+  createdAt?: string;
   customerId?: string | null;
+  customerCode?: string | null;
   transporterId?: string | null;
+  transporterVerificationStatus?: string | null;
   driverId?: string | null;
   clearingAgentId?: string | null;
   customerName?: string | null;
@@ -116,7 +122,7 @@ const ROLE_GUIDANCE: Record<UserRole, string> = {
 };
 
 export function SettingsUsersPage() {
-  const { user, branding, hasRole, providers, supabaseConfig, logout, refreshSession } = useAuth();
+  const { user, branding, hasRole, isInternalStaff, getHomePath, providers, supabaseConfig, logout, refreshSession, updateProfile } = useAuth();
   const [searchParams, setSearchParams] = useSearchParams();
   const location = useLocation();
   const navigate = useNavigate();
@@ -130,6 +136,7 @@ export function SettingsUsersPage() {
   const [settings, setSettings] = useState<CompanySettings | null>(null);
   const [savingSettings, setSavingSettings] = useState(false);
   const [users, setUsers] = useState<UserRow[]>([]);
+  const [userSearch, setUserSearch] = useState('');
   const [customers, setCustomers] = useState<RefOption[]>([]);
   const [drivers, setDrivers] = useState<RefOption[]>([]);
   const [transporters, setTransporters] = useState<RefOption[]>([]);
@@ -137,6 +144,12 @@ export function SettingsUsersPage() {
 
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
+
+  // Self-service profile editing
+  const [editingProfile, setEditingProfile] = useState(false);
+  const [profileName, setProfileName] = useState(user?.name || '');
+  const [profilePhone, setProfilePhone] = useState(user?.phone || '');
+  const [savingProfile, setSavingProfile] = useState(false);
 
   // Cloud auth modal & diagnostics
   const [sbModalOpen, setSbModalOpen] = useState(false);
@@ -188,6 +201,7 @@ export function SettingsUsersPage() {
   // Change password state
   const [curPw, setCurPw] = useState('');
   const [newPw, setNewPw] = useState('');
+  const [savingPassword, setSavingPassword] = useState(false);
 
   const checkCloudStatus = useCallback(async () => {
     setSbChecking(true);
@@ -251,6 +265,7 @@ export function SettingsUsersPage() {
   };
 
   const loadAll = useCallback(async () => {
+    if (!isInternalStaff) return;
     try {
       const stg = await api.get<CompanySettings>('/settings');
       setSettings(stg);
@@ -271,11 +286,18 @@ export function SettingsUsersPage() {
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Unable to load settings.');
     }
-  }, [canManageUsers]);
+  }, [canManageUsers, isInternalStaff]);
 
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
+
+  useEffect(() => {
+    if (user && !editingProfile) {
+      setProfileName(user.name || '');
+      setProfilePhone(user.phone || '');
+    }
+  }, [user, editingProfile]);
 
   const selectTab = useCallback(
     (tabId: SettingsTabId) => {
@@ -293,6 +315,11 @@ export function SettingsUsersPage() {
     const requestedTab = searchParams.get('tab') as SettingsTabId | null;
     const newAction = searchParams.get('new');
     const focus = searchParams.get('focus');
+
+    if (!isInternalStaff) {
+      setActiveTab('account');
+      return;
+    }
 
     if (requestedTab && ['account', 'company', 'team', 'channels'].includes(requestedTab)) {
       if (requestedTab === 'team' && !canManageUsers) setActiveTab('account');
@@ -313,7 +340,7 @@ export function SettingsUsersPage() {
       next.delete('focus');
       setSearchParams(next, { replace: true });
     }
-  }, [searchParams, setSearchParams, canManageUsers]);
+  }, [searchParams, setSearchParams, canManageUsers, isInternalStaff]);
 
   useEffect(() => {
     if (location.hash === '#security') {
@@ -325,10 +352,10 @@ export function SettingsUsersPage() {
   }, [location.hash]);
 
   useEffect(() => {
-    if (activeTab === 'channels' && !sbLiveStatus && !sbChecking) {
+    if (isInternalStaff && activeTab === 'channels' && !sbLiveStatus && !sbChecking) {
       void checkCloudStatus();
     }
-  }, [activeTab, sbLiveStatus, sbChecking, checkCloudStatus]);
+  }, [isInternalStaff, activeTab, sbLiveStatus, sbChecking, checkCloudStatus]);
 
   useRegisterTabCreateAction(
     activeTab === 'team' && canManageUsers
@@ -470,22 +497,59 @@ export function SettingsUsersPage() {
     }
   };
 
+  const handleSaveProfile = async (e: FormEvent) => {
+    e.preventDefault();
+    if (savingProfile) return;
+    setError(null);
+    setSuccess(null);
+    setSavingProfile(true);
+    try {
+      await updateProfile({ name: profileName, phone: profilePhone.trim() || null });
+      setEditingProfile(false);
+      setSuccess('Your profile details have been updated.');
+      if (canManageUsers) void loadAll();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Unable to update profile details.');
+    } finally {
+      setSavingProfile(false);
+    }
+  };
+
   const handleChangePassword = async (e: FormEvent) => {
     e.preventDefault();
+    if (savingPassword) return;
     setError(null);
+    setSuccess(null);
+    setSavingPassword(true);
     try {
       const res = await api.post<{ message: string; token: string }>('/auth/change-password', {
-        currentPassword: curPw,
+        currentPassword: user?.hasLocalPassword === false ? '' : curPw,
         newPassword: newPw,
       });
       if (res.token) setStoredToken(res.token);
       setCurPw('');
       setNewPw('');
-      setSuccess('Your password has been updated.');
+      await refreshSession();
+      setSuccess(res.message || 'Your password has been updated.');
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Unable to change password.');
+    } finally {
+      setSavingPassword(false);
     }
   };
+
+  const filteredUsers = useMemo(() => {
+    const q = userSearch.trim().toLowerCase();
+    if (!q) return users;
+    return users.filter((u) => {
+      const roleName = CORE_ROLE_LABELS[u.role] || ROLE_LABELS[u.role] || u.role;
+      const orgName = u.customerName || u.transporterName || u.clearingAgentName || u.driverProfileName || 'Bainz Staff';
+      return [u.name, u.email, u.phone || '', roleName, orgName, u.customerCode || '']
+        .join(' ')
+        .toLowerCase()
+        .includes(q);
+    });
+  }, [users, userSearch]);
 
   const profileInitials =
     (user?.name || 'Operations Team')
@@ -496,19 +560,29 @@ export function SettingsUsersPage() {
       .join('')
       .toUpperCase() || 'OT';
 
+  const hasLocalPassword = user?.hasLocalPassword !== false;
+
   return (
     <div className="space-y-5">
       <PageHeader
-        title="Settings"
-        subtitle="Account security, company profile, user access control, and cloud configuration"
+        title={isInternalStaff ? 'Settings' : 'My Account & Profile'}
+        subtitle={
+          isInternalStaff
+            ? 'Account security, company profile, user access control, and cloud configuration'
+            : 'View your linked logistics profile, update contact details, and manage account security'
+        }
         action={
           activeTab === 'team' && canManageUsers ? (
             <Button variant="accent" onClick={() => setNewUserOpen(true)}>
               <Plus size={15} /> Add User
             </Button>
-          ) : (
+          ) : isInternalStaff ? (
             <Button variant="secondary" onClick={() => setSbModalOpen(true)}>
               <KeyRound size={14} /> Account Sign In
+            </Button>
+          ) : (
+            <Button variant="secondary" onClick={() => navigate(getHomePath(user?.role))}>
+              <ArrowLeft size={14} /> Return to Portal
             </Button>
           )
         }
@@ -517,16 +591,18 @@ export function SettingsUsersPage() {
       <AlertBanner type="error" message={error} onClose={() => setError(null)} />
       <AlertBanner type="success" message={success} onClose={() => setSuccess(null)} />
 
-      <TabBar
-        activeId={activeTab}
-        onChange={selectTab}
-        tabs={[
-          { id: 'account', label: 'Account', icon: User },
-          { id: 'company', label: 'Company Profile', icon: Building2 },
-          ...(canManageUsers ? [{ id: 'team' as const, label: 'Team & Roles', icon: Users, count: users.length }] : []),
-          { id: 'channels', label: 'Cloud & Storage', icon: Cloud },
-        ]}
-      />
+      {isInternalStaff && (
+        <TabBar
+          activeId={activeTab}
+          onChange={selectTab}
+          tabs={[
+            { id: 'account', label: 'Account', icon: User },
+            { id: 'company', label: 'Company Profile', icon: Building2 },
+            ...(canManageUsers ? [{ id: 'team' as const, label: 'Team & Roles', icon: Users, count: users.length }] : []),
+            { id: 'channels', label: 'Cloud & Storage', icon: Cloud },
+          ]}
+        />
+      )}
 
       {/* TAB 1: ACCOUNT */}
       {activeTab === 'account' && (
@@ -536,50 +612,223 @@ export function SettingsUsersPage() {
             icon={User}
             action={
               user && (
-                <Button
-                  size="sm"
-                  variant="danger"
-                  onClick={() => {
-                    void logout().then(() => navigate('/login', { replace: true }));
-                  }}
-                >
-                  <LogOut size={13} /> Sign Out
-                </Button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => {
+                      setProfileName(user.name || '');
+                      setProfilePhone(user.phone || '');
+                      setEditingProfile((v) => !v);
+                    }}
+                  >
+                    <Edit3 size={13} /> {editingProfile ? 'Cancel Edit' : 'Edit Profile'}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="danger"
+                    onClick={() => {
+                      void logout().then(() => navigate('/login', { replace: true }));
+                    }}
+                  >
+                    <LogOut size={13} /> Sign Out
+                  </Button>
+                </div>
               )
             }
           >
-            <div className="flex flex-wrap items-center gap-3.5 text-xs">
-              <span className="w-11 h-11 rounded-full bg-[#FF6B00] text-[#0B1A2E] font-display font-bold text-sm flex items-center justify-center shrink-0">
-                {profileInitials}
-              </span>
-              <div className="min-w-0 flex-1 space-y-0.5">
-                <p className="font-display font-bold text-sm text-[#0B1A2E] truncate">{user?.name || 'Operations Team'}</p>
-                <p className="text-slate-600 truncate">
-                  {user ? CORE_ROLE_LABELS[user.role] || ROLE_LABELS[user.role] : 'Staff'} ·{' '}
-                  {user?.customerName || user?.transporterName || branding.companyName}
-                </p>
-                <p className="font-mono text-slate-500 truncate">
-                  {user?.email || 'No email'} {user?.phone ? `· ${user.phone}` : ''}
-                </p>
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-start gap-3.5 text-xs">
+                <span className="w-12 h-12 rounded-full bg-[#FF6B00] text-[#0B1A2E] font-display font-bold text-sm flex items-center justify-center shrink-0">
+                  {profileInitials}
+                </span>
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p className="font-display font-bold text-base text-[#0B1A2E] break-words">{user?.name || 'Operations Team'}</p>
+                    <StatusText label={user?.isActive === false ? 'Inactive' : 'Active Account'} tone={user?.isActive === false ? 'danger' : 'success'} />
+                  </div>
+                  <p className="text-slate-700 font-medium break-words">
+                    {user ? CORE_ROLE_LABELS[user.role] || ROLE_LABELS[user.role] : 'Staff'} ·{' '}
+                    {user?.customerName || user?.transporterName || user?.clearingAgentName || user?.driverProfileName || branding.companyName}
+                  </p>
+                  <div className="flex flex-wrap gap-x-4 gap-y-1 text-slate-600 pt-0.5">
+                    <span className="font-mono break-all">{user?.email || 'No email'}</span>
+                    <span className="font-mono">{user?.phone || 'Phone not added'}</span>
+                    <span>Sign-in: {hasLocalPassword ? 'Password & Cloud Auth' : 'Cloud Single Sign-On'}</span>
+                    {user?.createdAt && <span>Member since {formatDate(user.createdAt)}</span>}
+                  </div>
+                </div>
               </div>
+
+              {editingProfile && (
+                <form onSubmit={handleSaveProfile} className="pt-3 border-t border-slate-100 grid sm:grid-cols-3 gap-3 items-end">
+                  <FormField label="Full Name" required>
+                    <input
+                      className="bcl-input"
+                      value={profileName}
+                      onChange={(e) => setProfileName(e.target.value)}
+                      minLength={2}
+                      maxLength={100}
+                      required
+                    />
+                  </FormField>
+                  <FormField label="Phone Number">
+                    <input
+                      className="bcl-input font-mono"
+                      value={profilePhone}
+                      onChange={(e) => setProfilePhone(e.target.value)}
+                      placeholder="+256 7XX XXX XXX"
+                    />
+                  </FormField>
+                  <div className="flex flex-wrap gap-2">
+                    <Button type="submit" variant="accent" disabled={savingProfile}>
+                      {savingProfile ? 'Saving...' : 'Save Profile'}
+                    </Button>
+                    <Button type="button" variant="secondary" onClick={() => setEditingProfile(false)}>
+                      Cancel
+                    </Button>
+                  </div>
+                </form>
+              )}
+
+              {/* Role-specific linked organisation / partner profile details */}
+              {user?.customerId && (
+                <div className="rounded-2xl border border-slate-100 bg-[#F8FAFC] p-4 grid sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
+                  <div>
+                    <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Customer Organisation</p>
+                    <p className="font-semibold text-[#0B1A2E] mt-0.5 break-words">{user.customerName || '—'}</p>
+                    {user.customerCode && <p className="font-mono text-slate-500 mt-0.5">{user.customerCode}</p>}
+                  </div>
+                  <div>
+                    <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Organisation Contact</p>
+                    <p className="font-mono text-slate-700 mt-0.5">{user.customerPhone || user.phone || '—'}</p>
+                    {user.customerEmail && <p className="text-slate-500 break-all mt-0.5">{user.customerEmail}</p>}
+                  </div>
+                  <div>
+                    <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Location &amp; Billing</p>
+                    <p className="text-slate-700 mt-0.5 break-words">
+                      {[user.customerCity, user.customerCountry].filter(Boolean).join(', ') || '—'}
+                      {user.customerBillingCurrency ? ` · ${user.customerBillingCurrency}` : ''}
+                    </p>
+                    {user.customerAddress && <p className="text-slate-500 break-words mt-0.5">{user.customerAddress}</p>}
+                  </div>
+                </div>
+              )}
+
+              {user?.transporterId && !user?.driverId && (
+                <div className="rounded-2xl border border-slate-100 bg-[#F8FAFC] p-4 grid sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
+                  <div>
+                    <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Transporter Partner</p>
+                    <p className="font-semibold text-[#0B1A2E] mt-0.5 break-words">{user.transporterName || '—'}</p>
+                    <div className="mt-1">
+                      <StatusText
+                        label={
+                          user.transporterVerificationStatus === 'VERIFIED'
+                            ? 'Verified Partner'
+                            : (user.transporterVerificationStatus || 'PENDING').replace(/_/g, ' ')
+                        }
+                        tone={user.transporterVerificationStatus === 'VERIFIED' ? 'success' : 'warning'}
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Dispatch Contact</p>
+                    <p className="font-mono text-slate-700 mt-0.5">{user.transporterPhone || user.phone || '—'}</p>
+                    {user.transporterEmail && <p className="text-slate-500 break-all mt-0.5">{user.transporterEmail}</p>}
+                  </div>
+                  <div>
+                    <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Regions &amp; Corridors</p>
+                    <p className="text-slate-700 mt-0.5 break-words">{user.transporterOperatingRegions || user.transporterCountry || '—'}</p>
+                    {user.transporterAvailableRoutes && (
+                      <p className="text-slate-500 break-words mt-0.5">{user.transporterAvailableRoutes}</p>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {user?.driverId && (
+                <div className="rounded-2xl border border-slate-100 bg-[#F8FAFC] p-4 grid sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
+                  <div>
+                    <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Driver Profile &amp; Fleet</p>
+                    <p className="font-semibold text-[#0B1A2E] mt-0.5 break-words">{user.driverProfileName || user.name}</p>
+                    <p className="text-slate-600 mt-0.5 break-words">{user.transporterName || 'Independent Fleet'}</p>
+                  </div>
+                  <div>
+                    <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Permit &amp; Vehicle</p>
+                    <p className="font-mono text-slate-700 mt-0.5">
+                      Licence: {user.driverLicenseNo || '—'}
+                      {user.driverLicenseExpiry ? ` (Exp ${formatDate(user.driverLicenseExpiry)})` : ''}
+                    </p>
+                    <p className="font-mono text-slate-500 mt-0.5">Vehicle: {user.driverVehicleReg || 'Unassigned'}</p>
+                  </div>
+                  <div>
+                    <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Availability &amp; Contact</p>
+                    <div className="mt-1">
+                      <StatusText
+                        label={(user.driverStatus || 'AVAILABLE').replace(/_/g, ' ')}
+                        tone={user.driverStatus === 'ON_TRIP' ? 'info' : user.driverStatus === 'INACTIVE' ? 'danger' : 'success'}
+                      />
+                    </div>
+                    <p className="font-mono text-slate-600 mt-1">{user.driverPhone || user.phone || '—'}</p>
+                  </div>
+                </div>
+              )}
+
+              {user?.clearingAgentId && (
+                <div className="rounded-2xl border border-slate-100 bg-[#F8FAFC] p-4 grid sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
+                  <div>
+                    <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Clearing Agency</p>
+                    <p className="font-semibold text-[#0B1A2E] mt-0.5 break-words">{user.clearingAgentName || '—'}</p>
+                    {user.clearingAgentLicenceNumber && (
+                      <p className="font-mono text-slate-500 mt-0.5">Licence: {user.clearingAgentLicenceNumber}</p>
+                    )}
+                  </div>
+                  <div>
+                    <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Agency Contact</p>
+                    <p className="font-mono text-slate-700 mt-0.5">{user.clearingAgentPhone || user.phone || '—'}</p>
+                    {user.clearingAgentEmail && <p className="text-slate-500 break-all mt-0.5">{user.clearingAgentEmail}</p>}
+                  </div>
+                  <div>
+                    <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Assigned Border Posts</p>
+                    <p className="text-slate-700 mt-0.5 break-words">{user.clearingAgentBorderPosts || user.clearingAgentCountry || '—'}</p>
+                  </div>
+                </div>
+              )}
             </div>
           </SectionCard>
 
           <div ref={securitySectionRef} id="security">
             <SectionCard
-              title="Password & Security"
+              title={hasLocalPassword ? 'Password & Security' : 'Set Account Password'}
               icon={KeyRound}
-              subtitle="Minimum 10 characters with uppercase, lowercase, number, and symbol"
+              subtitle={
+                hasLocalPassword
+                  ? 'Minimum 10 characters with uppercase, lowercase, number, and symbol'
+                  : 'Your account currently uses single sign-on. Add a password below to enable email & password sign-in as well.'
+              }
             >
-              <form onSubmit={handleChangePassword} className="grid sm:grid-cols-3 gap-3 items-end max-w-2xl">
-                <FormField label="Current Password" required>
-                  <input type="password" className="bcl-input" value={curPw} onChange={(e) => setCurPw(e.target.value)} required />
-                </FormField>
+              {user?.mustChangePassword && (
+                <div className="mb-3">
+                  <AlertBanner
+                    type="warning"
+                    message="Password update required: please set a new personal password for your account."
+                  />
+                </div>
+              )}
+              <form
+                onSubmit={handleChangePassword}
+                className={`grid gap-3 items-end max-w-2xl ${hasLocalPassword ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}`}
+              >
+                {hasLocalPassword && (
+                  <FormField label="Current Password" required>
+                    <input type="password" className="bcl-input" value={curPw} onChange={(e) => setCurPw(e.target.value)} required />
+                  </FormField>
+                )}
                 <FormField label="New Password" required>
-                  <input type="password" className="bcl-input" value={newPw} onChange={(e) => setNewPw(e.target.value)} required />
+                  <input type="password" className="bcl-input" value={newPw} onChange={(e) => setNewPw(e.target.value)} minLength={10} required />
                 </FormField>
-                <Button type="submit">
-                  <KeyRound size={14} /> Update Password
+                <Button type="submit" disabled={savingPassword}>
+                  <KeyRound size={14} /> {savingPassword ? 'Saving...' : hasLocalPassword ? 'Update Password' : 'Set Password'}
                 </Button>
               </form>
             </SectionCard>
@@ -704,12 +953,21 @@ export function SettingsUsersPage() {
       )}
 
       {/* TAB 3: TEAM & ROLES */}
-      {activeTab === 'team' && canManageUsers && (
+      {isInternalStaff && activeTab === 'team' && canManageUsers && (
         <SectionCard title="Team & User Access" icon={Users} noPadding>
           <div className="p-4 border-b border-slate-100 space-y-3">
-            <div>
-              <p className="text-sm font-semibold text-[#0B1A2E]">Choose the right account for each person</p>
-              <p className="text-xs text-slate-500 mt-1">Create one named account per staff member or partner contact. External accounts must be linked to the correct customer, transporter, driver, or clearing agency record so access stays restricted to that organisation's work.</p>
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+              <div>
+                <p className="text-sm font-semibold text-[#0B1A2E]">Choose the right account for each person</p>
+                <p className="text-xs text-slate-500 mt-1">Create one named account per staff member or partner contact. External accounts must be linked to the correct customer, transporter, driver, or clearing agency record so access stays restricted to that organisation's work.</p>
+              </div>
+              <SearchBar
+                value={userSearch}
+                onChange={setUserSearch}
+                placeholder="Search name, email, role, or org..."
+                className="w-full sm:w-72 shrink-0"
+                size="sm"
+              />
             </div>
             <div className="grid sm:grid-cols-2 gap-2">
               {CORE_ROLES.map((role) => (
@@ -721,20 +979,25 @@ export function SettingsUsersPage() {
             </div>
           </div>
           <div className="md:hidden divide-y divide-slate-100">
-            {users.map((u) => (
+            {filteredUsers.map((u) => (
               <div key={u.id} className="p-3.5 space-y-2 text-xs">
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
-                    <p className="font-semibold text-slate-900 truncate">{u.name}</p>
-                    <p className="text-slate-500 truncate">{u.email}</p>
+                    <p className="font-semibold text-slate-900 break-words">{u.name}</p>
+                    <p className="text-slate-500 break-all">{u.email}</p>
+                    {u.phone && <p className="font-mono text-slate-500 mt-0.5">{u.phone}</p>}
                   </div>
-                  <StatusText label={u.isActive ? 'Active' : 'Inactive'} tone={u.isActive ? 'success' : 'danger'} />
+                  <div className="flex flex-col items-end gap-1 shrink-0">
+                    <StatusText label={u.isActive ? 'Active' : 'Inactive'} tone={u.isActive ? 'success' : 'danger'} />
+                    {Boolean(u.mustChangePassword) && <StatusText label="Reset Pending" tone="warning" />}
+                  </div>
                 </div>
-                <p className="text-slate-600">
+                <p className="text-slate-600 break-words">
                   {CORE_ROLE_LABELS[u.role] || ROLE_LABELS[u.role] || u.role} ·{' '}
                   {u.customerName || u.transporterName || u.clearingAgentName || u.driverProfileName || 'Bainz Staff'}
+                  {u.customerCode ? ` (${u.customerCode})` : ''}
                 </p>
-                <div className="flex justify-end gap-2">
+                <div className="flex flex-wrap justify-end gap-2">
                   <Button size="sm" variant="secondary" onClick={() => openEditUser(u)}>
                     <Edit3 size={12} /> Edit
                   </Button>
@@ -749,7 +1012,7 @@ export function SettingsUsersPage() {
             <table className="w-full text-left text-xs">
               <thead className="border-b border-slate-100 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
                 <tr>
-                  <th className="px-4 py-2.5">Name &amp; Email</th>
+                  <th className="px-4 py-2.5">Name, Email &amp; Phone</th>
                   <th className="px-4 py-2.5">Role</th>
                   <th className="px-4 py-2.5">Linked Profile</th>
                   <th className="px-4 py-2.5">Status</th>
@@ -757,20 +1020,25 @@ export function SettingsUsersPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {users.map((u) => (
+                {filteredUsers.map((u) => (
                   <tr key={u.id}>
                     <td className="px-4 py-2.5">
-                      <p className="font-semibold text-slate-900">{u.name}</p>
-                      <p className="text-slate-500">{u.email}</p>
+                      <p className="font-semibold text-slate-900 break-words">{u.name}</p>
+                      <p className="text-slate-500 break-all">{u.email}</p>
+                      {u.phone && <p className="font-mono text-[11px] text-slate-400">{u.phone}</p>}
                     </td>
                     <td className="px-4 py-2.5 font-medium text-[#0B1A2E]">
                       {CORE_ROLE_LABELS[u.role] || ROLE_LABELS[u.role] || u.role}
                     </td>
-                    <td className="px-4 py-2.5 text-slate-600">
-                      {u.customerName || u.transporterName || u.clearingAgentName || u.driverProfileName || 'Bainz Staff'}
+                    <td className="px-4 py-2.5 text-slate-600 break-words">
+                      <p>{u.customerName || u.transporterName || u.clearingAgentName || u.driverProfileName || 'Bainz Staff'}</p>
+                      {u.customerCode && <p className="font-mono text-[11px] text-slate-400">{u.customerCode}</p>}
                     </td>
                     <td className="px-4 py-2.5">
-                      <StatusText label={u.isActive ? 'Active' : 'Inactive'} tone={u.isActive ? 'success' : 'danger'} />
+                      <div className="flex flex-col gap-1 items-start">
+                        <StatusText label={u.isActive ? 'Active' : 'Inactive'} tone={u.isActive ? 'success' : 'danger'} />
+                        {Boolean(u.mustChangePassword) && <StatusText label="Reset Pending" tone="warning" />}
+                      </div>
                     </td>
                     <td className="px-4 py-2.5 text-right">
                       <div className="inline-flex items-center gap-2">
@@ -791,7 +1059,7 @@ export function SettingsUsersPage() {
       )}
 
       {/* TAB 4: CLOUD & STORAGE */}
-      {activeTab === 'channels' && (
+      {isInternalStaff && activeTab === 'channels' && (
         <SectionCard
           title="Cloud Sync & File Storage"
           icon={Cloud}
@@ -855,14 +1123,14 @@ export function SettingsUsersPage() {
                 const meta = BUCKET_META[bucket.name];
                 return (
                   <div key={bucket.name} className="rounded-xl border border-black/[0.06] bg-[#F8FAFC] p-3 space-y-1">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-semibold text-[#0B1A2E] truncate">{meta?.label || bucket.name}</span>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-semibold text-[#0B1A2E] break-words">{meta?.label || bucket.name}</span>
                       <StatusText
                         label={bucket.exists ? 'Ready' : 'Local / Pending'}
                         tone={bucket.exists ? 'success' : 'neutral'}
                       />
                     </div>
-                    <p className="font-mono text-[11px] text-slate-500 truncate">{bucket.name}</p>
+                    <p className="font-mono text-[11px] text-slate-500 break-all">{bucket.name}</p>
                     <p className="text-[11px] text-slate-500">{meta?.scope || (bucket.public ? 'Public bucket' : 'Private bucket')}</p>
                   </div>
                 );

@@ -1,5 +1,6 @@
 import { AlertTriangle, Camera, CheckCircle2, MapPin, PackageCheck, Truck } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { Link } from 'react-router-dom';
 import { SignaturePad } from '../components/SignaturePad';
 import { CorridorMap } from '../components/CorridorMap';
 import {
@@ -13,25 +14,33 @@ import {
   KpiMetric,
   Modal,
   PortalShell,
+  SectionCard,
   StatusText,
   TabBar,
 } from '../components/ui';
 import { WorkspaceSwitcher } from '../components/WorkspaceSwitcher';
 import { useAuth } from '../context/AuthContext';
 import { api, ApiError } from '../lib/api';
-import { formatDate, LEG_STATUS_META } from '../lib/format';
+import { formatDate, LEG_STATUS_META, lookupCityCoords } from '../lib/format';
 
 interface DriverTrip {
   legId: string;
   shipmentId: string;
   legSequence: number;
   transportMode: string;
+  shipmentMode?: string;
+  originCity?: string;
+  destCity?: string;
   originLocation: string;
   originCountry: string;
   destLocation: string;
   destCountry: string;
   estimatedArrival?: string | null;
   legStatus: string;
+  gpsSharingConsent?: number;
+  latestLat?: number | null;
+  latestLng?: number | null;
+  latestGpsAt?: string | null;
   instructions?: string | null;
   trackingNumber: string;
   cargoDescription: string;
@@ -95,8 +104,25 @@ export function DriverPortalPage() {
   }, [loadTrips]);
 
   useEffect(() => {
-    setDriverGps(null);
-  }, [activeTrip?.legId]);
+    if (!activeTrip) {
+      setDriverGps(null);
+      setGpsSharing(false);
+      return;
+    }
+    const sharingActive =
+      Boolean(activeTrip.gpsSharingConsent) &&
+      ['ASSIGNED', 'COLLECTED', 'IN_TRANSIT', 'DELAYED'].includes(activeTrip.legStatus);
+    setGpsSharing(sharingActive);
+    if (sharingActive && activeTrip.latestLat != null && activeTrip.latestLng != null) {
+      setDriverGps({
+        lat: Number(activeTrip.latestLat),
+        lng: Number(activeTrip.latestLng),
+        recordedAt: activeTrip.latestGpsAt || new Date().toISOString(),
+      });
+    } else {
+      setDriverGps(null);
+    }
+  }, [activeTrip?.legId, activeTrip?.gpsSharingConsent, activeTrip?.legStatus, activeTrip?.latestLat, activeTrip?.latestLng, activeTrip?.latestGpsAt]);
 
   useEffect(() => {
     if (!gpsSharing || !activeTrip || !['ASSIGNED', 'COLLECTED', 'IN_TRANSIT', 'DELAYED'].includes(activeTrip.legStatus)) return;
@@ -275,15 +301,20 @@ export function DriverPortalPage() {
           {/* 2-Line Editorial Greeting + Circular Driver Avatar */}
           <div className="flex items-start justify-between gap-4">
             <div className="min-w-0">
-              <h1 className="font-display text-3xl sm:text-4xl font-bold text-[#0B1A2E] tracking-[-0.03em] leading-[1.06]">
-                <span className="block">{getTimeGreeting()},</span>
-                <span className="block truncate">{greetingName}</span>
+              <h1 className="dashboard-greeting overflow-visible py-2 font-display text-3xl sm:text-4xl font-bold text-[#0B1A2E] tracking-[-0.03em] leading-[1.5]">
+                <span className="block pb-1">{getTimeGreeting()},</span>
+                <span className="block break-words pb-1">{greetingName}</span>
               </h1>
               <p className="mt-1.5 text-xs font-medium text-slate-500">Assigned transport dispatch</p>
             </div>
-            <span className="w-10 h-10 rounded-full bg-[#FF6B00] text-[#0B1A2E] font-display font-bold text-xs flex items-center justify-center shrink-0 mt-1">
+            <Link
+              to="/profile"
+              title="View My Driver Account"
+              aria-label="View My Driver Account"
+              className="w-10 h-10 rounded-full bg-[#FF6B00] hover:bg-[#E65F00] text-[#0B1A2E] font-display font-bold text-xs flex items-center justify-center shrink-0 mt-1 transition-colors"
+            >
               {driverInitials}
-            </span>
+            </Link>
           </div>
 
           <div className="grid grid-cols-2 gap-3">
@@ -366,7 +397,7 @@ export function DriverPortalPage() {
           {view === 'active' && activeTrip && (
             <div className="space-y-4">
               <div className="bg-[#0B1A2E] text-white rounded-[26px] p-4 sm:p-5 space-y-3.5 border border-white/10">
-                <div className="flex items-start justify-between gap-2">
+                <div className="flex flex-wrap items-start justify-between gap-2">
                   <div>
                     <p className="font-mono text-sm font-bold text-[#FF6B00]">{activeTrip.trackingNumber}</p>
                     <p className="text-base font-display font-semibold text-white mt-0.5">
@@ -405,15 +436,20 @@ export function DriverPortalPage() {
                   points={[{
                     id: activeTrip.shipmentId,
                     trackingNumber: activeTrip.trackingNumber,
-                    originCity: activeTrip.originLocation,
-                    destCity: activeTrip.destLocation,
+                    originCity: lookupCityCoords(activeTrip.originLocation) ? activeTrip.originLocation : (activeTrip.originCity || activeTrip.originLocation),
+                    destCity: lookupCityCoords(activeTrip.destLocation) ? activeTrip.destLocation : (activeTrip.destCity || activeTrip.destLocation),
+                    shipmentMode: activeTrip.transportMode || activeTrip.shipmentMode,
                     status: activeTrip.legStatus,
+                    vehicleReg: activeTrip.vehicleReg,
                     lat: driverGps?.lat ?? null,
                     lng: driverGps?.lng ?? null,
                     locationSource: driverGps ? 'GPS' : 'ROUTE',
                     locationUpdatedAt: driverGps?.recordedAt || null,
-                    lastLocation: driverGps ? 'This device' : null,
+                    lastLocation: driverGps ? 'This device (Live GPS)' : null,
                   }]}
+                  focusOrigin={lookupCityCoords(activeTrip.originLocation) ? activeTrip.originLocation : (activeTrip.originCity || activeTrip.originLocation)}
+                  focusDest={lookupCityCoords(activeTrip.destLocation) ? activeTrip.destLocation : (activeTrip.destCity || activeTrip.destLocation)}
+                  showRoadRoute={activeTrip.transportMode === 'ROAD' || activeTrip.shipmentMode === 'ROAD' || activeTrip.shipmentMode === 'MULTIMODAL'}
                   height={300}
                   mobileHeight={240}
                   gestureHandling="greedy"

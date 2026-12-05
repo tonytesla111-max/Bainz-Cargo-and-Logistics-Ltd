@@ -12,7 +12,7 @@ import {
   VERIFICATION_STATUSES,
   type UserRole,
 } from '../config.ts';
-import { db, newId } from '../db.ts';
+import { db, generateNextCustomerCode, newId } from '../db.ts';
 import { authenticate, authorize, uploadLimiter, type AuthedRequest } from '../middleware/auth.ts';
 import {
   SUPABASE_BUCKETS,
@@ -58,22 +58,6 @@ const customerSchema = z.object({
   notes: z.string().trim().max(500).optional().nullable(),
 });
 
-function generateNextCustomerCode(): string {
-  const existing = db
-    .prepare("SELECT customerCode FROM customers WHERE customerCode LIKE 'BCL-CUS-%'")
-    .all() as Array<{ customerCode: string }>;
-  let maxSeq = 0;
-  for (const row of existing) {
-    const num = Number(row.customerCode.replace('BCL-CUS-', ''));
-    if (!Number.isNaN(num) && num > maxSeq) maxSeq = num;
-  }
-  const checkStmt = db.prepare('SELECT id FROM customers WHERE customerCode = ?');
-  let seq = maxSeq + 1;
-  while (checkStmt.get(`BCL-CUS-${String(seq).padStart(4, '0')}`)) {
-    seq += 1;
-  }
-  return `BCL-CUS-${String(seq).padStart(4, '0')}`;
-}
 
 router.get('/customers', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE', 'CUSTOMER'), (req: AuthedRequest, res: Response) => {
   const { search } = req.query as { search?: string };
@@ -347,7 +331,9 @@ router.put('/transporters/:id', authenticate, authorize('SUPER_ADMIN', 'MANAGEME
     res.status(422).json({ message: 'Invalid transporter update', errors: parsed.error.flatten() });
     return;
   }
-  const entries = Object.entries(parsed.data).filter(([, v]) => v !== undefined);
+  const entries = Object.entries(parsed.data).filter(
+    ([k, v]) => v !== undefined && !(k === 'isActive' && req.user!.role === 'TRANSPORTER_ADMIN')
+  );
   if (entries.length > 0) {
     const sets = entries.map(([k]) => `${k} = ?`).join(', ');
     db.prepare(`UPDATE transporters SET ${sets}, updatedAt = datetime('now') WHERE id = ?`).run(
@@ -571,6 +557,36 @@ router.post('/clearing-agents', authenticate, authorize('SUPER_ADMIN', 'MANAGEME
   void mirrorRowToSupabase('clearing_agents', createdAgent);
   logAudit({ userId: req.user!.id, action: 'CREATE_CLEARING_AGENT', entity: 'ClearingAgent', entityId: id, ipAddress: getClientIp(req) });
   res.status(201).json(createdAgent);
+});
+
+router.put('/clearing-agents/:id', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'CLEARING_AGENT'), (req: AuthedRequest, res: Response) => {
+  if (req.user!.role === 'CLEARING_AGENT' && req.user!.clearingAgentId !== req.params.id) {
+    res.status(403).json({ message: 'You may only update your own clearing agency profile.' });
+    return;
+  }
+  if (!db.prepare('SELECT id FROM clearing_agents WHERE id = ?').get(req.params.id)) {
+    res.status(404).json({ message: 'Clearing agency not found' });
+    return;
+  }
+  const parsed = clearingAgentSchema.extend({ isActive: z.boolean().optional() }).partial().safeParse(req.body);
+  if (!parsed.success) {
+    res.status(422).json({ message: 'Invalid clearing agency update', errors: parsed.error.flatten() });
+    return;
+  }
+  const entries = Object.entries(parsed.data).filter(
+    ([k, v]) => v !== undefined && !(k === 'isActive' && req.user!.role === 'CLEARING_AGENT')
+  );
+  if (entries.length > 0) {
+    const sets = entries.map(([k]) => `${k} = ?`).join(', ');
+    db.prepare(`UPDATE clearing_agents SET ${sets}, updatedAt = datetime('now') WHERE id = ?`).run(
+      ...entries.map(([k, v]) => (k === 'isActive' ? (v ? 1 : 0) : v === '' ? null : v)),
+      req.params.id
+    );
+  }
+  const updatedAgent = db.prepare('SELECT * FROM clearing_agents WHERE id = ?').get(req.params.id) as Record<string, unknown>;
+  void mirrorRowToSupabase('clearing_agents', updatedAgent);
+  logAudit({ userId: req.user!.id, action: 'UPDATE_CLEARING_AGENT', entity: 'ClearingAgent', entityId: req.params.id, ipAddress: getClientIp(req) });
+  res.json(updatedAgent);
 });
 
 // ── TRANSPORTER-OWNED VEHICLES (Strictly owned by independent transporters) ──
@@ -935,7 +951,8 @@ router.get('/users', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT'), (_req
     .prepare(
       `SELECT u.id, u.name, u.email, u.role, u.phone, u.isActive, u.mustChangePassword,
               u.customerId, u.transporterId, u.driverId, u.clearingAgentId, u.createdAt,
-              c.companyName as customerName, t.businessName as transporterName,
+              c.companyName as customerName, c.customerCode as customerCode,
+              t.businessName as transporterName, t.verificationStatus as transporterVerificationStatus,
               d.name as driverProfileName, ca.companyName as clearingAgentName
        FROM users u
        LEFT JOIN customers c ON c.id = u.customerId
@@ -1019,13 +1036,20 @@ router.post('/users', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT'), asyn
     resolvedTransporterId = drv.transporterId;
   }
 
+  const existingUser = db.prepare('SELECT id FROM users WHERE lower(email) = lower(?)').get(d.email);
+  if (existingUser) {
+    res.status(409).json({ message: 'A user with this email already exists.' });
+    return;
+  }
+
+  const cleanPhone = d.phone?.trim() || null;
   const id = newId();
   const hashed = await hashPassword(d.password);
   const supabaseUserId = await createSupabaseAuthUserIfConfigured({
     email: d.email,
     password: d.password,
     name: d.name,
-    phone: d.phone || null,
+    phone: cleanPhone,
     role: d.role,
   });
   try {
@@ -1033,13 +1057,13 @@ router.post('/users', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT'), asyn
       INSERT INTO users (id, supabaseUserId, name, email, password, role, phone, customerId, transporterId, driverId, clearingAgentId, isActive, mustChangePassword, tokenVersion)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, 0)
     `).run(
-      id, supabaseUserId, d.name, d.email, hashed, d.role, d.phone || null,
+      id, supabaseUserId, d.name, d.email, hashed, d.role, cleanPhone,
       d.customerId || null, resolvedTransporterId, d.driverId || null, d.clearingAgentId || null,
       d.mustChangePassword ? 1 : 0
     );
     void mirrorRowToSupabase('users', db.prepare('SELECT * FROM users WHERE id = ?').get(id) as Record<string, unknown>);
     logAudit({ userId: req.user!.id, action: 'CREATE_USER', entity: 'User', entityId: id, ipAddress: getClientIp(req), metadata: { email: d.email, role: d.role } });
-    res.status(201).json(db.prepare('SELECT id, supabaseUserId, name, email, role, phone, customerId, transporterId, driverId, clearingAgentId, isActive, createdAt FROM users WHERE id = ?').get(id));
+    res.status(201).json(db.prepare('SELECT id, supabaseUserId, name, email, role, phone, customerId, transporterId, driverId, clearingAgentId, isActive, mustChangePassword, createdAt FROM users WHERE id = ?').get(id));
   } catch {
     res.status(409).json({ message: 'A user with this email already exists.' });
   }
@@ -1089,6 +1113,17 @@ router.put('/users/:id', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT'), a
   if (req.params.id === req.user!.id && d.isActive === false) {
     res.status(400).json({ message: 'You cannot deactivate your own active account.' });
     return;
+  }
+  if (target.role === 'SUPER_ADMIN' && ((d.role && d.role !== 'SUPER_ADMIN') || d.isActive === false)) {
+    const remainingAdmins = (
+      db
+        .prepare(`SELECT COUNT(*) as c FROM users WHERE role = 'SUPER_ADMIN' AND isActive = 1 AND id <> ?`)
+        .get(target.id) as { c: number }
+    ).c;
+    if (remainingAdmins === 0) {
+      res.status(400).json({ message: 'At least one active Super Administrator account must remain.' });
+      return;
+    }
   }
 
   const nextRole = d.role ?? target.role;
@@ -1158,7 +1193,7 @@ router.put('/users/:id', authenticate, authorize('SUPER_ADMIN', 'MANAGEMENT'), a
   if (d.name !== undefined) updates.push(['name', d.name]);
   if (d.email !== undefined) updates.push(['email', d.email]);
   if (d.role !== undefined) updates.push(['role', d.role]);
-  if (d.phone !== undefined) updates.push(['phone', d.phone || null]);
+  if (d.phone !== undefined) updates.push(['phone', d.phone?.trim() || null]);
   if (d.isActive !== undefined) updates.push(['isActive', d.isActive ? 1 : 0]);
   if (nextCustomerId !== target.customerId) updates.push(['customerId', nextCustomerId]);
   if (nextTransporterId !== target.transporterId) updates.push(['transporterId', nextTransporterId]);

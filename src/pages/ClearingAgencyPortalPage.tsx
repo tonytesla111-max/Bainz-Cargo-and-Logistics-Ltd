@@ -1,9 +1,23 @@
-import { CheckCircle2, Clock, Download, FileCheck2, FileText, ListChecks, Search, Upload } from 'lucide-react';
+import { CheckCircle2, Clock, Download, FileCheck2, FileText, ListChecks, MapPinned, Search, Upload } from 'lucide-react';
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { PiloTabHero } from '../components/PiloTabHero';
-import type { MapShipmentPoint } from '../components/CorridorMap';
-import { AlertBanner, Button, EmptyState, FormField, getTimeGreeting, Modal, PortalShell, SearchBar, SectionCard, StatusText } from '../components/ui';
+import { Link, useNavigate } from 'react-router-dom';
+import { CorridorMap, type MapShipmentPoint } from '../components/CorridorMap';
+import {
+  ActionBannerCard,
+  AlertBanner,
+  Button,
+  EmptyState,
+  FormField,
+  getGreetingName,
+  getTimeGreeting,
+  KpiMetric,
+  Modal,
+  PortalShell,
+  SearchBar,
+  SectionCard,
+  StatusText,
+  TabBar,
+} from '../components/ui';
 import { WorkspaceSwitcher } from '../components/WorkspaceSwitcher';
 import { useAuth } from '../context/AuthContext';
 import { api, ApiError } from '../lib/api';
@@ -111,7 +125,7 @@ export function ClearingAgencyPortalPage() {
     } finally {
       setLoading(false);
     }
-  }, [refreshAgencyMap]);
+  }, []);
 
   useEffect(() => {
     void loadCases();
@@ -256,50 +270,100 @@ export function ClearingAgencyPortalPage() {
     { id: 'all', label: 'All Cases', icon: ListChecks },
   ] as const;
 
+  const greetingName = getGreetingName(user?.clearingAgentName || user?.name, 'Clearing Agency');
+  const initials =
+    greetingName
+      .split(/\s+/)
+      .slice(0, 2)
+      .map((p) => p[0] || '')
+      .join('')
+      .toUpperCase() || 'CA';
+
   return (
     <>
       <PortalShell
         companyName={branding.companyName}
         logoUrl={branding.logoUrl}
         portalLabel="Clearing Agency"
-        userName={user?.clearingAgentName || user?.name}
+        userName={greetingName}
         items={dockItems}
         activeId={filter}
         onSelect={(id) => setFilter(id as typeof filter)}
         primaryAction={{ label: 'Track', icon: Search, onClick: () => navigate('/track') }}
         workspaceSwitcher={<WorkspaceSwitcher variant="light" />}
       >
-        <PiloTabHero
-          title={`${getTimeGreeting()}, ${user?.clearingAgentName || 'Clearing Agency'}`}
-          subtitle="Declarations & border release"
-          mapPoints={cases.length > 0 || liveMapPoints.length > 0 ? mapPoints : undefined}
-          primaryAction={{
-            title: 'Pending Clearance Queue',
-            subtitle: `${pendingCount} case(s) awaiting declaration or release`,
-            onClick: () => setFilter('pending'),
-          }}
-          leftMetric={{
-            value: pendingCount,
-            label: 'Pending Clearance',
-            subtext: `${holdCount} inspection hold(s)`,
-          }}
-          rightMetric={{
-            value: `${clearedPct}%`,
-            label: 'Cleared Ratio',
-            subtext: `${clearedCount} of ${cases.length} released`,
-            progressPct: clearedPct,
-          }}
-          tabs={[
-            { id: 'pending', label: 'Pending', icon: Clock, badge: pendingCount },
-            { id: 'cleared', label: 'Cleared', icon: CheckCircle2, badge: clearedCount },
-            { id: 'all', label: 'All Cases', icon: ListChecks, badge: cases.length },
-          ]}
-          activeTab={filter}
-          onTabChange={(id) => setFilter(id as typeof filter)}
-        />
+        <div className="space-y-4 sm:space-y-5">
+          <div className="flex items-start justify-between gap-4">
+            <div className="min-w-0">
+              <h1 className="dashboard-greeting overflow-visible py-2 font-display text-3xl sm:text-4xl font-bold text-[#0B1A2E] tracking-[-0.03em] leading-[1.5]">
+                <span className="block pb-1">{getTimeGreeting()},</span>
+                <span className="block break-words pb-1">{greetingName}</span>
+              </h1>
+              <p className="mt-1.5 text-xs font-medium text-slate-500">Declarations &amp; border release</p>
+            </div>
+            <Link
+              to="/profile"
+              title="View Clearing Agency Account"
+              aria-label="View Clearing Agency Account"
+              className="w-10 h-10 rounded-full bg-[#FF6B00] hover:bg-[#E65F00] text-[#0B1A2E] font-display font-bold text-xs flex items-center justify-center shrink-0 mt-1 transition-colors"
+            >
+              {initials}
+            </Link>
+          </div>
 
-        <AlertBanner type="error" message={error} onClose={() => setError(null)} />
-        <AlertBanner type="success" message={success} onClose={() => setSuccess(null)} />
+          <ActionBannerCard
+            title="Pending Clearance Queue"
+            subtitle={`${pendingCount} case(s) awaiting declaration or release`}
+            onClick={() => setFilter('pending')}
+            icon={Clock}
+          />
+
+          <div className="grid grid-cols-2 gap-3">
+            <KpiMetric
+              label="Pending Clearance"
+              value={pendingCount}
+              subtext={`${holdCount} inspection hold(s)`}
+              icon={Clock}
+              surface="dark"
+            />
+            <KpiMetric
+              label="Cleared Ratio"
+              value={`${clearedPct}%`}
+              subtext={`${clearedCount} of ${cases.length} released`}
+              icon={CheckCircle2}
+              tone="success"
+              surface="soft"
+            />
+          </div>
+
+          {(cases.length > 0 || liveMapPoints.length > 0) && (
+            <SectionCard
+              title="Assigned Customs Corridors"
+              subtitle="Live clearance corridors and last recorded positions for assigned shipments"
+              icon={MapPinned}
+            >
+              <CorridorMap
+                points={mapPoints}
+                height={280}
+                mobileHeight={210}
+                gestureHandling="greedy"
+                onSelectPoint={(p) => navigate(`/shipments/${p.id}`)}
+              />
+            </SectionCard>
+          )}
+
+          <TabBar
+            activeId={filter}
+            onChange={setFilter}
+            tabs={[
+              { id: 'pending', label: 'Pending', icon: Clock, count: pendingCount },
+              { id: 'cleared', label: 'Cleared', icon: CheckCircle2, count: clearedCount },
+              { id: 'all', label: 'All Cases', icon: ListChecks, count: cases.length },
+            ]}
+          />
+
+          <AlertBanner type="error" message={error} onClose={() => setError(null)} />
+          <AlertBanner type="success" message={success} onClose={() => setSuccess(null)} />
 
         <SectionCard
           title="Assigned Customs Cases"
@@ -310,7 +374,7 @@ export function ClearingAgencyPortalPage() {
               placeholder="Search ref or tracking..."
               ariaLabel="Search customs cases by reference or tracking number"
               size="sm"
-              className="w-[min(86vw,320px)] sm:w-72"
+              className="w-full sm:w-72"
             />
           }
           noPadding
@@ -385,7 +449,7 @@ export function ClearingAgencyPortalPage() {
                               }`}
                             />
                             <p
-                              className={`text-[11px] font-medium truncate ${
+                              className={`text-[11px] font-medium leading-snug break-words ${
                                 holdHere
                                   ? 'text-red-700'
                                   : done
@@ -429,6 +493,7 @@ export function ClearingAgencyPortalPage() {
             </div>
           )}
         </SectionCard>
+        </div>
       </PortalShell>
 
       {/* Update Clearance Details Modal */}
@@ -502,7 +567,7 @@ export function ClearingAgencyPortalPage() {
                   {caseDocs.map((d) => (
                     <div key={d.id} className="p-3 flex flex-wrap items-center justify-between gap-3 text-xs">
                       <div className="min-w-0">
-                        <p className="font-semibold text-slate-900 truncate">{d.title}</p>
+                        <p className="font-semibold text-slate-900 break-words">{d.title}</p>
                         <p className="text-slate-500">
                           {DOCUMENT_TYPE_LABELS[d.docType] || d.docType}
                           {d.referenceNo ? ` · Ref ${d.referenceNo}` : ''}

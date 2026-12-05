@@ -16,9 +16,9 @@ import {
   Truck,
   Upload,
 } from 'lucide-react';
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { CorridorMap } from '../components/CorridorMap';
+import { CorridorMap, type MapTrailPoint } from '../components/CorridorMap';
 import { SignaturePad } from '../components/SignaturePad';
 import {
   AlertBanner,
@@ -33,7 +33,7 @@ import {
   TabBar,
 } from '../components/ui';
 import { useAuth } from '../context/AuthContext';
-import { api, ApiError, openAuthenticatedFile } from '../lib/api';
+import { api, ApiError, getRealtimeSocket, openAuthenticatedFile } from '../lib/api';
 import {
   CURRENCIES,
   CUSTOMS_STATUS_META,
@@ -385,6 +385,48 @@ export function ShipmentDetailPage() {
   }, [detail?.shipment.status, loadDetail]);
 
   useEffect(() => {
+    if (!id) return;
+    const socket = getRealtimeSocket();
+    if (!socket) return;
+    socket.emit('join_shipment', id);
+    const onLiveUpdate = (payload?: { shipmentId?: string }) => {
+      if (!payload?.shipmentId || payload.shipmentId === id) {
+        void loadDetail(true);
+      }
+    };
+    socket.on('shipment_updated', onLiveUpdate);
+    socket.on('gps_update', onLiveUpdate);
+    socket.on('gps_stopped', onLiveUpdate);
+    return () => {
+      socket.off('shipment_updated', onLiveUpdate);
+      socket.off('gps_update', onLiveUpdate);
+      socket.off('gps_stopped', onLiveUpdate);
+    };
+  }, [id, loadDetail]);
+
+  const mapTrail = useMemo<MapTrailPoint[]>(() => {
+    if (!detail) return [];
+    const verifiedGps = (detail.gpsLocations || []).filter((g) => g.consentVerified);
+    if (verifiedGps.length > 1) {
+      return [...verifiedGps].reverse().map((g, i, arr) => ({
+        lat: Number(g.latitude),
+        lng: Number(g.longitude),
+        label: i === arr.length - 1 ? 'Latest driver GPS fix' : 'GPS breadcrumb',
+        time: formatDateTime(g.recordedAt),
+      }));
+    }
+    return [...detail.trackingEvents]
+      .reverse()
+      .filter((ev) => ev.latitude != null && ev.longitude != null)
+      .map((ev) => ({
+        lat: Number(ev.latitude),
+        lng: Number(ev.longitude),
+        label: ev.location,
+        time: formatDateTime(ev.recordedAt),
+      }));
+  }, [detail]);
+
+  useEffect(() => {
     if (!canEditOps) return;
     Promise.all([
       api.get<{ data: TransporterOpt[] }>('/transporters?verificationStatus=VERIFIED'),
@@ -731,6 +773,7 @@ export function ShipmentDetailPage() {
                 trackingNumber: shp.trackingNumber,
                 originCity: shp.originCity,
                 destCity: shp.destCity,
+                shipmentMode: shp.shipmentMode,
                 status: shp.status,
                 vehicleReg: shp.vehicleReg,
                 lat: detail.gpsLocations?.[0]?.consentVerified ? detail.gpsLocations[0].latitude : detail.trackingEvents.find((ev) => ev.latitude != null && ev.longitude != null)?.latitude ?? null,
@@ -742,8 +785,11 @@ export function ShipmentDetailPage() {
             ]}
             focusOrigin={shp.originCity}
             focusDest={shp.destCity}
-            height={220}
-            mobileHeight={180}
+            trail={mapTrail}
+            showRoadRoute={shp.shipmentMode === 'ROAD' || shp.shipmentMode === 'MULTIMODAL'}
+            height={260}
+            mobileHeight={200}
+            gestureHandling="greedy"
           />
 
           <SectionCard noPadding>
@@ -1227,9 +1273,9 @@ export function ShipmentDetailPage() {
                     {detail.documents.map((doc) => (
                       <div key={doc.id} className="py-3 first:pt-0 last:pb-0 flex flex-wrap items-center justify-between gap-3">
                         <div className="min-w-0">
-                          <div className="flex items-center gap-2">
-                            <FileText size={15} className="text-[#0B1A2E] shrink-0" />
-                            <p className="text-xs font-semibold text-[#0B1A2E] truncate">{doc.title}</p>
+                          <div className="flex items-start gap-2">
+                            <FileText size={15} className="text-[#0B1A2E] shrink-0 mt-0.5" />
+                            <p className="text-xs font-semibold text-[#0B1A2E] break-words">{doc.title}</p>
                           </div>
                           <p className="text-[11px] text-slate-500 mt-0.5">
                             {DOCUMENT_TYPE_LABELS[doc.docType] || doc.docType}

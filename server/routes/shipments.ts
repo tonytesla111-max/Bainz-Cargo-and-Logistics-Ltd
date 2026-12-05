@@ -102,7 +102,7 @@ router.get('/public/track/:trackingNumber', publicTrackLimiter, (req: Request, r
 
   const timeline = db
     .prepare(
-      `SELECT id, previousStatus, status, location, city, country, isIncident, notes, recordedAt
+      `SELECT id, previousStatus, status, location, city, country, latitude, longitude, isIncident, notes, recordedAt
        FROM tracking_events
        WHERE shipmentId = ? AND isPublic = 1
        ORDER BY recordedAt DESC`
@@ -160,7 +160,7 @@ router.get('/shipments/role-map', authenticate, authorize('SUPER_ADMIN', 'MANAGE
     params.push(req.user!.clearingAgentId || '');
   }
   const rows = db.prepare(`
-    SELECT s.id, s.trackingNumber, s.originCity, s.destCity, s.status, s.vehicleReg,
+    SELECT s.id, s.trackingNumber, s.originCity, s.destCity, s.shipmentMode, s.status, s.vehicleReg,
       COALESCE((SELECT gl.latitude FROM gps_locations gl WHERE gl.shipmentId = s.id AND gl.consentVerified = 1 AND EXISTS (SELECT 1 FROM shipment_legs sl WHERE sl.id = gl.shipmentLegId AND sl.gpsSharingConsent = 1 AND sl.status IN ('ASSIGNED','COLLECTED','IN_TRANSIT','DELAYED')) ORDER BY gl.recordedAt DESC LIMIT 1),
                (SELECT te.latitude FROM tracking_events te WHERE te.shipmentId = s.id AND te.isPublic = 1 AND te.latitude IS NOT NULL AND te.longitude IS NOT NULL ORDER BY te.recordedAt DESC LIMIT 1)) as lat,
       COALESCE((SELECT gl.longitude FROM gps_locations gl WHERE gl.shipmentId = s.id AND gl.consentVerified = 1 AND EXISTS (SELECT 1 FROM shipment_legs sl WHERE sl.id = gl.shipmentLegId AND sl.gpsSharingConsent = 1 AND sl.status IN ('ASSIGNED','COLLECTED','IN_TRANSIT','DELAYED')) ORDER BY gl.recordedAt DESC LIMIT 1),
@@ -189,10 +189,14 @@ router.get('/driver/my-trips', authenticate, authorize('DRIVER', 'SUPER_ADMIN', 
       `SELECT l.id as legId, l.shipmentId, l.legSequence, l.transportMode, l.originLocation, l.originCountry,
               l.destLocation, l.destCountry, l.plannedDeparture, l.actualDeparture, l.estimatedArrival,
               l.actualArrival, l.status as legStatus, l.gpsSharingConsent, l.instructions, l.requiredDocuments,
-              s.trackingNumber, s.shipmentNumber, s.cargoDescription, s.weightKg, s.weightUnit, s.packageCount,
+              s.trackingNumber, s.shipmentNumber, s.shipmentMode, s.originCity, s.destCity,
+              s.cargoDescription, s.weightKg, s.weightUnit, s.packageCount,
               s.deliveryAddress, s.consigneeName, s.consigneePhone, s.borderPost, s.status as shipmentStatus,
               v.registrationNo as vehicleReg, v.type as vehicleType,
               t.businessName as transporterName,
+              (SELECT gl.latitude FROM gps_locations gl WHERE gl.shipmentLegId = l.id AND gl.consentVerified = 1 AND l.gpsSharingConsent = 1 ORDER BY gl.recordedAt DESC LIMIT 1) as latestLat,
+              (SELECT gl.longitude FROM gps_locations gl WHERE gl.shipmentLegId = l.id AND gl.consentVerified = 1 AND l.gpsSharingConsent = 1 ORDER BY gl.recordedAt DESC LIMIT 1) as latestLng,
+              (SELECT gl.recordedAt FROM gps_locations gl WHERE gl.shipmentLegId = l.id AND gl.consentVerified = 1 AND l.gpsSharingConsent = 1 ORDER BY gl.recordedAt DESC LIMIT 1) as latestGpsAt,
               (SELECT COUNT(*) FROM delivery_confirmations dc WHERE dc.shipmentLegId = l.id) as hasDeliveryConfirmation
        FROM shipment_legs l
        JOIN shipments s ON s.id = l.shipmentId

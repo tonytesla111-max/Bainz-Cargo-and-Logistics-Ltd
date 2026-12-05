@@ -57,6 +57,23 @@ export function newId(): string {
   return crypto.randomUUID();
 }
 
+export function generateNextCustomerCode(): string {
+  const existing = db
+    .prepare("SELECT customerCode FROM customers WHERE customerCode LIKE 'BCL-CUS-%'")
+    .all() as Array<{ customerCode: string }>;
+  let maxSeq = 0;
+  for (const row of existing) {
+    const num = Number(row.customerCode.replace('BCL-CUS-', ''));
+    if (!Number.isNaN(num) && num > maxSeq) maxSeq = num;
+  }
+  const checkStmt = db.prepare('SELECT id FROM customers WHERE customerCode = ?');
+  let seq = maxSeq + 1;
+  while (checkStmt.get(`BCL-CUS-${String(seq).padStart(4, '0')}`)) {
+    seq += 1;
+  }
+  return `BCL-CUS-${String(seq).padStart(4, '0')}`;
+}
+
 export function initializeDatabase(): void {
   db.exec(`
     CREATE TABLE IF NOT EXISTS schema_meta (

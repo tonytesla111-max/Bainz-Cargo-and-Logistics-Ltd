@@ -1,8 +1,22 @@
-import { CheckCircle2, Download, FileText, Plus, Receipt, ShieldCheck, Truck, Upload, Users } from 'lucide-react';
+import { CheckCircle2, Download, FileText, MapPinned, Plus, Receipt, ShieldCheck, Truck, Upload, Users } from 'lucide-react';
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { PiloTabHero } from '../components/PiloTabHero';
-import type { MapShipmentPoint } from '../components/CorridorMap';
-import { AlertBanner, Button, EmptyState, FormField, getTimeGreeting, Modal, PortalShell, SectionCard, StatusText } from '../components/ui';
+import { Link, useNavigate } from 'react-router-dom';
+import { CorridorMap, type MapShipmentPoint } from '../components/CorridorMap';
+import {
+  ActionBannerCard,
+  AlertBanner,
+  Button,
+  EmptyState,
+  FormField,
+  getGreetingName,
+  getTimeGreeting,
+  KpiMetric,
+  Modal,
+  PortalShell,
+  SectionCard,
+  StatusText,
+  TabBar,
+} from '../components/ui';
 import { WorkspaceSwitcher } from '../components/WorkspaceSwitcher';
 import { useAuth } from '../context/AuthContext';
 import { api, ApiError } from '../lib/api';
@@ -85,6 +99,7 @@ interface ComplianceDoc {
 
 export function TransporterPortalPage() {
   const { user, branding } = useAuth();
+  const navigate = useNavigate();
 
   const [tab, setTab] = useState<'rfqs' | 'assignments' | 'resources' | 'billing'>('rfqs');
   const [rfqs, setRfqs] = useState<PartnerRfq[]>([]);
@@ -238,10 +253,11 @@ export function TransporterPortalPage() {
     e.preventDefault();
     setError(null);
     try {
+      const cap = Number(vCap);
       await api.post('/vehicles', {
-        registrationNo: vReg,
+        registrationNo: vReg.trim().toUpperCase(),
         type: vType,
-        capacityTonnes: Number(vCap) || null,
+        capacityTonnes: Number.isFinite(cap) && cap > 0 ? cap : 30,
         insuranceExpiry: vIns || null,
       });
       setVehModal(false);
@@ -337,13 +353,22 @@ export function TransporterPortalPage() {
     { id: 'billing', label: 'Invoices', icon: Receipt },
   ] as const;
 
+  const greetingName = getGreetingName(user?.transporterName || user?.name, 'Transport Partner');
+  const initials =
+    greetingName
+      .split(/\s+/)
+      .slice(0, 2)
+      .map((p) => p[0] || '')
+      .join('')
+      .toUpperCase() || 'TP';
+
   return (
     <>
       <PortalShell
         companyName={branding.companyName}
         logoUrl={branding.logoUrl}
         portalLabel="Transporter Portal"
-        userName={user?.transporterName || user?.name}
+        userName={greetingName}
         items={dockItems}
         activeId={tab}
         onSelect={(id) => setTab(id as typeof tab)}
@@ -354,48 +379,92 @@ export function TransporterPortalPage() {
         }
         workspaceSwitcher={<WorkspaceSwitcher variant="light" />}
       >
-        <PiloTabHero
-          title={`${getTimeGreeting()}, ${user?.transporterName || user?.name}`}
-          subtitle={
-            isVerified
-              ? `Verified partner · ${complianceDocs.length} doc(s)`
-              : 'Upload GIT Insurance & Tax Clearance'
-          }
-          mapPoints={assignments.length > 0 || liveMapPoints.length > 0 ? mapPoints : undefined}
-          focusCta={{
-            label: 'Compliance Doc',
-            onClick: () => setDocModal(true),
-          }}
-          primaryAction={{
-            title: isVerified ? 'Quote open RFQs' : 'Complete verification',
-            subtitle: isVerified
-              ? `${rfqsNeedingQuote} invited lane(s) awaiting bid`
-              : 'Submit GIT insurance & tax docs',
-            onClick: () => (isVerified ? setTab('rfqs') : setDocModal(true)),
-          }}
-          leftMetric={{
-            value: rfqsNeedingQuote,
-            label: 'Open RFQs',
-            subtext: `${rfqs.length} invited · ${tripsNeedingDispatch} to dispatch`,
-          }}
-          rightMetric={{
-            value: `${dispatchedPct}%`,
-            label: 'Dispatch Readiness',
-            subtext: `${vehicles.length} trucks · ${drivers.length} drivers`,
-            progressPct: dispatchedPct,
-          }}
-          tabs={[
-            { id: 'rfqs', label: 'RFQs', icon: FileText, badge: rfqs.length },
-            { id: 'assignments', label: 'Trips', icon: Truck, badge: assignments.length },
-            { id: 'resources', label: 'Fleet & Docs', icon: Users, badge: vehicles.length + drivers.length },
-            { id: 'billing', label: 'Invoices', icon: Receipt, badge: invoices.length },
-          ]}
-          activeTab={tab}
-          onTabChange={(id) => setTab(id as typeof tab)}
-        />
+        <div className="space-y-4 sm:space-y-5">
+          <div className="flex items-start justify-between gap-4">
+            <div className="min-w-0">
+              <h1 className="dashboard-greeting overflow-visible py-2 font-display text-3xl sm:text-4xl font-bold text-[#0B1A2E] tracking-[-0.03em] leading-[1.5]">
+                <span className="block pb-1">{getTimeGreeting()},</span>
+                <span className="block break-words pb-1">{greetingName}</span>
+              </h1>
+              <p className="mt-1.5 text-xs font-medium text-slate-500">
+                {isVerified
+                  ? `Verified partner · ${complianceDocs.length} compliance doc(s)`
+                  : 'Upload Goods-in-Transit Insurance & Tax Clearance to unlock bidding'}
+              </p>
+            </div>
+            <div className="flex items-center gap-2 shrink-0 pt-1">
+              <Button variant="secondary" size="sm" onClick={() => setDocModal(true)}>
+                <Upload size={13} /> Compliance Doc
+              </Button>
+              <Link
+                to="/profile"
+                title="View Transporter Account"
+                aria-label="View Transporter Account"
+                className="w-10 h-10 rounded-full bg-[#FF6B00] hover:bg-[#E65F00] text-[#0B1A2E] font-display font-bold text-xs flex items-center justify-center shrink-0 transition-colors"
+              >
+                {initials}
+              </Link>
+            </div>
+          </div>
 
-        <AlertBanner type="error" message={error} onClose={() => setError(null)} />
-        <AlertBanner type="success" message={success} onClose={() => setSuccess(null)} />
+          <ActionBannerCard
+            title={isVerified ? 'Quote Open RFQs' : 'Complete Verification'}
+            subtitle={
+              isVerified
+                ? `${rfqsNeedingQuote} invited lane(s) awaiting bid`
+                : 'Submit GIT insurance & tax docs'
+            }
+            onClick={() => (isVerified ? setTab('rfqs') : setDocModal(true))}
+            icon={isVerified ? FileText : ShieldCheck}
+          />
+
+          <div className="grid grid-cols-2 gap-3">
+            <KpiMetric
+              label="Open RFQs"
+              value={rfqsNeedingQuote}
+              subtext={`${rfqs.length} invited · ${tripsNeedingDispatch} to dispatch`}
+              icon={FileText}
+              surface="dark"
+            />
+            <KpiMetric
+              label="Dispatch Readiness"
+              value={`${dispatchedPct}%`}
+              subtext={`${vehicles.length} trucks · ${drivers.length} drivers`}
+              icon={Truck}
+              tone="success"
+              surface="soft"
+            />
+          </div>
+
+          {(assignments.length > 0 || liveMapPoints.length > 0) && (
+            <SectionCard
+              title="Assigned Transport Corridors"
+              subtitle="Live GPS and checkpoint overview for your assigned shipments"
+              icon={MapPinned}
+            >
+              <CorridorMap
+                points={mapPoints}
+                height={280}
+                mobileHeight={210}
+                gestureHandling="greedy"
+                onSelectPoint={(p) => navigate(`/shipments/${p.id}`)}
+              />
+            </SectionCard>
+          )}
+
+          <TabBar
+            activeId={tab}
+            onChange={setTab}
+            tabs={[
+              { id: 'rfqs', label: 'RFQs', icon: FileText, count: rfqs.length },
+              { id: 'assignments', label: 'Trips', icon: Truck, count: assignments.length },
+              { id: 'resources', label: 'Fleet & Docs', icon: Users, count: vehicles.length + drivers.length },
+              { id: 'billing', label: 'Invoices', icon: Receipt, count: invoices.length },
+            ]}
+          />
+
+          <AlertBanner type="error" message={error} onClose={() => setError(null)} />
+          <AlertBanner type="success" message={success} onClose={() => setSuccess(null)} />
 
         {tab === 'rfqs' && (
           <SectionCard title="Transport RFQs Invited to Your Company" noPadding>
@@ -510,7 +579,7 @@ export function TransporterPortalPage() {
                 ) : (
                   <div className="divide-y divide-slate-100 text-xs">
                     {vehicles.map((v) => (
-                      <div key={v.id} className="p-4 flex justify-between">
+                      <div key={v.id} className="p-4 flex flex-wrap items-center justify-between gap-2">
                         <span className="font-mono font-semibold text-[#0B1A2E]">
                           {v.registrationNo} ({v.type})
                         </span>
@@ -535,7 +604,7 @@ export function TransporterPortalPage() {
                 ) : (
                   <div className="divide-y divide-slate-100 text-xs">
                     {drivers.map((d) => (
-                      <div key={d.id} className="p-4 flex justify-between">
+                      <div key={d.id} className="p-4 flex flex-wrap items-center justify-between gap-2">
                         <span className="font-semibold text-[#0B1A2E]">{d.name}</span>
                         <span className="font-mono text-slate-500">
                           {d.licenseNo} · {d.phone}
@@ -571,9 +640,9 @@ export function TransporterPortalPage() {
                     return (
                       <div key={doc.id} className="p-4 flex flex-wrap items-center justify-between gap-3">
                         <div className="min-w-0">
-                          <span className="flex items-center gap-2 font-medium text-[#0B1A2E]">
-                            <FileText size={14} className="text-[#0B1A2E] shrink-0" />
-                            <span className="truncate">
+                          <span className="flex items-start gap-2 font-medium text-[#0B1A2E]">
+                            <FileText size={14} className="text-[#0B1A2E] shrink-0 mt-0.5" />
+                            <span className="break-words">
                               {doc.title} · {TRANSPORTER_DOC_LABELS[doc.docType] || doc.docType}
                             </span>
                           </span>
@@ -665,6 +734,7 @@ export function TransporterPortalPage() {
             )}
           </SectionCard>
         )}
+        </div>
       </PortalShell>
 
       {/* Modals */}
@@ -757,8 +827,8 @@ export function TransporterPortalPage() {
                 ))}
               </select>
             </FormField>
-            <FormField label="Capacity (t)">
-              <input type="number" className="bcl-input font-mono" value={vCap} onChange={(e) => setVCap(e.target.value)} />
+            <FormField label="Capacity (t)" required>
+              <input type="number" min="0.1" step="0.1" className="bcl-input font-mono" value={vCap} onChange={(e) => setVCap(e.target.value)} required />
             </FormField>
           </div>
           <FormField label="Insurance Expiry">

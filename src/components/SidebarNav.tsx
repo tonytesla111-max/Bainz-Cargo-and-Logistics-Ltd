@@ -257,7 +257,7 @@ export function SidebarNav({ open, onClose }: { open: boolean; onClose: () => vo
 
       <aside className="relative z-10 w-[280px] max-w-[85vw] h-full bg-[#0B1A2E] text-white border-r border-white/10 shadow-2xl flex flex-col">
         <div className="h-14 px-4 flex items-center justify-between gap-2 border-b border-white/10 shrink-0">
-          <NavLink to="/" className="flex items-center gap-2.5 min-w-0">
+          <NavLink to="/operations" className="flex items-center gap-2.5 min-w-0">
             <BrandMark logoUrl={branding.logoUrl} companyName={branding.companyName} size="sm" />
             <span className="font-display font-bold text-sm text-white truncate">{branding.companyName}</span>
           </NavLink>

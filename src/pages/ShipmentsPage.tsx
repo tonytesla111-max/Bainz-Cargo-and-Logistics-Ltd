@@ -426,7 +426,7 @@ export function ShipmentsPage() {
               size="sm"
               className="flex-1"
             />
-            <div className="grid grid-cols-3 gap-2 lg:w-[420px] shrink-0">
+            <div className="grid grid-cols-1 min-[420px]:grid-cols-3 gap-2 lg:w-[420px] shrink-0">
               <select
                 aria-label="Filter by shipment status"
                 className="bcl-input h-9 py-1 px-3.5 rounded-full text-xs"
@@ -526,9 +526,9 @@ export function ShipmentsPage() {
                             </div>
                           </div>
                         </td>
-                        <td className="px-4 py-2.5 max-w-[260px]">
-                          <p className="font-semibold text-slate-900 truncate">{s.customerName}</p>
-                          <p className="text-slate-500 truncate">{s.cargoDescription}</p>
+                        <td className="px-4 py-2.5 min-w-[180px]">
+                          <p className="font-semibold text-slate-900 break-words">{s.customerName}</p>
+                          <p className="text-slate-500 break-words mt-0.5">{s.cargoDescription || '—'}</p>
                         </td>
                         <td className="px-4 py-2.5">
                           <p className="font-medium text-slate-800">
@@ -558,6 +558,7 @@ export function ShipmentsPage() {
             <div className="md:hidden divide-y divide-slate-100">
               {shipments.map((s) => {
                 const st = SHIPMENT_STATUS_META[s.status] || { label: s.status, tone: 'neutral' as const };
+                const totalCharge = Number(s.agreedCustomerRevenue || 0) + Number(s.additionalCharges || 0);
                 return (
                   <Link
                     key={s.id}
@@ -568,14 +569,24 @@ export function ShipmentsPage() {
                       {s.shipmentMode === 'ROAD' ? <Truck size={14} /> : <Package size={14} />}
                     </span>
                     <div className="flex-1 min-w-0 space-y-1">
-                      <div className="flex items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="font-mono text-xs font-bold text-[#0B1A2E]">{s.trackingNumber}</span>
                         <StatusText label={st.label} tone={st.tone} />
                       </div>
-                      <p className="text-xs font-semibold text-slate-900 truncate">{s.customerName}</p>
-                      <p className="text-xs text-slate-500">
-                        {s.originCity} → {s.destCity} · {s.shipmentMode}
-                      </p>
+                      <p className="text-xs font-semibold text-slate-900 break-words">{s.customerName}</p>
+                      {s.cargoDescription && (
+                        <p className="text-xs text-slate-600 break-words">{s.cargoDescription}</p>
+                      )}
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 pt-0.5">
+                        <span>
+                          {s.originCity} → {s.destCity} · {s.shipmentMode}
+                        </span>
+                        {s.agreedCustomerRevenue !== null && (
+                          <span className="font-mono font-semibold text-[#0B1A2E]">
+                            {formatMoney(totalCharge, s.currency || 'UGX')}
+                          </span>
+                        )}
+                      </div>
                     </div>
                   </Link>
                 );
@@ -610,11 +621,11 @@ export function ShipmentsPage() {
                     to={`/shipments/${row.id}`}
                     className="px-4 py-3 flex flex-wrap items-center justify-between gap-3 hover:bg-[#F3F6FA]/60 transition-colors"
                   >
-                    <div className="flex items-center gap-2.5 text-xs min-w-0">
-                      <span className="w-7 h-7 rounded-full bg-[#E6ECF4] text-[#0B1A2E] flex items-center justify-center shrink-0">
+                    <div className="flex items-start gap-2.5 text-xs min-w-0 flex-1">
+                      <span className="w-7 h-7 rounded-full bg-[#E6ECF4] text-[#0B1A2E] flex items-center justify-center shrink-0 mt-0.5">
                         <Truck size={13} />
                       </span>
-                      <div className="min-w-0 truncate">
+                      <div className="min-w-0 break-words">
                         <span className="font-mono font-semibold text-[#0B1A2E]">{row.trackingNumber}</span>
                         <span className="text-slate-500"> · {row.customerName} · {row.originCity} → {row.destCity}</span>
                       </div>
@@ -659,11 +670,11 @@ export function ShipmentsPage() {
                     to={`/shipments/${ev.shipmentId}`}
                     className="px-4 py-3 flex flex-wrap items-center justify-between gap-3 hover:bg-[#F3F6FA]/60 transition-colors text-xs"
                   >
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <span className="w-7 h-7 rounded-full bg-[#E6ECF4] text-[#0B1A2E] flex items-center justify-center shrink-0">
+                    <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                      <span className="w-7 h-7 rounded-full bg-[#E6ECF4] text-[#0B1A2E] flex items-center justify-center shrink-0 mt-0.5">
                         <Activity size={13} />
                       </span>
-                      <div className="min-w-0 truncate">
+                      <div className="min-w-0 break-words">
                         <span className="font-mono font-semibold text-[#0B1A2E]">{ev.trackingNumber}</span>
                         <span className="text-slate-700"> · {prevLabel ? `${prevLabel} → ${nextLabel}` : nextLabel}</span>
                         <span className="text-slate-500"> · {ev.location}</span>

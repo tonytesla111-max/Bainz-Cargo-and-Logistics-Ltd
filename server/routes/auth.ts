@@ -12,7 +12,7 @@ import {
   verifySupabaseJwt,
 } from '../supabase.ts';
 import { config, type UserRole } from '../config.ts';
-import { db, newId } from '../db.ts';
+import { db, generateNextCustomerCode, newId } from '../db.ts';
 import { authenticate, authLimiter, authorize, type AuthedRequest } from '../middleware/auth.ts';
 import { dispatchNotification } from '../utils/notifications.ts';
 import {
@@ -59,8 +59,13 @@ const loginSchema = z.object({
 });
 
 const changePasswordSchema = z.object({
-  currentPassword: z.string().min(1),
+  currentPassword: z.string().optional().default(''),
   newPassword: z.string().min(10).max(128),
+});
+
+const updateProfileSchema = z.object({
+  name: z.string().trim().min(2).max(100),
+  phone: z.string().trim().max(30).optional().nullable(),
 });
 
 function setAuthCookie(res: Response, token: string): void {
@@ -73,45 +78,126 @@ function setAuthCookie(res: Response, token: string): void {
   });
 }
 
-function queryUserProfile(userId: string) {
+interface QueriedUserProfile {
+  id: string;
+  supabaseUserId: string | null;
+  name: string;
+  email: string;
+  password: string;
+  role: UserRole;
+  phone: string | null;
+  avatarUrl: string | null;
+  isActive: number;
+  tokenVersion: number;
+  mustChangePassword: number;
+  createdAt: string;
+  customerId: string | null;
+  transporterId: string | null;
+  driverId: string | null;
+  clearingAgentId: string | null;
+  customerName: string | null;
+  customerCode: string | null;
+  customerPhone: string | null;
+  customerEmail: string | null;
+  customerCity: string | null;
+  customerCountry: string | null;
+  customerAddress: string | null;
+  customerBillingCurrency: string | null;
+  transporterName: string | null;
+  transporterPhone: string | null;
+  transporterEmail: string | null;
+  transporterCountry: string | null;
+  transporterOperatingRegions: string | null;
+  transporterAvailableRoutes: string | null;
+  transporterVerificationStatus: string | null;
+  clearingAgentName: string | null;
+  clearingAgentPhone: string | null;
+  clearingAgentEmail: string | null;
+  clearingAgentCountry: string | null;
+  clearingAgentBorderPosts: string | null;
+  clearingAgentLicenceNumber: string | null;
+  driverProfileName: string | null;
+  driverPhone: string | null;
+  driverLicenseNo: string | null;
+  driverLicenseExpiry: string | null;
+  driverStatus: string | null;
+  driverVehicleReg: string | null;
+}
+
+function queryUserProfile(userId: string): QueriedUserProfile | undefined {
   return db
     .prepare(
-      `SELECT u.id, u.supabaseUserId, u.name, u.email, u.role, u.phone, u.avatarUrl, u.isActive, u.tokenVersion, u.mustChangePassword,
+      `SELECT u.id, u.supabaseUserId, u.name, u.email, u.password, u.role, u.phone, u.avatarUrl,
+              u.isActive, u.tokenVersion, u.mustChangePassword, u.createdAt,
               u.customerId, u.transporterId, u.driverId, u.clearingAgentId,
-              c.companyName as customerName,
-              t.businessName as transporterName, t.verificationStatus as transporterVerificationStatus,
-              ca.companyName as clearingAgentName,
-              d.name as driverProfileName
+              c.companyName as customerName, c.customerCode as customerCode, c.phone as customerPhone,
+              c.email as customerEmail, c.city as customerCity, c.country as customerCountry,
+              c.address as customerAddress, c.billingCurrency as customerBillingCurrency,
+              t.businessName as transporterName, t.phone as transporterPhone, t.email as transporterEmail,
+              t.country as transporterCountry, t.operatingRegions as transporterOperatingRegions,
+              t.availableRoutes as transporterAvailableRoutes, t.verificationStatus as transporterVerificationStatus,
+              ca.companyName as clearingAgentName, ca.phone as clearingAgentPhone, ca.email as clearingAgentEmail,
+              ca.country as clearingAgentCountry, ca.borderPosts as clearingAgentBorderPosts,
+              ca.licenceNumber as clearingAgentLicenceNumber,
+              d.name as driverProfileName, d.phone as driverPhone, d.licenseNo as driverLicenseNo,
+              d.licenseExpiry as driverLicenseExpiry, d.status as driverStatus,
+              v.registrationNo as driverVehicleReg
        FROM users u
        LEFT JOIN customers c ON c.id = u.customerId
        LEFT JOIN transporters t ON t.id = u.transporterId
        LEFT JOIN clearing_agents ca ON ca.id = u.clearingAgentId
        LEFT JOIN drivers d ON d.id = u.driverId
+       LEFT JOIN vehicles v ON v.id = d.vehicleId
        WHERE u.id = ?`
     )
-    .get(userId) as
-    | {
-        id: string;
-        supabaseUserId: string | null;
-        name: string;
-        email: string;
-        role: UserRole;
-        phone: string | null;
-        avatarUrl: string | null;
-        isActive: number;
-        tokenVersion: number;
-        mustChangePassword: number;
-        customerId: string | null;
-        transporterId: string | null;
-        driverId: string | null;
-        clearingAgentId: string | null;
-        customerName: string | null;
-        transporterName: string | null;
-        transporterVerificationStatus: string | null;
-        clearingAgentName: string | null;
-        driverProfileName: string | null;
-      }
-    | undefined;
+    .get(userId) as QueriedUserProfile | undefined;
+}
+
+function toPublicUserPayload(user: QueriedUserProfile) {
+  return {
+    id: user.id,
+    supabaseUserId: user.supabaseUserId,
+    name: user.name,
+    email: user.email,
+    role: user.role,
+    phone: user.phone,
+    avatarUrl: user.avatarUrl,
+    isActive: Boolean(user.isActive),
+    hasLocalPassword: Boolean(user.password && !user.password.startsWith('!')),
+    mustChangePassword: Boolean(user.mustChangePassword),
+    createdAt: user.createdAt,
+    customerId: user.customerId,
+    customerName: user.customerName,
+    customerCode: user.customerCode,
+    customerPhone: user.customerPhone,
+    customerEmail: user.customerEmail,
+    customerCity: user.customerCity,
+    customerCountry: user.customerCountry,
+    customerAddress: user.customerAddress,
+    customerBillingCurrency: user.customerBillingCurrency,
+    transporterId: user.transporterId,
+    transporterName: user.transporterName,
+    transporterPhone: user.transporterPhone,
+    transporterEmail: user.transporterEmail,
+    transporterCountry: user.transporterCountry,
+    transporterOperatingRegions: user.transporterOperatingRegions,
+    transporterAvailableRoutes: user.transporterAvailableRoutes,
+    transporterVerificationStatus: user.transporterVerificationStatus,
+    driverId: user.driverId,
+    driverProfileName: user.driverProfileName,
+    driverPhone: user.driverPhone,
+    driverLicenseNo: user.driverLicenseNo,
+    driverLicenseExpiry: user.driverLicenseExpiry,
+    driverStatus: user.driverStatus,
+    driverVehicleReg: user.driverVehicleReg,
+    clearingAgentId: user.clearingAgentId,
+    clearingAgentName: user.clearingAgentName,
+    clearingAgentPhone: user.clearingAgentPhone,
+    clearingAgentEmail: user.clearingAgentEmail,
+    clearingAgentCountry: user.clearingAgentCountry,
+    clearingAgentBorderPosts: user.clearingAgentBorderPosts,
+    clearingAgentLicenceNumber: user.clearingAgentLicenceNumber,
+  };
 }
 
 // GET /api/auth/status
@@ -248,12 +334,13 @@ router.post('/supabase-exchange', authLimiter, async (req: Request, res: Respons
     } else {
       const customerId = newId();
       const orgName = parsed.data.companyName || `${sbUser.name} Logistics`;
-      const phone = parsed.data.phone || sbUser.phone || '+256';
+      const phone = parsed.data.phone || sbUser.phone || null;
+      const customerCode = generateNextCustomerCode();
       const tx = db.transaction(() => {
         db.prepare(`
-          INSERT INTO customers (id, companyName, contactPerson, phone, email, city, country, billingCurrency)
-          VALUES (?, ?, ?, ?, ?, ?, ?, 'UGX')
-        `).run(customerId, orgName, sbUser.name, phone, sbUser.email, parsed.data.city || null, parsed.data.country || 'Uganda');
+          INSERT INTO customers (id, customerCode, companyName, contactPerson, phone, email, city, country, billingCurrency)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'UGX')
+        `).run(customerId, customerCode, orgName, sbUser.name, phone, sbUser.email, parsed.data.city || null, parsed.data.country || 'Uganda');
 
         db.prepare(`
           INSERT INTO users (id, supabaseUserId, name, email, password, role, phone, avatarUrl, customerId, isActive, mustChangePassword, tokenVersion)
@@ -311,24 +398,7 @@ router.post('/supabase-exchange', authLimiter, async (req: Request, res: Respons
   res.json({
     token,
     supabaseUser: sbUser,
-    user: {
-      id: user.id,
-      supabaseUserId: user.supabaseUserId,
-      name: user.name,
-      email: user.email,
-      role: user.role,
-      phone: user.phone,
-      avatarUrl: user.avatarUrl,
-      customerId: user.customerId,
-      customerName: user.customerName,
-      transporterId: user.transporterId,
-      transporterName: user.transporterName,
-      transporterVerificationStatus: user.transporterVerificationStatus,
-      driverId: user.driverId,
-      clearingAgentId: user.clearingAgentId,
-      clearingAgentName: user.clearingAgentName,
-      mustChangePassword: Boolean(user.mustChangePassword),
-    },
+    user: toPublicUserPayload(user),
   });
 });
 
@@ -434,22 +504,7 @@ router.post('/switch-workspace', (req: Request, res: Response) => {
 
   res.json({
     token,
-    user: {
-      id: user.id,
-      name: user.name,
-      email: user.email,
-      role: user.role,
-      phone: user.phone,
-      customerId: user.customerId,
-      customerName: user.customerName,
-      transporterId: user.transporterId,
-      transporterName: user.transporterName,
-      transporterVerificationStatus: user.transporterVerificationStatus,
-      driverId: user.driverId,
-      clearingAgentId: user.clearingAgentId,
-      clearingAgentName: user.clearingAgentName,
-      mustChangePassword: Boolean(user.mustChangePassword),
-    },
+    user: toPublicUserPayload(user),
   });
 });
 
@@ -486,11 +541,12 @@ router.post('/quick-customer', authLimiter, (req: Request, res: Response) => {
   }
   const internalLock = `!workspace-${Date.now()}-${customerId}`;
 
+  const customerCode = generateNextCustomerCode();
   const tx = db.transaction(() => {
     db.prepare(`
-      INSERT INTO customers (id, companyName, contactPerson, phone, email, address, city, country, billingCurrency)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'UGX')
-    `).run(customerId, d.companyName, d.name, d.phone, d.email || null, d.address || null, d.city || null, d.country || 'Uganda');
+      INSERT INTO customers (id, customerCode, companyName, contactPerson, phone, email, address, city, country, billingCurrency)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'UGX')
+    `).run(customerId, customerCode, d.companyName, d.name, d.phone, d.email || null, d.address || null, d.city || null, d.country || 'Uganda');
 
     db.prepare(`
       INSERT INTO users (id, name, email, password, role, phone, customerId, isActive, mustChangePassword, tokenVersion)
@@ -708,9 +764,12 @@ router.post('/setup', authLimiter, async (req: Request, res: Response) => {
   const token = signToken({ sub: id, email: parsed.data.email, role: 'SUPER_ADMIN', tokenVersion: 0 });
   setAuthCookie(res, token);
 
+  const createdAdmin = queryUserProfile(id);
   res.status(201).json({
     token,
-    user: { id, supabaseUserId, name: parsed.data.name, email: parsed.data.email, role: 'SUPER_ADMIN', phone: parsed.data.phone || null },
+    user: createdAdmin
+      ? toPublicUserPayload(createdAdmin)
+      : { id, supabaseUserId, name: parsed.data.name, email: parsed.data.email, role: 'SUPER_ADMIN', phone: parsed.data.phone || null, hasLocalPassword: true },
   });
 });
 
@@ -746,11 +805,12 @@ router.post('/register-customer', authLimiter, async (req: Request, res: Respons
     companyName: d.companyName,
   });
 
+  const customerCode = generateNextCustomerCode();
   const tx = db.transaction(() => {
     db.prepare(`
-      INSERT INTO customers (id, companyName, contactPerson, phone, email, address, city, country, billingCurrency)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'UGX')
-    `).run(customerId, d.companyName, d.name, d.phone, d.email, d.address || null, d.city || null, d.country || 'Uganda');
+      INSERT INTO customers (id, customerCode, companyName, contactPerson, phone, email, address, city, country, billingCurrency)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'UGX')
+    `).run(customerId, customerCode, d.companyName, d.name, d.phone, d.email, d.address || null, d.city || null, d.country || 'Uganda');
 
     db.prepare(`
       INSERT INTO users (id, supabaseUserId, name, email, password, role, phone, customerId, isActive, mustChangePassword, tokenVersion)
@@ -789,18 +849,22 @@ router.post('/register-customer', authLimiter, async (req: Request, res: Respons
   });
   setAuthCookie(res, token);
 
+  const createdCustomerUser = queryUserProfile(userId);
   res.status(201).json({
     token,
-    user: {
-      id: userId,
-      supabaseUserId,
-      name: d.name,
-      email: d.email,
-      role: 'CUSTOMER',
-      phone: d.phone,
-      customerId,
-      customerName: d.companyName,
-    },
+    user: createdCustomerUser
+      ? toPublicUserPayload(createdCustomerUser)
+      : {
+          id: userId,
+          supabaseUserId,
+          name: d.name,
+          email: d.email,
+          role: 'CUSTOMER',
+          phone: d.phone,
+          customerId,
+          customerName: d.companyName,
+          hasLocalPassword: true,
+        },
   });
 });
 
@@ -901,24 +965,28 @@ router.post('/login', authLimiter, async (req: Request, res: Response) => {
 
   logAudit({ userId: user.id, action: 'LOGIN_SUCCESS', entity: 'User', entityId: user.id, ipAddress: getClientIp(req), metadata: { role: user.role } });
 
+  const hydrated = queryUserProfile(user.id);
   res.json({
     token,
-    user: {
-      id: user.id,
-      name: user.name,
-      email: user.email,
-      role: user.role,
-      phone: user.phone,
-      customerId: user.customerId,
-      customerName: user.customerName,
-      transporterId: user.transporterId,
-      transporterName: user.transporterName,
-      transporterVerificationStatus: user.transporterVerificationStatus,
-      driverId: user.driverId,
-      clearingAgentId: user.clearingAgentId,
-      clearingAgentName: user.clearingAgentName,
-      mustChangePassword: Boolean(user.mustChangePassword),
-    },
+    user: hydrated
+      ? toPublicUserPayload(hydrated)
+      : {
+          id: user.id,
+          name: user.name,
+          email: user.email,
+          role: user.role,
+          phone: user.phone,
+          customerId: user.customerId,
+          customerName: user.customerName,
+          transporterId: user.transporterId,
+          transporterName: user.transporterName,
+          transporterVerificationStatus: user.transporterVerificationStatus,
+          driverId: user.driverId,
+          clearingAgentId: user.clearingAgentId,
+          clearingAgentName: user.clearingAgentName,
+          hasLocalPassword: Boolean(user.password && !user.password.startsWith('!')),
+          mustChangePassword: Boolean(user.mustChangePassword),
+        },
   });
 });
 
@@ -945,26 +1013,59 @@ router.get('/me', authenticate, (req: AuthedRequest, res: Response) => {
     void mirrorRowToSupabase('users', db.prepare('SELECT * FROM users WHERE id = ?').get(account.id) as Record<string, unknown>);
   }
 
-  const row = db
-    .prepare(
-      `SELECT u.id, u.supabaseUserId, u.name, u.email, u.role, u.phone, u.avatarUrl, u.customerId, u.transporterId, u.driverId, u.clearingAgentId, u.mustChangePassword,
-              c.companyName as customerName, t.businessName as transporterName, t.verificationStatus as transporterVerificationStatus,
-              ca.companyName as clearingAgentName, d.name as driverProfileName
-       FROM users u
-       LEFT JOIN customers c ON c.id = u.customerId
-       LEFT JOIN transporters t ON t.id = u.transporterId
-       LEFT JOIN clearing_agents ca ON ca.id = u.clearingAgentId
-       LEFT JOIN drivers d ON d.id = u.driverId
-       WHERE u.id = ?`
-    )
-    .get(req.user!.id);
-  res.json(row);
+  const row = queryUserProfile(req.user!.id);
+  if (!row) {
+    res.status(404).json({ message: 'Account not found.' });
+    return;
+  }
+  res.json(toPublicUserPayload(row));
+});
+
+router.patch('/me', authenticate, (req: AuthedRequest, res: Response) => {
+  const parsed = updateProfileSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(422).json({ message: 'Please enter a valid full name (at least 2 characters) and optional phone number.', errors: parsed.error.flatten() });
+    return;
+  }
+  const existing = db.prepare('SELECT id, supabaseUserId, name, phone FROM users WHERE id = ?').get(req.user!.id) as
+    | { id: string; supabaseUserId: string | null; name: string; phone: string | null }
+    | undefined;
+  if (!existing) {
+    res.status(404).json({ message: 'Account not found.' });
+    return;
+  }
+
+  const nextPhone = parsed.data.phone === undefined ? existing.phone : (parsed.data.phone?.trim() || null);
+  db.prepare(`UPDATE users SET name = ?, phone = ?, updatedAt = datetime('now') WHERE id = ?`).run(
+    parsed.data.name,
+    nextPhone,
+    req.user!.id
+  );
+
+  if (existing.supabaseUserId) {
+    void updateSupabaseAuthUserIfConfigured({
+      supabaseUserId: existing.supabaseUserId,
+      name: parsed.data.name,
+    });
+  }
+  void mirrorRowToSupabase('users', db.prepare('SELECT * FROM users WHERE id = ?').get(req.user!.id) as Record<string, unknown>);
+  logAudit({
+    userId: req.user!.id,
+    action: 'PROFILE_UPDATED',
+    entity: 'User',
+    entityId: req.user!.id,
+    ipAddress: getClientIp(req),
+    metadata: { name: parsed.data.name, phone: nextPhone },
+  });
+
+  const updated = queryUserProfile(req.user!.id);
+  res.json(updated ? toPublicUserPayload(updated) : { id: req.user!.id, name: parsed.data.name, phone: nextPhone });
 });
 
 router.post('/change-password', authenticate, async (req: AuthedRequest, res: Response) => {
   const parsed = changePasswordSchema.safeParse(req.body);
   if (!parsed.success) {
-    res.status(422).json({ message: 'Please provide current and new passwords.' });
+    res.status(422).json({ message: 'Please provide a valid new password (minimum 10 characters).' });
     return;
   }
   const pwErr = validatePasswordStrength(parsed.data.newPassword);
@@ -985,10 +1086,17 @@ router.post('/change-password', authenticate, async (req: AuthedRequest, res: Re
     clearingAgentId: string | null;
   };
 
-  const match = await verifyPassword(parsed.data.currentPassword, user.password);
-  if (!match) {
-    res.status(400).json({ message: 'Current password is incorrect.' });
-    return;
+  const hasLocalPassword = Boolean(user.password && !user.password.startsWith('!'));
+  if (hasLocalPassword) {
+    if (!parsed.data.currentPassword) {
+      res.status(400).json({ message: 'Please enter your current password.' });
+      return;
+    }
+    const match = await verifyPassword(parsed.data.currentPassword, user.password);
+    if (!match) {
+      res.status(400).json({ message: 'Current password is incorrect.' });
+      return;
+    }
   }
 
   const nextVersion = (user.tokenVersion || 0) + 1;
@@ -1017,7 +1125,7 @@ router.post('/change-password', authenticate, async (req: AuthedRequest, res: Re
   });
   setAuthCookie(res, token);
   logAudit({ userId: user.id, action: 'PASSWORD_CHANGED', entity: 'User', entityId: user.id, ipAddress: getClientIp(req) });
-  res.json({ message: 'Password updated successfully.', token });
+  res.json({ message: hasLocalPassword ? 'Password updated successfully.' : 'Local password set successfully.', token, hasLocalPassword: true });
 });
 
 export default router;

@@ -30,14 +30,40 @@ export interface AuthUser {
   role: UserRole;
   phone?: string | null;
   avatarUrl?: string | null;
+  isActive?: boolean;
+  hasLocalPassword?: boolean;
+  createdAt?: string | null;
   customerId?: string | null;
   customerName?: string | null;
+  customerCode?: string | null;
+  customerPhone?: string | null;
+  customerEmail?: string | null;
+  customerCity?: string | null;
+  customerCountry?: string | null;
+  customerAddress?: string | null;
+  customerBillingCurrency?: string | null;
   transporterId?: string | null;
   transporterName?: string | null;
+  transporterPhone?: string | null;
+  transporterEmail?: string | null;
+  transporterCountry?: string | null;
+  transporterOperatingRegions?: string | null;
+  transporterAvailableRoutes?: string | null;
   transporterVerificationStatus?: string | null;
   driverId?: string | null;
+  driverProfileName?: string | null;
+  driverPhone?: string | null;
+  driverLicenseNo?: string | null;
+  driverLicenseExpiry?: string | null;
+  driverStatus?: string | null;
+  driverVehicleReg?: string | null;
   clearingAgentId?: string | null;
   clearingAgentName?: string | null;
+  clearingAgentPhone?: string | null;
+  clearingAgentEmail?: string | null;
+  clearingAgentCountry?: string | null;
+  clearingAgentBorderPosts?: string | null;
+  clearingAgentLicenceNumber?: string | null;
   mustChangePassword?: boolean;
 }
 
@@ -139,7 +165,7 @@ interface AuthContextValue {
     borderPosts?: string;
   }) => Promise<AuthUser>;
   refreshSession: () => Promise<void>;
-  enterOperationsWorkspace: () => Promise<AuthUser>;
+  updateProfile: (payload: { name: string; phone?: string | null }) => Promise<AuthUser>;
   hasRole: (...roles: UserRole[]) => boolean;
   isInternalStaff: boolean;
   getHomePath: (role?: UserRole) => string;
@@ -209,9 +235,9 @@ export function getHomePathForRole(role?: UserRole | null): string {
     case 'DRIVER':
       return '/driver';
     case 'CLEARING_AGENT':
-      return '/shipments';
+      return '/agency';
     case 'TRANSPORTER_ADMIN':
-      return '/procurement';
+      return '/transporter';
     default:
       return '/operations';
   }
@@ -313,24 +339,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
       }
 
-      // Never bootstrap a public browsing session over an authentication flow.
-      // In particular, /admin must remain a clean entry point for privileged sign-in,
-      // and /auth/callback must finish exchanging the provider session first.
-      const currentPath = typeof window !== 'undefined' ? window.location.pathname.replace(/\/+$/, '') || '/' : '/';
-      const onAuthenticationRoute = ['/login', '/admin', '/auth/callback'].includes(currentPath);
-      if (!onAuthenticationRoute && !isExplicitlySignedOut()) {
-        try {
-          const opsSession = await api.post<{ token: string; user: AuthUser }>('/auth/public-session');
-          if (requestVersion !== authMutationVersion.current) return;
-          setExplicitSignedOut(false);
-          setStoredToken(opsSession.token);
-          setUser(opsSession.user);
-          return;
-        } catch {
-          // fall through to unauthenticated state
-        }
-      }
-
       if (requestVersion !== authMutationVersion.current) return;
       setUser(null);
       setWorkspaces([]);
@@ -344,15 +352,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     void refreshSession();
   }, [refreshSession]);
-
-  const enterOperationsWorkspace = useCallback(async () => {
-    disconnectRealtimeSocket();
-    setExplicitSignedOut(false);
-    const publicSession = await api.post<{ token: string; user: AuthUser }>('/auth/public-session');
-    setStoredToken(publicSession.token);
-    setUser(publicSession.user);
-    return publicSession.user;
-  }, []);
 
   const login = async (email: string, password: string) => {
     authMutationVersion.current += 1;
@@ -559,6 +558,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return res.user;
   };
 
+  const updateProfile = useCallback(async (payload: { name: string; phone?: string | null }) => {
+    const updated = await api.patch<AuthUser>('/auth/me', payload);
+    setUser(updated);
+    return updated;
+  }, []);
+
   const hasRole = (...roles: UserRole[]) => Boolean(user && roles.includes(user.role));
   const isInternalStaff = Boolean(user && ['SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS', 'FINANCE'].includes(user.role));
 
@@ -588,7 +593,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         createQuickTransporter,
         createQuickAgency,
         refreshSession,
-        enterOperationsWorkspace,
+        updateProfile,
         hasRole,
         isInternalStaff,
         getHomePath: getHomePathForRole,

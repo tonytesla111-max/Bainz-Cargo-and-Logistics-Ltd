@@ -304,20 +304,25 @@ export function CustomersQuotationsPage() {
                 return (
                 <div key={c.id} className="p-3.5 space-y-1.5 text-xs">
                   <div className="flex items-start justify-between gap-2.5">
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <span className="w-8 h-8 rounded-full bg-[#E6ECF4] text-[#0B1A2E] font-display font-bold text-[11px] flex items-center justify-center shrink-0">
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      <span className="w-8 h-8 rounded-full bg-[#E6ECF4] text-[#0B1A2E] font-display font-bold text-[11px] flex items-center justify-center shrink-0 mt-0.5">
                         {initials}
                       </span>
                       <div className="min-w-0">
-                        <p className="font-semibold text-xs text-[#0B1A2E] truncate">{c.companyName}</p>
-                        <p className="font-mono text-[11px] text-slate-400 truncate">{c.customerCode || '—'} · {c.contactPerson || 'No contact'}</p>
+                        <p className="font-semibold text-xs text-[#0B1A2E] break-words">{c.companyName}</p>
+                        <p className="font-mono text-[11px] text-slate-500 break-words">{c.customerCode || '—'} · {c.contactPerson || 'No contact'}</p>
+                        {(c.email || c.city || c.country) && (
+                          <p className="text-[11px] text-slate-500 break-words mt-0.5">
+                            {[c.email, [c.city, c.country].filter(Boolean).join(', ')].filter(Boolean).join(' · ')}
+                          </p>
+                        )}
                       </div>
                     </div>
                     <span className="font-mono font-bold text-[#0B1A2E] tabular-nums shrink-0">
                       {formatUgx(c.outstandingUgx || 0)}
                     </span>
                   </div>
-                  <div className="flex items-center justify-between pt-0.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
                     <span className="text-slate-500 tabular-nums">
                       {c.shipmentCount} shipments · {c.phone || '—'}
                     </span>

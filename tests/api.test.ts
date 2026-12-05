@@ -117,10 +117,16 @@ describe('Bainz Cargo & Logistics Ltd — API & Security Integration Suite', () 
     assert.equal(qc.status, 403);
   });
 
-  it('enforces strong password policy, initializes first SUPER_ADMIN once, and supports cookie auth', async () => {
+  it('enforces Super Admin allowlist & strong password policy, initializes first SUPER_ADMIN once, and supports cookie auth', async () => {
+    const unauthorizedSetup = await api('/api/auth/setup', {
+      method: 'POST',
+      body: { name: 'Unauthorized User', email: 'unauthorized@bainz.co.ug', password: 'Bainz!Admin#2026' },
+    });
+    assert.equal(unauthorizedSetup.status, 403);
+
     const weak = await api('/api/auth/setup', {
       method: 'POST',
-      body: { name: 'Admin User', email: 'admin@bainz.co.ug', password: 'password123' },
+      body: { name: 'Admin User', email: 'anthonykuc8@gmail.com', password: 'password123' },
     });
     assert.equal(weak.status, 422);
 
@@ -128,7 +134,7 @@ describe('Bainz Cargo & Logistics Ltd — API & Security Integration Suite', () 
       method: 'POST',
       body: {
         name: 'Primary Super Admin',
-        email: 'admin@bainz.co.ug',
+        email: 'anthonykuc8@gmail.com',
         password: 'Bainz!Admin#2026',
         phone: '+256701000001',
       },
@@ -968,14 +974,14 @@ describe('Bainz Cargo & Logistics Ltd — API & Security Integration Suite', () 
     assert.ok(Array.isArray(rep.data.shipmentsByCustomer));
   });
 
-  it('issues non-demo Operations Desk public session, updates users with tokenVersion revocation, streams POD signature PNG, clears customs refs, and persists all settings', async () => {
-    // 1. Public session enters Bainz Operations Desk without demo naming
+  it('serves unauthenticated public dashboard metrics without minting sessions, updates users with tokenVersion revocation, streams POD signature PNG, clears customs refs, and persists all settings', async () => {
+    // 1. Public operations overview serves aggregate metrics without issuing an auth session
+    const pubDash = await api('/api/finance/analytics/public-dashboard');
+    assert.equal(pubDash.status, 200);
+    assert.ok(pubDash.data.summary);
+
     const pubSess = await api('/api/auth/public-session', { method: 'POST' });
-    assert.equal(pubSess.status, 200);
-    assert.equal(pubSess.data.user.email, 'operations@bainz.local');
-    assert.equal(pubSess.data.user.name, 'Operations Team');
-    assert.equal(pubSess.data.user.role, 'SUPER_ADMIN');
-    assert.ok(pubSess.data.token);
+    assert.equal(pubSess.status, 410);
 
     // Ensure legacy demo user does not exist
     const usersList = await api('/api/users', { token: superAdminToken });
@@ -1190,7 +1196,7 @@ describe('Bainz Cargo & Logistics Ltd — API & Security Integration Suite', () 
     });
     assert.equal(zeroDirectInv.status, 422);
 
-    // 3. Out-of-service vehicle cannot be dispatched
+    // 3. Out-of-service vehicle & inactive driver cannot be dispatched
     const oosVehicle = await api('/api/vehicles', {
       method: 'POST',
       token: opsToken,
@@ -1198,6 +1204,7 @@ describe('Bainz Cargo & Logistics Ltd — API & Security Integration Suite', () 
         transporterId: transporter1Id,
         registrationNo: 'UAZ 999X',
         type: 'TRUCK',
+        capacityTonnes: 30,
         status: 'OUT_OF_SERVICE',
       },
     });
@@ -1212,6 +1219,33 @@ describe('Bainz Cargo & Logistics Ltd — API & Security Integration Suite', () 
       },
     });
     assert.equal(badTransport.status, 422);
+
+    const inactiveDriver = await api('/api/drivers', {
+      method: 'POST',
+      token: opsToken,
+      body: {
+        transporterId: transporter1Id,
+        name: 'Inactive Audit Driver',
+        phone: '+256771000222',
+        licenseNo: 'UG-INACT-99',
+        status: 'INACTIVE',
+      },
+    });
+    assert.equal(inactiveDriver.status, 201);
+
+    const badDriverDispatch = await api(`/api/shipments/${auditShipmentId}/transport`, {
+      method: 'PATCH',
+      token: opsToken,
+      body: {
+        transporterId: transporter1Id,
+        driverId: inactiveDriver.data.id,
+      },
+    });
+    assert.equal(badDriverDispatch.status, 422);
+
+    // Public browsing never issues an authenticated session
+    const publicSessionRes = await api('/api/auth/public-session', { method: 'POST' });
+    assert.equal(publicSessionRes.status, 410);
 
     // 4. Direct expense overpayment is rejected rather than silently clamped
     const exp = await api('/api/finance/expenses', {
@@ -1324,5 +1358,198 @@ describe('Bainz Cargo & Logistics Ltd — API & Security Integration Suite', () 
       body: { status: 'CANCELLED', location: 'Malaba OSBP' },
     });
     assert.equal(agentCancelTrack.status, 403);
+  });
+
+  it('hydrates enriched partner/driver account fields, supports self-service profile updates, SSO initial password setup, last-admin guard, and partner profile RBAC', async () => {
+    // 1. Enriched /api/auth/me across Customer, Transporter Admin, Clearing Agent, and Driver
+    const custMe = await api('/api/auth/me', { token: customerAToken });
+    assert.equal(custMe.status, 200);
+    assert.equal(custMe.data.hasLocalPassword, true);
+    assert.ok(custMe.data.customerCode);
+    assert.ok(custMe.data.customerName);
+
+    const trnMe = await api('/api/auth/me', { token: transporter1Token });
+    assert.equal(trnMe.status, 200);
+    assert.equal(trnMe.data.hasLocalPassword, true);
+    assert.equal(trnMe.data.transporterVerificationStatus, 'VERIFIED');
+    assert.ok(trnMe.data.transporterName);
+
+    const agentLogin = await api('/api/auth/login', {
+      method: 'POST',
+      body: { email: 'annet.clearing@bainz.co.ug', password: 'Cleared!Agent#2026' },
+    });
+    assert.equal(agentLogin.status, 200);
+    const agentToken = agentLogin.data.token as string;
+    const agentMe = await api('/api/auth/me', { token: agentToken });
+    assert.equal(agentMe.status, 200);
+    assert.equal(agentMe.data.clearingAgentId, clearingAgentId);
+    assert.ok(agentMe.data.clearingAgentName);
+    assert.equal(agentMe.data.hasLocalPassword, true);
+
+    const driverUserRes = await api('/api/users', {
+      method: 'POST',
+      token: superAdminToken,
+      body: {
+        name: 'John Driver Account',
+        email: 'john.driver.account@bainz.co.ug',
+        password: 'Driver!Account#2026',
+        role: 'DRIVER',
+        phone: '+256772111222',
+        transporterId: transporter1Id,
+        driverId: t1DriverId,
+        mustChangePassword: false,
+      },
+    });
+    assert.equal(driverUserRes.status, 201);
+    const driverLogin = await api('/api/auth/login', {
+      method: 'POST',
+      body: { email: 'john.driver.account@bainz.co.ug', password: 'Driver!Account#2026' },
+    });
+    assert.equal(driverLogin.status, 200);
+    const driverToken = driverLogin.data.token as string;
+    const driverMe = await api('/api/auth/me', { token: driverToken });
+    assert.equal(driverMe.status, 200);
+    assert.equal(driverMe.data.driverId, t1DriverId);
+    assert.ok(driverMe.data.driverProfileName);
+    assert.ok(driverMe.data.driverLicenseNo);
+
+    // 2. PATCH /api/auth/me validation & persistence
+    const badProfile = await api('/api/auth/me', {
+      method: 'PATCH',
+      token: driverToken,
+      body: { name: 'A', phone: '+256770000000' },
+    });
+    assert.equal(badProfile.status, 422);
+
+    const updatedProfile = await api('/api/auth/me', {
+      method: 'PATCH',
+      token: driverToken,
+      body: { name: 'John Driver Updated', phone: '+256772999888' },
+    });
+    assert.equal(updatedProfile.status, 200);
+    assert.equal(updatedProfile.data.name, 'John Driver Updated');
+    assert.equal(updatedProfile.data.phone, '+256772999888');
+
+    const persistedDriverMe = await api('/api/auth/me', { token: driverToken });
+    assert.equal(persistedDriverMe.status, 200);
+    assert.equal(persistedDriverMe.data.name, 'John Driver Updated');
+    assert.equal(persistedDriverMe.data.phone, '+256772999888');
+
+    // 3. Password change: passworded user requires valid currentPassword; SSO-only user ('!...') can set initial password without currentPassword
+    const badPwChange = await api('/api/auth/change-password', {
+      method: 'POST',
+      token: driverToken,
+      body: { currentPassword: 'WrongPassword!123', newPassword: 'Driver!NewPass#2026' },
+    });
+    assert.equal(badPwChange.status, 400);
+
+    const goodPwChange = await api('/api/auth/change-password', {
+      method: 'POST',
+      token: driverToken,
+      body: { currentPassword: 'Driver!Account#2026', newPassword: 'Driver!NewPass#2026' },
+    });
+    assert.equal(goodPwChange.status, 200);
+    assert.equal(goodPwChange.data.hasLocalPassword, true);
+
+    const { db, newId } = await import('../server/db.ts');
+    const { signToken } = await import('../server/utils/security.ts');
+    const ssoUserId = newId();
+    const ssoEmail = 'sso.only.partner@bainz.co.ug';
+    db.prepare(`
+      INSERT INTO users (id, supabaseUserId, name, email, password, role, customerId, isActive, mustChangePassword, tokenVersion)
+      VALUES (?, ?, ?, ?, ?, 'CUSTOMER', ?, 1, 0, 0)
+    `).run(ssoUserId, 'sb-uid-sso-test', 'SSO Partner', ssoEmail, '!supabase-google-testonly', customerAId);
+    const ssoToken = signToken({
+      sub: ssoUserId,
+      email: ssoEmail,
+      role: 'CUSTOMER',
+      tokenVersion: 0,
+      customerId: customerAId,
+    });
+
+    const ssoMeBefore = await api('/api/auth/me', { token: ssoToken });
+    assert.equal(ssoMeBefore.status, 200);
+    assert.equal(ssoMeBefore.data.hasLocalPassword, false);
+
+    const ssoSetPw = await api('/api/auth/change-password', {
+      method: 'POST',
+      token: ssoToken,
+      body: { newPassword: 'Sso!FirstLocal#2026' },
+    });
+    assert.equal(ssoSetPw.status, 200);
+    assert.equal(ssoSetPw.data.hasLocalPassword, true);
+
+    const ssoLocalLogin = await api('/api/auth/login', {
+      method: 'POST',
+      body: { email: ssoEmail, password: 'Sso!FirstLocal#2026' },
+    });
+    assert.equal(ssoLocalLogin.status, 200);
+    assert.equal(ssoLocalLogin.data.user.hasLocalPassword, true);
+
+    // 4. Duplicate email on POST /api/users returns 409
+    const dupUser = await api('/api/users', {
+      method: 'POST',
+      token: superAdminToken,
+      body: {
+        name: 'Duplicate Email User',
+        email: 'JOHN.DRIVER.ACCOUNT@bainz.co.ug',
+        password: 'Another!Strong#2026',
+        role: 'OPERATIONS',
+      },
+    });
+    assert.equal(dupUser.status, 409);
+
+    // 5. Last active SUPER_ADMIN cannot be demoted or deactivated
+    const superMe = await api('/api/auth/me', { token: superAdminToken });
+    assert.equal(superMe.status, 200);
+    const superAdminId = superMe.data.id as string;
+
+    const demoteLastAdmin = await api(`/api/users/${superAdminId}`, {
+      method: 'PUT',
+      token: superAdminToken,
+      body: { role: 'OPERATIONS' },
+    });
+    assert.equal(demoteLastAdmin.status, 400);
+
+    const deactivateLastAdmin = await api(`/api/users/${superAdminId}`, {
+      method: 'PUT',
+      token: superAdminToken,
+      body: { isActive: false },
+    });
+    assert.equal(deactivateLastAdmin.status, 400);
+
+    // 6. Clearing agency self-update & RBAC
+    const agentUpdateSelf = await api(`/api/clearing-agents/${clearingAgentId}`, {
+      method: 'PUT',
+      token: agentToken,
+      body: {
+        contactPerson: 'Annet Namono',
+        borderPosts: 'Malaba OSBP, Busia OSBP, Elegu',
+        isActive: false,
+      },
+    });
+    assert.equal(agentUpdateSelf.status, 200);
+    assert.equal(agentUpdateSelf.data.borderPosts, 'Malaba OSBP, Busia OSBP, Elegu');
+    assert.equal(Boolean(agentUpdateSelf.data.isActive), true);
+
+    const customerDeniedAgentUpdate = await api(`/api/clearing-agents/${clearingAgentId}`, {
+      method: 'PUT',
+      token: customerAToken,
+      body: { borderPosts: 'Hack Border' },
+    });
+    assert.equal(customerDeniedAgentUpdate.status, 403);
+
+    // 7. TRANSPORTER_ADMIN cannot deactivate their own transporter via PUT /api/transporters/:id
+    const trnSelfUpdate = await api(`/api/transporters/${transporter1Id}`, {
+      method: 'PUT',
+      token: transporter1Token,
+      body: {
+        phone: '+256701555666',
+        isActive: false,
+      },
+    });
+    assert.equal(trnSelfUpdate.status, 200);
+    assert.equal(trnSelfUpdate.data.phone, '+256701555666');
+    assert.equal(Boolean(trnSelfUpdate.data.isActive), true);
   });
 });

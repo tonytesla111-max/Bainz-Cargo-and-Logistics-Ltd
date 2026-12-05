@@ -767,9 +767,9 @@ export function FinancePage() {
                               <p className="font-semibold text-slate-900">{q.customerName}</p>
                               {q.customerCode && <p className="font-mono text-[11px] text-slate-400">{q.customerCode}</p>}
                             </td>
-                            <td className="px-4 py-2.5">
+                            <td className="px-4 py-2.5 min-w-[180px]">
                               <p className="text-slate-800">{q.originCity} → {q.destCity} ({q.shipmentMode})</p>
-                              <p className="text-slate-500 truncate max-w-xs">{q.cargoDescription}</p>
+                              <p className="text-slate-500 break-words mt-0.5">{q.cargoDescription}</p>
                             </td>
                             <td className="px-4 py-2.5 text-right font-mono tabular-nums">
                               <p className="font-semibold text-[#0B1A2E]">{formatMoney(q.totalAmount, q.currency)}</p>

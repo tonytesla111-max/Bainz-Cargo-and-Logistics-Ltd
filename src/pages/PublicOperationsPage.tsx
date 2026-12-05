@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
 import { ArrowRight, CheckCircle2, Compass, Package, ShieldCheck, Truck } from 'lucide-react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { api } from '../lib/api';
 import { BrandMark } from '../components/BrandMark';
 import { Button } from '../components/ui';
+import { useAuth } from '../context/AuthContext';
 
 interface PublicSummary {
   totalShipments: number;
@@ -13,6 +14,8 @@ interface PublicSummary {
 }
 
 export function PublicOperationsPage() {
+  const { branding, user, getHomePath } = useAuth();
+  const navigate = useNavigate();
   const [summary, setSummary] = useState<PublicSummary | null>(null);
   const [trackingNumber, setTrackingNumber] = useState('');
 
@@ -31,20 +34,28 @@ export function PublicOperationsPage() {
     { label: 'Requiring attention', value: summary?.delayedShipments, icon: Compass },
   ];
 
+  const companyName = branding.companyName || 'Bainz Cargo & Logistics Ltd';
+
   return (
     <main className="min-h-screen bg-[#F3F6FA] text-[#0B1A2E]">
       <header className="bg-[#0B1A2E] text-white">
         <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-5 py-4 sm:px-8">
           <div className="flex min-w-0 items-center gap-3">
-            <BrandMark companyName="Bainz Cargo & Logistics Ltd" size="lg" />
+            <BrandMark logoUrl={branding.logoUrl} companyName={companyName} size="lg" />
             <div className="min-w-0">
-              <p className="truncate text-sm font-bold">Bainz Cargo &amp; Logistics Ltd</p>
+              <p className="truncate text-sm font-bold">{companyName}</p>
               <p className="text-xs text-slate-400">Cargo operations across East Africa</p>
             </div>
           </div>
-          <Link to="/admin" className="shrink-0 rounded-full border border-white/25 px-4 py-2 text-xs font-semibold hover:bg-white/10">
-            Admin Sign In
-          </Link>
+          {user ? (
+            <Link to={getHomePath(user.role)} className="shrink-0 rounded-full bg-[#FF6B00] px-4 py-2 text-xs font-bold text-[#0B1A2E] hover:bg-[#E65F00]">
+              Open Workspace
+            </Link>
+          ) : (
+            <Link to="/admin" className="shrink-0 rounded-full border border-white/25 px-4 py-2 text-xs font-semibold hover:bg-white/10">
+              Admin Sign In
+            </Link>
+          )}
         </div>
       </header>
 
@@ -75,8 +86,8 @@ export function PublicOperationsPage() {
           <p className="mt-2 text-sm leading-6 text-slate-300">Enter the tracking number provided when your shipment was booked.</p>
           <form className="mt-6 space-y-3" onSubmit={(event) => {
             event.preventDefault();
-            const code = trackingNumber.trim();
-            if (code) window.location.assign('/track?number=' + encodeURIComponent(code));
+            const code = trackingNumber.trim().toUpperCase();
+            if (code) navigate('/track?code=' + encodeURIComponent(code));
           }}>
             <label htmlFor="tracking-number" className="sr-only">Tracking number</label>
             <input
@@ -116,11 +127,13 @@ export function PublicOperationsPage() {
             <h3 className="font-bold">Need access to your account?</h3>
             <p className="mt-1 text-sm text-slate-500">Customers, drivers, transport partners and staff: sign in here using the account assigned to your role.</p>
           </div>
-          <Link to="/login" className="inline-flex shrink-0 items-center gap-2 text-sm font-bold text-[#B84B00] hover:underline">Sign in to your account <ArrowRight size={15} /></Link>
+          <Link to={user ? getHomePath(user.role) : '/login'} className="inline-flex shrink-0 items-center gap-2 text-sm font-bold text-[#B84B00] hover:underline">
+            {user ? 'Go to your portal' : 'Sign in to your account'} <ArrowRight size={15} />
+          </Link>
         </div>
       </section>
       <footer className="border-t border-slate-200 bg-white px-5 py-6 text-center text-xs text-slate-500">
-        © {new Date().getFullYear()} Bainz Cargo &amp; Logistics Ltd. All rights reserved.
+        © {new Date().getFullYear()} {companyName}. All rights reserved.
       </footer>
     </main>
   );

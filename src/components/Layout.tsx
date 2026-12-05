@@ -123,11 +123,10 @@ export function Layout({ children }: { children: ReactNode }) {
               <Menu size={17} />
             </button>
 
-            <Link to="/" className="flex items-center gap-2 min-w-0">
+            <Link to="/operations" className="flex items-center gap-2 min-w-0">
               <BrandMark logoUrl={branding.logoUrl} companyName={branding.companyName} size="sm" />
               <span className="font-display font-bold text-sm text-[#0B1A2E] truncate">
-                <span className="hidden sm:inline">{branding.companyName}</span>
-                <span className="sm:hidden">Bainz Cargo</span>
+                {branding.companyName}
               </span>
             </Link>
           </div>

@@ -10,13 +10,14 @@ import {
   Mail,
   Plus,
   Truck,
+  User,
   UserCheck,
 } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { getHomePathForRole, useAuth, type WorkspacePersona } from '../context/AuthContext';
 import { ApiError } from '../lib/api';
-import { ROLE_LABELS } from '../lib/format';
+import { CORE_ROLE_LABELS, ROLE_LABELS } from '../lib/format';
 import { AlertBanner, Button, FormField, Modal } from './ui';
 
 function GoogleMark() {
@@ -365,43 +366,106 @@ export function WorkspaceSwitcher({
     );
   };
 
+  const accountDisplayName = user?.name || currentOrg;
+  const accountRoleLabel = user ? CORE_ROLE_LABELS[user.role] || ROLE_LABELS[user.role] || user.role : '';
+
   if (!allowDemoWorkspaces) {
-    return (
-      <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-        {!compact && (
-          <span
-            className={`hidden md:inline-flex items-center px-3 py-1.5 rounded-full text-xs font-medium max-w-[180px] truncate ${
-              variant === 'dark' || variant === 'sidebar'
-                ? 'bg-white/10 text-white'
-                : 'bg-white border border-black/10 text-[#0B1A2E]'
-            }`}
-            title={currentOrg}
-          >
-            {currentOrg}
-          </span>
-        )}
-        <button
-          type="button"
-          onClick={() => setAuthModalOpen(true)}
-          className={triggerClass}
-          aria-label="Account Sign In"
-        >
-          <KeyRound size={13} className="shrink-0" />
-          <span className="hidden sm:inline">Account</span>
-        </button>
-        {user && (
+    if (!user) {
+      return (
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           <button
             type="button"
-            onClick={() => {
-              void logout().then(() => navigate('/login', { replace: true }));
-            }}
+            onClick={() => setAuthModalOpen(true)}
             className={triggerClass}
-            aria-label="Sign out"
+            aria-label="Sign In"
           >
-            <LogOut size={13} className="shrink-0" />
-            <span className="hidden sm:inline">Sign Out</span>
+            <KeyRound size={13} className="shrink-0" />
+            <span>Sign In</span>
           </button>
+          <SupabaseAuthModal open={authModalOpen} onClose={() => setAuthModalOpen(false)} />
+        </div>
+      );
+    }
+
+    return (
+      <div className="relative flex items-center gap-1.5 sm:gap-2 shrink-0" ref={wrapRef}>
+        <button
+          type="button"
+          onClick={() => setOpen((v) => !v)}
+          className={triggerClass}
+          aria-expanded={open}
+          aria-label="Account menu"
+          title={`${accountDisplayName} (${accountRoleLabel})`}
+        >
+          <User size={13} className="shrink-0" />
+          <span className="truncate max-w-[96px] sm:max-w-[165px]">
+            {compact ? 'Account' : accountDisplayName}
+          </span>
+          <ChevronDown size={13} className="shrink-0 opacity-80" />
+        </button>
+
+        {open && (
+          <>
+            <button
+              type="button"
+              aria-label="Close account menu"
+              onClick={() => setOpen(false)}
+              className="fixed inset-0 z-40 bg-[#0B1A2E]/40 sm:hidden"
+            />
+            <div
+              className={`fixed inset-x-3 top-14 sm:inset-auto sm:absolute ${
+                variant === 'sidebar'
+                  ? 'sm:left-0 sm:bottom-12 sm:top-auto sm:w-72'
+                  : 'sm:right-0 sm:top-11 sm:w-80'
+              } bg-white text-[#0B1A2E] border border-black/[0.08] rounded-3xl shadow-2xl z-50 overflow-hidden`}
+            >
+              <div className="px-4 py-3.5 bg-[#F3F6FA] border-b border-slate-100 space-y-1">
+                <p className="font-display text-sm font-bold text-[#0B1A2E] break-words">{user.name}</p>
+                <p className="text-xs font-medium text-slate-600 break-words">
+                  {accountRoleLabel} · {currentOrg}
+                </p>
+                <p className="text-[11px] font-mono text-slate-500 break-all">{user.email}</p>
+              </div>
+              <div className="p-2 space-y-1 text-xs">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpen(false);
+                    navigate('/profile');
+                  }}
+                  className="w-full text-left px-3 py-2.5 rounded-2xl hover:bg-[#F3F6FA] font-semibold text-[#0B1A2E] flex items-center gap-2.5 transition-colors cursor-pointer"
+                >
+                  <User size={14} className="text-[#FF6B00] shrink-0" />
+                  <span>My Profile &amp; Security</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpen(false);
+                    setAuthModalOpen(true);
+                  }}
+                  className="w-full text-left px-3 py-2.5 rounded-2xl hover:bg-[#F3F6FA] font-medium text-slate-700 flex items-center gap-2.5 transition-colors cursor-pointer"
+                >
+                  <KeyRound size={14} className="text-slate-500 shrink-0" />
+                  <span>Switch / Sign In Another Account</span>
+                </button>
+                <div className="border-t border-slate-100 my-1" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpen(false);
+                    void logout().then(() => navigate('/login', { replace: true }));
+                  }}
+                  className="w-full text-left px-3 py-2.5 rounded-2xl hover:bg-red-50 font-semibold text-red-700 flex items-center gap-2.5 transition-colors cursor-pointer"
+                >
+                  <LogOut size={14} className="shrink-0" />
+                  <span>Sign Out</span>
+                </button>
+              </div>
+            </div>
+          </>
         )}
+
         <SupabaseAuthModal open={authModalOpen} onClose={() => setAuthModalOpen(false)} />
       </div>
     );

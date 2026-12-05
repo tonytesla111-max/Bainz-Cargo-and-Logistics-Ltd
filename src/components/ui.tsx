@@ -268,7 +268,7 @@ export function KpiMetric({
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
           <p className={`text-xs font-medium ${labelColor}`}>{label}</p>
-          <p className={`mt-1 font-display text-xl sm:text-2xl font-bold tabular-nums tracking-tight leading-tight break-words ${valueTone}`}>
+          <p className={`mt-1 font-display text-lg min-[420px]:text-xl sm:text-2xl font-bold tabular-nums tracking-tight leading-tight break-words ${valueTone}`}>
             {value}
           </p>
           {subtext && <p className={`mt-0.5 text-[11px] ${subColor}`}>{subtext}</p>}
@@ -319,8 +319,8 @@ export function ActionBannerCard({
           </span>
         )}
         <div className="min-w-0">
-          <p className="font-display text-base sm:text-lg font-bold tracking-tight truncate">{title}</p>
-          {subtitle && <p className={`text-xs truncate ${subPalette}`}>{subtitle}</p>}
+          <p className="font-display text-base sm:text-lg font-bold tracking-tight leading-snug break-words">{title}</p>
+          {subtitle && <p className={`text-xs leading-snug break-words mt-0.5 ${subPalette}`}>{subtitle}</p>}
         </div>
       </div>
       <span className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 transition-transform group-hover:translate-x-0.5 ${arrowCircle}`}>
@@ -684,15 +684,19 @@ export function PortalShell({
         </nav>
 
         <div className="p-2.5 border-t border-white/10 shrink-0">
-          <div className="flex items-center gap-2.5 p-2 rounded-xl bg-white/[0.04]">
+          <Link
+            to="/profile"
+            className="flex items-center gap-2.5 p-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.09] transition-colors"
+            title="View Account & Security"
+          >
             <span className="w-8 h-8 rounded-full bg-white/12 text-[#FF6B00] font-display font-bold text-xs flex items-center justify-center shrink-0">
               {initials}
             </span>
             <div className="min-w-0 flex-1">
               <p className="text-xs font-semibold text-white truncate">{userName || portalLabel}</p>
-              <p className="text-[11px] text-slate-400 truncate">{portalLabel}</p>
+              <p className="text-[11px] text-slate-400 truncate">{portalLabel} · Profile</p>
             </div>
-          </div>
+          </Link>
         </div>
       </aside>
 
@@ -709,8 +713,7 @@ export function PortalShell({
             <div className="flex items-center gap-2 min-w-0 md:hidden">
               <BrandMark logoUrl={logoUrl} companyName={companyName} size="sm" />
               <span className="font-display font-bold text-sm truncate">
-                <span className="hidden sm:inline">{companyName}</span>
-                <span className="sm:hidden">Bainz Cargo</span>
+                {companyName}
               </span>
             </div>
 

@@ -1,7 +1,7 @@
 import { Building2, Download, Edit3, FileText, Plus, ShieldCheck, Truck, Upload, Users } from 'lucide-react';
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { CorridorMap, type MapShipmentPoint } from '../components/CorridorMap';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   AlertBanner,
   Button,
@@ -94,6 +94,7 @@ const VEHICLE_STATUS_META: Record<string, { label: string; tone: 'success' | 'in
 
 export function TransportersProcurementPage() {
   const { hasRole } = useAuth();
+  const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const isManagement = hasRole('SUPER_ADMIN', 'MANAGEMENT');
   const canOperate = hasRole('SUPER_ADMIN', 'MANAGEMENT', 'OPERATIONS');
@@ -533,7 +534,13 @@ export function TransportersProcurementPage() {
       {isTransporterPartner && (
         <SectionCard title="My Cargo Tracking Map" subtitle="Only shipments assigned to your transporter account. GPS pins appear while the assigned driver has enabled location sharing; otherwise the map shows recorded checkpoints or route corridors.">
           {cargoMapPoints.length > 0 ? (
-            <CorridorMap points={cargoMapPoints} height={380} mobileHeight={280} gestureHandling="greedy" />
+            <CorridorMap
+              points={cargoMapPoints}
+              height={380}
+              mobileHeight={280}
+              gestureHandling="greedy"
+              onSelectPoint={(p) => navigate(`/shipments/${p.id}`)}
+            />
           ) : (
             <EmptyState title="No active assigned cargo" description="Active shipments assigned to your transporter account will appear here." />
           )}
@@ -554,7 +561,7 @@ export function TransportersProcurementPage() {
             { id: 'vehicles', label: 'Vehicles', icon: Truck, count: filteredVehicles.length },
           ]}
         />
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
           <label className="inline-flex items-center gap-2 text-xs text-slate-600 cursor-pointer shrink-0">
             <input
               type="checkbox"
@@ -658,8 +665,11 @@ export function TransportersProcurementPage() {
                             <p className="text-slate-800">{t.contactPerson || '—'}</p>
                             <p className="font-mono text-slate-500">{t.phone || '—'}</p>
                           </td>
-                          <td className="px-4 py-2.5 text-slate-600 max-w-xs truncate">
-                            {t.operatingRegions || t.availableRoutes || '—'}
+                          <td className="px-4 py-2.5 text-slate-600 min-w-[160px] break-words">
+                            <p>{t.operatingRegions || t.availableRoutes || '—'}</p>
+                            {t.operatingRegions && t.availableRoutes && (
+                              <p className="text-[11px] text-slate-400 mt-0.5">{t.availableRoutes}</p>
+                            )}
                           </td>
                           <td className="px-4 py-2.5 text-right font-mono tabular-nums text-slate-700">
                             {t.driverCount} drivers · {t.vehicleCount} vehicles

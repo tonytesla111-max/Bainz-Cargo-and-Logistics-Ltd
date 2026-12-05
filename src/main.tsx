@@ -13,6 +13,15 @@ console.error = (...args: unknown[]) => {
   const msg = args.map((a) => String(a)).join(' ');
   if (msg.includes('OverQuotaMapError') || msg.includes('QuotaExceededError')) {
     window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
+  } else if (
+    msg.includes('ApiProjectMapError') ||
+    msg.includes('RefererNotAllowedMapError') ||
+    msg.includes('InvalidKeyMapError') ||
+    msg.includes('ApiNotActivatedMapError') ||
+    msg.includes('BillingNotEnabledMapError') ||
+    msg.includes('Google Maps JavaScript API error')
+  ) {
+    window.dispatchEvent(new CustomEvent('gmp-map-render-error'));
   }
 };
 

@@ -226,31 +226,31 @@ export function ReportsAuditPage() {
       </div>
 
       {/* Pipeline & Commercial Summary Strip + Quick Shortcuts (relocated from homepage) */}
-      <div className="bg-white border border-black/[0.05] rounded-[24px] overflow-hidden grid grid-cols-2 sm:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-slate-100">
-        <Link to="/shipments?status=BOOKING_RECEIVED" className="px-4 py-3 hover:bg-[#F3F6FA]/70 transition-colors">
+      <div className="bg-slate-100 border border-black/[0.05] rounded-[24px] overflow-hidden grid grid-cols-2 sm:grid-cols-4 gap-px">
+        <Link to="/shipments?status=BOOKING_RECEIVED" className="bg-white px-4 py-3 hover:bg-[#F3F6FA]/70 transition-colors">
           <p className="text-[11px] font-medium text-slate-500">Pending Bookings</p>
           <p className="mt-0.5 font-display text-lg font-bold text-[#0B1A2E] tabular-nums">
             {pipeline ? pipeline.pendingBookings : '—'}
           </p>
         </Link>
-        <Link to="/customers" className="px-4 py-3 hover:bg-[#F3F6FA]/70 transition-colors">
+        <Link to="/customers" className="bg-white px-4 py-3 hover:bg-[#F3F6FA]/70 transition-colors">
           <p className="text-[11px] font-medium text-slate-500">Registered Customers</p>
           <p className="mt-0.5 font-display text-lg font-bold text-[#0B1A2E] tabular-nums">
             {pipeline ? pipeline.registeredCustomers : '—'}
           </p>
         </Link>
-        <Link to="/finance" className="px-4 py-3 hover:bg-[#F3F6FA]/70 transition-colors">
+        <Link to="/finance" className="bg-white px-4 py-3 hover:bg-[#F3F6FA]/70 transition-colors">
           <p className="text-[11px] font-medium text-slate-500">Pending Quotations</p>
           <p className="mt-0.5 font-display text-lg font-bold text-[#0B1A2E] tabular-nums">
             {pipeline ? pipeline.pendingQuotations : '—'}
           </p>
         </Link>
-        <Link to="/finance?tab=invoices" className="px-4 py-3 hover:bg-[#F3F6FA]/70 transition-colors">
+        <Link to="/finance?tab=invoices" className="bg-white px-4 py-3 hover:bg-[#F3F6FA]/70 transition-colors">
           <p className="text-[11px] font-medium text-slate-500">Outstanding Invoices</p>
           <p className="mt-0.5 font-display text-lg font-bold text-[#0B1A2E] tabular-nums">
             {pipeline ? pipeline.outstandingInvoicesCount : '—'}
             {pipeline && pipeline.outstandingInvoicesAmountUgx > 0 && (
-              <span className="ml-1.5 text-[11px] font-mono font-medium text-amber-700">
+              <span className="ml-1.5 text-[11px] font-mono font-medium text-amber-700 break-words">
                 ({formatUgx(pipeline.outstandingInvoicesAmountUgx)})
               </span>
             )}
@@ -360,14 +360,14 @@ export function ReportsAuditPage() {
                         <Link
                           key={s.id}
                           to={`/shipments/${s.id}`}
-                          className="px-4 py-2.5 flex items-center justify-between gap-3 hover:bg-slate-50 text-xs"
+                          className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 hover:bg-slate-50 text-xs"
                         >
-                          <div className="min-w-0">
+                          <div className="min-w-0 flex-1">
                             <p className="font-mono font-bold text-[#0B1A2E] flex items-center gap-1.5">
                               <AlertTriangle size={13} className="text-red-600 shrink-0" />
                               <span>{s.trackingNumber}</span>
                             </p>
-                            <p className="text-slate-600 truncate">
+                            <p className="text-slate-600 break-words">
                               {s.customerName} · {s.originCity} → {s.destCity}
                             </p>
                           </div>

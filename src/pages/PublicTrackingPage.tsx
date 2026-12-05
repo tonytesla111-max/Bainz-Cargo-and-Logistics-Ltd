@@ -1,8 +1,8 @@
 import { ArrowLeft, CheckCircle2, FileCheck2, MapPin, Package, Truck } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { BrandMark } from '../components/BrandMark';
-import { CorridorMap } from '../components/CorridorMap';
+import { CorridorMap, type MapTrailPoint } from '../components/CorridorMap';
 import { AlertBanner, SearchBar, SectionCard, StatusText } from '../components/ui';
 import { api, ApiError } from '../lib/api';
 import { CUSTOMS_STATUS_META, formatDate, formatDateTime, SHIPMENT_STATUS_META } from '../lib/format';
@@ -43,6 +43,8 @@ interface PublicTrackResponse {
     status: string;
     location: string;
     country?: string | null;
+    latitude?: number | null;
+    longitude?: number | null;
     notes?: string | null;
     recordedAt: string;
   }>;
@@ -131,6 +133,19 @@ export function PublicTrackingPage() {
     : null;
   const progressPct = data ? getProgressPercent(data.shipment.status) : 0;
 
+  const milestoneTrail = useMemo<MapTrailPoint[]>(() => {
+    if (!data?.timeline) return [];
+    return [...data.timeline]
+      .reverse()
+      .filter((ev) => ev.latitude != null && ev.longitude != null)
+      .map((ev) => ({
+        lat: Number(ev.latitude),
+        lng: Number(ev.longitude),
+        label: ev.location,
+        time: formatDateTime(ev.recordedAt),
+      }));
+  }, [data?.timeline]);
+
   return (
     <div className="min-h-screen bg-[#F3F6FA] text-[#0B1A2E] overflow-x-clip">
       <header className="bg-[#0B1A2E] text-white border-b border-white/10">
@@ -190,6 +205,7 @@ export function PublicTrackingPage() {
                   trackingNumber: data.shipment.trackingNumber,
                   originCity: data.shipment.originCity,
                   destCity: data.shipment.destCity,
+                  shipmentMode: data.shipment.shipmentMode,
                   status: data.shipment.status,
                   lat: data.currentLocation?.lat,
                   lng: data.currentLocation?.lng,
@@ -200,8 +216,11 @@ export function PublicTrackingPage() {
               ]}
               focusOrigin={data.shipment.originCity}
               focusDest={data.shipment.destCity}
-              height={220}
-              mobileHeight={180}
+              trail={milestoneTrail}
+              showRoadRoute={data.shipment.shipmentMode === 'ROAD' || data.shipment.shipmentMode === 'MULTIMODAL'}
+              height={260}
+              mobileHeight={200}
+              gestureHandling="greedy"
             />
             <p className="text-[11px] text-slate-500 px-1">
               {data.currentLocation?.locationSource === 'GPS' ? 'Driver GPS position' : data.currentLocation?.locationSource === 'MILESTONE' ? 'Last recorded checkpoint' : 'Route overview — no verified GPS position received yet'}

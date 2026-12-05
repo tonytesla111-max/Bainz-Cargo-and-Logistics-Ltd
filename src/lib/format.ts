@@ -230,12 +230,26 @@ const CITY_COORDS: Record<string, [number, number]> = {
   london: [51.5072, -0.1276],
 };
 
+const SORTED_CITY_KEYS = Object.keys(CITY_COORDS).sort((a, b) => b.length - a.length);
+
 export function lookupCityCoords(city: string | null | undefined): [number, number] | null {
   if (!city) return null;
-  const normalized = city.trim().toLowerCase();
+  const normalized = city
+    .trim()
+    .toLowerCase()
+    .replace(/[.,/\\-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!normalized) return null;
   if (CITY_COORDS[normalized]) return CITY_COORDS[normalized];
-  for (const [k, coords] of Object.entries(CITY_COORDS)) {
-    if (normalized.includes(k)) return coords;
+  for (const k of SORTED_CITY_KEYS) {
+    const escaped = k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (new RegExp(`(^|\\s)${escaped}(\\s|$)`).test(normalized)) {
+      return CITY_COORDS[k];
+    }
+  }
+  for (const k of SORTED_CITY_KEYS) {
+    if (normalized.includes(k)) return CITY_COORDS[k];
   }
   return null;
 }
